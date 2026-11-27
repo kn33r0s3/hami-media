@@ -15,6 +15,7 @@
   input { padding: 0.4rem 0.6rem; font-size: 0.95rem; border: 1px solid #ccc; border-radius: 4px; }
   select { padding: 0.4rem 0.6rem; font-size: 0.95rem; border: 1px solid #ccc; border-radius: 4px; }
   .filter-note { flex-basis: 100%; color: #555; font-size: 0.85rem; }
+  .network-note { padding: 0.75rem; background: #fff4d6; border: 1px solid #e8c66a; border-radius: 4px; }
   .video-container { width: 100%; aspect-ratio: 16/9; background: #111; border-radius: 8px; overflow: hidden; position: relative; margin-top: 1rem; }
   video { width: 100%; height: 100%; object-fit: cover; }
   #status-bar { padding: 0.5rem; background: #eee; border-radius: 4px; font-size: 0.85rem; margin-top: 0.5rem; font-family: monospace; }
@@ -27,6 +28,7 @@
 <body>
 
 <h1>Hami Browser Streamer</h1>
+<p class="network-note">This demo link opens the page, but live video between devices is not configured—even on the same Wi-Fi. The server advertises loopback-only WebRTC candidates; an HTTPS tunnel does not carry media.</p>
 
 <div class="controls">
   <input id="server" value="" placeholder="Server URL" size="24">
@@ -89,6 +91,11 @@
 const $ = id => document.getElementById(id);
 if (!$('server').value) {
   $('server').value = window.location.origin;
+}
+const linkToken = new URLSearchParams(window.location.hash.slice(1)).get('token');
+if (linkToken) {
+  $('token').value = linkToken;
+  history.replaceState(null, document.title, window.location.pathname + window.location.search);
 }
 
 let client = null;

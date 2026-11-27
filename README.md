@@ -1,6 +1,6 @@
 # hami-media
 
-> hami-media is a small video server. One person streams live video. Thousands of people watch it at the same time, in one room. It runs on your own computer. No cloud service is needed.
+> hami-media is a WebRTC SFU: publishers send video to the server, which forwards it to viewers. You can run the server on your own computer, but its network must carry the outgoing media. For a no-extra-CDN-bill public broadcast, see the separate [YouTube Live workflow](docs/free-live-stream.md).
 
 ## Scope
 
@@ -117,6 +117,8 @@ Splitting the server core into an importable Go package is planned work. It is l
 ## Docs
 
 - [Setup](docs/setup.md) — install, build, first run.
+- [Share the browser demo](docs/share-demo.md) — create temporary streamer and viewer links.
+- [Free large-audience live stream](docs/free-live-stream.md) — send one OBS feed to YouTube Live for viewer delivery.
 - [Run a load test](docs/load-test.md) — build, run, and keep evidence with one command.
 - [Configuration](docs/configuration.md) — every flag and setting.
 - [Capacity](docs/capacity.md) — measured limits, and the detector.
