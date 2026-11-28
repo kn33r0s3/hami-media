@@ -9,13 +9,15 @@ The `-mode` flag selects an operation in the hami-media binary. Check the curren
 | Mode | Documented purpose | Further reading |
 |---|---|---|
 | `pair` | Runs one publisher and one viewer on the same machine; this is the README’s short local proof. | [Quickstart: pair mode](Quickstart-Pair-Mode.md) |
-| `sfu` | Runs a local SFU proof. | See the [source](../../main.go) and [operator guide](../operator.md). |
+| `sfu` | Local SFU proof run. | — |
 | `sfu-single` | Runs the scale proof with publishers and viewers in one room; options control counts, scoring, and optional worker cells. | [Configuration guide](../configuration.md#scale-flags-mode-sfu-single) |
-| `sfu-cascade` | Runs an SFU proof across worker processes. | See the [source](../../main.go) and [operator guide](../operator.md). |
+| `sfu-cascade` | SFU proof across worker processes. | — |
 | `turn-server` | Runs the standalone TURN relay until stopped. Configuration supports static username/password or TURN REST credentials. | [TURN guide](../turn.md), [TURN and auth notes](../auth-turn.md) |
 | `mint-token` | Mints an HMAC token for the configured room, subject, roles, and TTL. | [API and authentication](../api-auth.md) |
 | `mint-browser-token` | Mints a short-lived token for a browser identity and role; when TURN REST is configured, the token includes derived short-lived TURN credentials. | [Configuration guide](../configuration.md#browser-token-flags-mode-mint-browser-token) |
 | `serve` | Runs the browser-facing HTTP SFU server. Public ICE candidate configuration is available, but remote media delivery remains unverified (G2 is open). | [Configuration guide](../configuration.md#serve-flags-mode-serve), [status and comparison draft](../livekit-comparison-oss.md#9-next-gate) |
+
+Internal proof and server modes (`m1h`–`m7h`, `m9h`, `audio-rung1`, and the harness-only `m7h-sfu`) are hidden by default. Pass `-dev` to use them. They are intended for local development and benchmarking, not normal operation.
 
 The behavior descriptions above follow the repository README and configuration guide. For implementation details, consult the referenced source; this page does not infer undocumented behavior.
 
