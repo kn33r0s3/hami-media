@@ -109,7 +109,7 @@
   // offer (sendonly). The token must grant "publish" role.
   HamiClient.prototype.publish = async function (stream) {
     if (!stream) throw HamiError('INVALID_CONFIG', 'a MediaStream is required');
-    this.publishPC = this._pcFactory({ iceServers: [] });
+    this.publishPC = this._pcFactory(iceConfigFromToken(this.token));
     var self = this;
     this._localStream = stream;
 
@@ -156,7 +156,7 @@
   // subscribe() creates a PeerConnection and negotiates a subscribe
   // offer (recvonly). The token must grant "subscribe" role.
   HamiClient.prototype.subscribe = async function (publisherID, trackID) {
-    this.pc = this._pcFactory({ iceServers: [] });
+    this.pc = this._pcFactory(iceConfigFromToken(this.token));
     var self = this;
     this.pc.ontrack = function (ev) { if (self.onTrack) self.onTrack(ev.track, ev.streams); };
     this.pc.addTransceiver('video', { direction: 'recvonly' });
@@ -180,7 +180,7 @@
   HamiClient.prototype.join = async function () {
     // Legacy path — not used by the new streamer/viewer pages.
     if (this.pc) throw HamiError('ALREADY_JOINED', 'already joined room ' + this.room);
-    this.pc = this._pcFactory({ iceServers: [] });
+    this.pc = this._pcFactory(iceConfigFromToken(this.token));
     var self = this;
     this.pc.ontrack = function (ev) { if (self.onTrack) self.onTrack(ev.track, ev.streams); };
     this.pc.addTransceiver('video', { direction: 'recvonly' });
@@ -343,6 +343,34 @@
     if (this._eventSource) { this._eventSource.close(); this._eventSource = null; }
     this._state = 'left';
   };
+
+  function iceConfigFromToken(token) {
+    var claims = decodeTokenClaims(token);
+    if (!claims || !claims.turn_url || !claims.turn_username || !claims.turn_credential) {
+      return { iceServers: [] };
+    }
+    return {
+      iceTransportPolicy: 'relay',
+      iceServers: [{
+        urls: claims.turn_url,
+        username: claims.turn_username,
+        credential: claims.turn_credential,
+      }],
+    };
+  }
+
+  function decodeTokenClaims(token) {
+    if (typeof token !== 'string') return null;
+    var parts = token.split('.');
+    if (parts.length !== 2) return null;
+    try {
+      var payload = parts[0].replace(/-/g, '+').replace(/_/g, '/');
+      while (payload.length % 4) payload += '=';
+      return JSON.parse(global.atob(payload));
+    } catch (_) {
+      return null;
+    }
+  }
 
   HamiClient.VERSION = VERSION;
   HamiClient.LAYERS = LAYERS;

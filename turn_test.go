@@ -50,6 +50,55 @@ func TestSFUTURNConfigFromEnv(t *testing.T) {
 	}
 }
 
+func TestSFUTURNRESTConfigRequiresPublicRelayAndICE(t *testing.T) {
+	t.Setenv("HAMI_SFU_TURN_REST_SECRET_FILE", "")
+	t.Setenv("HAMI_SFU_TURN_REST_SECRET", "rest-secret-test-value-long-enough-123456")
+	t.Setenv("HAMI_SFU_TURN_USERNAME", "")
+	t.Setenv("HAMI_SFU_TURN_PASSWORD", "")
+	t.Setenv("HAMI_SFU_TURN_PASSWORD_FILE", "")
+	t.Setenv("HAMI_SFU_TURN_URL", "turn:turn.example.invalid:3478")
+	t.Setenv("HAMI_SFU_TURN_LISTEN", "0.0.0.0:3478")
+	t.Setenv("HAMI_SFU_TURN_RELAY_IP", "203.0.113.10")
+	t.Setenv("HAMI_SFU_ICE_PUBLIC_IP", "203.0.113.10")
+	t.Setenv("HAMI_SFU_ICE_PORT_MIN", "40000")
+	t.Setenv("HAMI_SFU_ICE_PORT_MAX", "45000")
+
+	config, configured, err := sfuTURNConfigFromEnv()
+	if err != nil {
+		t.Fatalf("valid TURN REST config: %v", err)
+	}
+	if !configured || config.RESTSecret == "" || config.RelayIP == nil {
+		t.Fatalf("TURN REST config not enabled: %+v configured=%t", config, configured)
+	}
+
+	t.Setenv("HAMI_SFU_TURN_RELAY_IP", "")
+	if _, _, err := sfuTURNConfigFromEnv(); err == nil {
+		t.Fatal("TURN REST config accepted without relay IP")
+	}
+	t.Setenv("HAMI_SFU_TURN_RELAY_IP", "203.0.113.10")
+	t.Setenv("HAMI_SFU_ICE_PUBLIC_IP", "")
+	if _, _, err := sfuTURNConfigFromEnv(); err == nil {
+		t.Fatal("TURN REST config accepted without SFU public ICE IP")
+	}
+}
+
+func TestSFUTURNRESTCredentialGeneratorUsesTimestampUsername(t *testing.T) {
+	secret := "rest-secret-test-value-long-enough-123456"
+	username, password, err := generateSFUTURNRESTCredentials(secret, "viewer-1", time.Minute)
+	if err != nil {
+		t.Fatalf("generate TURN REST credentials: %v", err)
+	}
+	if !strings.HasSuffix(username, ":viewer-1") || password == "" {
+		t.Fatalf("unexpected TURN REST credential shape: username=%q password_present=%t", username, password != "")
+	}
+	if _, _, err := generateSFUTURNRESTCredentials(secret, "viewer:1", time.Minute); err == nil {
+		t.Fatal("username with colon accepted")
+	}
+	if _, _, err := generateSFUTURNRESTCredentials(secret, "viewer-1", 11*time.Minute); err == nil {
+		t.Fatal("TURN REST credential lifetime above configured max accepted")
+	}
+}
+
 func TestLoadSFUTURNPasswordRejectsGroupReadableFile(t *testing.T) {
 	// POLISH-001: the TURN password file must be readable only by its
 	// owner. A 0600 file is accepted; a 0644 file is refused.

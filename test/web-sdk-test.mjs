@@ -1,15 +1,6 @@
-// Web SDK automated test (job 10.1) — Node DOM-stub harness.
-//
-// There is no browser in this VM (no Chromium/Firefox, no
-// Playwright cache), so a real headless-browser test cannot run
-// here. This harness stubs the browser surface the SDK uses
-// (RTCPeerConnection, fetch, getUserMedia) and drives the real SDK
-// code through join -> publish -> subscribe (ontrack) -> layer
-// switch -> leave. The headless-browser gap is recorded in
-// docs/cluster-d/10-clients.md and in the evidence log: the same
-// scenario must still pass in a real browser before 10.1 is DONE;
-// this harness makes it PARTIAL with the SDK + scenario verified
-// against the stubbed browser APIs.
+// Node DOM-stub tests for the current Hami browser SDK contract.
+// This verifies client-side request shape and lifecycle only; it does not
+// claim browser rendering or real WebRTC transport has been exercised.
 
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
@@ -17,105 +8,162 @@ import assert from 'node:assert/strict';
 const require = createRequire(import.meta.url);
 const HamiClient = require('../sdk/web/hami.js');
 
-// ---- Fake browser surface ----
 class FakeTrack {
-  constructor(kind) { this.kind = kind; this.id = 'track-' + kind; this.enabled = true; }
-  stop() {}
-}
-class FakeStream {
-  constructor() { this._tracks = [new FakeTrack('video'), new FakeTrack('audio')]; }
-  getTracks() { return this._tracks; }
-}
-class FakePeerConnection {
-  constructor() {
-    this.transceivers = []; this.senders = []; this.ontrack = null;
-    this.localDescription = null; this.remoteDescription = null; this.closed = false;
-    this.signalingState = 'stable';
+  constructor(kind) {
+    this.kind = kind;
+    this.id = `track-${kind}`;
+    this.enabled = true;
+    this.stopped = false;
   }
-  addTransceiver(kind, opts) { this.transceivers.push({ kind, direction: opts.direction }); return {}; }
-  addTrack(track) { this.senders.push({ track }); }
+  stop() { this.stopped = true; }
+}
+
+class FakeStream {
+  constructor() { this.tracks = [new FakeTrack('video'), new FakeTrack('audio')]; }
+  getTracks() { return this.tracks; }
+  getVideoTracks() { return this.tracks.filter((track) => track.kind === 'video'); }
+  getAudioTracks() { return this.tracks.filter((track) => track.kind === 'audio'); }
+}
+
+class FakePeerConnection {
+  constructor(config = {}) {
+    this.config = config;
+    this.transceivers = [];
+    this.senders = [];
+    this.ontrack = null;
+    this.localDescription = null;
+    this.remoteDescription = null;
+    this.closed = false;
+  }
+  addTransceiver(trackOrKind, options = {}) {
+    const track = typeof trackOrKind === 'string' ? null : trackOrKind;
+    const transceiver = { kind: typeof trackOrKind === 'string' ? trackOrKind : track.kind, direction: options.direction };
+    this.transceivers.push(transceiver);
+    if (track) this.senders.push({ track, replaceTrack: async (next) => { this.senders.find((sender) => sender.track === track).track = next; } });
+    return transceiver;
+  }
+  getSenders() { return this.senders; }
   async createOffer() { return { type: 'offer', sdp: 'v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n' }; }
-  async setLocalDescription(d) { this.localDescription = d; }
-  async setRemoteDescription(d) { this.remoteDescription = d; }
+  async setLocalDescription(description) { this.localDescription = description; }
+  async setRemoteDescription(description) { this.remoteDescription = description; }
   close() { this.closed = true; }
-  // Test hook: deliver a remote track as if the server subscribed us.
-  _deliverRemoteTrack() {
+  deliverRemoteTrack() {
     if (this.ontrack) this.ontrack({ track: new FakeTrack('video'), streams: [new FakeStream()] });
   }
 }
 
+// Browser global referenced by the SDK's H.264 preference helper.
+globalThis.RTCRtpSender = { getCapabilities: () => ({ codecs: [] }) };
+
 const calls = [];
-async function fakeFetch(url, opts) {
-  const body = opts && opts.body ? JSON.parse(opts.body) : {};
-  calls.push({ url, method: opts.method, body });
-  assert.ok(opts.headers.Authorization === 'Bearer test-token-123', 'SDK must send the Bearer token');
-  assert.ok(body.offer && body.offer.startsWith('v=0'), 'SDK must send an SDP offer');
-  return {
-    ok: true, status: 200,
-    json: async () => ({ answer: 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=setup:active\r\n' }),
-  };
+async function fakeFetch(url, options = {}) {
+  const body = options.body ? JSON.parse(options.body) : {};
+  calls.push({ url, method: options.method || 'GET', body, headers: options.headers || {} });
+  if (options.method === 'POST') {
+    assert.equal(options.headers['Content-Type'], 'application/json');
+    if (url.endsWith('/publisher') || url.endsWith('/viewer')) {
+      assert.ok(body.offer?.startsWith('v=0'), `${url} must carry SDP offer`);
+      assert.ok(body.token, `${url} must carry a browser token`);
+    }
+    return { ok: true, status: 200, json: async () => ({ answer: 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=setup:active\r\n' }) };
+  }
+  return { ok: true, status: 200, json: async () => ({ members: [{ id: 'publisher-1' }] }) };
 }
 
-let pcRef = null;
+const peerConnections = [];
+const peerConfigs = [];
 const client = new HamiClient({
   serverUrl: 'http://127.0.0.1:9000',
   token: 'test-token-123',
   room: 'room-sdk-test',
-  pcFactory: (cfg) => { pcRef = new FakePeerConnection(); return pcRef; },
+  publisherID: 'publisher-1',
+  viewerID: 'viewer-1',
+  subscriberID: 'subscriber-1',
+  pcFactory: (config) => {
+    peerConfigs.push(config);
+    const pc = new FakePeerConnection(config);
+    peerConnections.push(pc);
+    return pc;
+  },
   fetchImpl: fakeFetch,
   getUserMedia: async () => new FakeStream(),
-  onTrack: (track) => { receivedTracks.push(track.kind); },
 });
+
 const receivedTracks = [];
+client.onTrack = (track) => receivedTracks.push(track.kind);
 
-// 1. join: subscribes (recvonly video+audio), applies the answer.
-const joined = await client.join();
-assert.equal(joined.room, 'room-sdk-test');
-assert.equal(joined.layer, 'top');
-assert.equal(pcRef.transceivers.length, 2);
-assert.equal(pcRef.remoteDescription.type, 'answer');
-assert.equal(calls[0].url, 'http://127.0.0.1:9000/api/subscribe/room-sdk-test');
-
-// 2. subscribe delivery: a remote track arrives via ontrack.
-pcRef._deliverRemoteTrack();
+// Subscriber request follows the current JSON-HMAC serve API.
+const subscribed = await client.subscribe('publisher-1', 'video-0');
+assert.equal(subscribed.room, 'room-sdk-test');
+assert.equal(peerConnections[0].remoteDescription.type, 'answer');
+assert.deepEqual(peerConfigs[0], { iceServers: [] });
+assert.equal(calls[0].url, 'http://127.0.0.1:9000/viewer');
+assert.equal(calls[0].body.viewer_id, 'viewer-1');
+assert.equal(calls[0].body.subscriber_id, 'subscriber-1');
+assert.deepEqual(calls[0].body.key, { publisher_id: 'publisher-1', track_id: 'video-0' });
+peerConnections[0].deliverRemoteTrack();
 assert.deepEqual(receivedTracks, ['video']);
 
-// 3. publish: local stream tracks are added, offer/answer exchanged.
+// Publish uses a separate PeerConnection and the current /publisher route.
 const stream = new FakeStream();
-const pub = await client.publish(stream);
-assert.equal(pub.published, 2);
-assert.equal(pcRef.senders.length, 2);
-assert.equal(calls[1].url, 'http://127.0.0.1:9000/api/publish/room-sdk-test');
+const published = await client.publish(stream);
+assert.equal(published.published, 2);
+assert.equal(calls[1].url, 'http://127.0.0.1:9000/publisher');
+assert.equal(calls[1].body.publisher_id, 'publisher-1');
+assert.equal(peerConnections[1].remoteDescription.type, 'answer');
+assert.deepEqual(peerConfigs[1], { iceServers: [] });
 
-// 4. layer switch: base -> middle -> top, each re-negotiates.
-for (const layer of ['base', 'middle', 'top']) {
-  const res = await client.switchLayer(layer);
-  assert.equal(res.layer, layer);
-  assert.ok(typeof res.switchMs === 'number' && res.switchMs >= 0, 'switch must report latency');
-}
-assert.equal(client.layer, 'top');
-assert.equal(calls.filter((c) => c.url.includes('/api/subscribe/')).length, 4, 'join + 3 switches');
+// Muting changes track.enabled without renegotiation; replacement uses replaceTrack.
+client.muteVideo(true);
+assert.equal(stream.getVideoTracks()[0].enabled, false);
+client.muteVideo(false);
+assert.equal(stream.getVideoTracks()[0].enabled, true);
+client.muteAudio(true);
+assert.equal(stream.getAudioTracks()[0].enabled, false);
+const replacement = new FakeTrack('video');
+assert.deepEqual(await client.replaceVideoTrack(replacement), { replaced: true });
+assert.equal(peerConnections[1].getSenders().find((sender) => sender.track.kind === 'video').track, replacement);
 
-// 5. invalid layer is rejected client-side, before any network call.
-const before = calls.length;
-try {
-  await client.switchLayer('ultra');
-  assert.fail('invalid layer must be rejected');
-} catch (e) {
-  assert.equal(e.code, 'INVALID_LAYER');
-}
-assert.equal(calls.length, before, 'invalid layer must not hit the network');
-
-// 6. error report is scrubbed (10.6).
-const report = await client.reportError('ICE_FAILED', 'failed for alice@example.invalid bearer abc123');
-assert.equal(report.error_code, 'ICE_FAILED');
-assert.equal(report.platform, 'web');
-assert.ok(!report.detail.includes('alice@example.invalid'), 'report must not contain email');
-assert.ok(!report.detail.includes('bearer abc123'), 'report must not contain token');
-
-// 7. leave closes the connection.
+// Current leave contract removes publication, closes both peer connections, and clears state.
+await client.stopPublishing();
+assert.equal(calls[2].url, 'http://127.0.0.1:9000/publisher/leave');
+assert.equal(peerConnections[1].closed, true);
+assert.equal(client.getState(), 'watching');
 await client.leave();
-assert.equal(pcRef.closed, true);
+assert.equal(peerConnections[0].closed, true);
+assert.equal(client.getState(), 'left');
 
-console.log('WEB-SDK-TEST PASS: join, publish, subscribe(ontrack), 3 layer switches, error report, leave');
+// Member listing and chat use current browser routes.
+const beforeAux = calls.length;
+const members = await client.getMembers('room-sdk-test');
+assert.equal(members.members.length, 1);
+assert.equal(calls[beforeAux].url, 'http://127.0.0.1:9000/rooms/room-sdk-test/members?token=test-token-123');
+await client.sendChat('hello');
+assert.equal(calls.at(-1).url, 'http://127.0.0.1:9000/rooms/room-sdk-test/chat');
+assert.equal(calls.at(-1).body.text, 'hello');
+
+// Ephemeral TURN claims configure relay-only ICE in the viewer PeerConnection.
+const turnClaims = {
+  room: 'room-turn-test', roles: ['subscribe'], sub: 'viewer-turn',
+  exp: Math.floor(Date.now() / 1000) + 300, iat: Math.floor(Date.now() / 1000),
+  turn_url: 'turn:turn.example.invalid:3478',
+  turn_username: '1760000000:viewer-turn', turn_credential: 'ephemeral-credential',
+};
+const turnToken = `${Buffer.from(JSON.stringify(turnClaims)).toString('base64url')}.signature`;
+const turnPeerConfigs = [];
+const turnClient = new HamiClient({
+  serverUrl: 'https://sfu.example.invalid', token: turnToken, room: turnClaims.room,
+  viewerID: turnClaims.sub,
+  pcFactory: (config) => { turnPeerConfigs.push(config); return new FakePeerConnection(config); },
+  fetchImpl: fakeFetch,
+});
+await turnClient.subscribe('publisher-1', 'video-0');
+assert.equal(turnPeerConfigs[0].iceTransportPolicy, 'relay');
+assert.deepEqual(turnPeerConfigs[0].iceServers, [{
+  urls: turnClaims.turn_url, username: turnClaims.turn_username, credential: turnClaims.turn_credential,
+}]);
+await turnClient.leave();
+
+assert.equal(HamiClient.scrubDetail('failed for alice@example.invalid bearer abc123'), 'failed for [email] [token-redacted]');
+console.log('WEB-SDK-TEST PASS: JSON auth, subscribe, publish, track delivery, mute, replaceTrack, leave, members, chat, error scrubbing');
 console.log('calls:', calls.length, 'tracks received:', receivedTracks.join(','));

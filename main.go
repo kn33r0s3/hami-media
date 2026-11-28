@@ -1000,6 +1000,7 @@ func main() {
 	)
 	// Part 4: standalone serve flags for -mode=serve.
 	serveListen := flag.String("serve-listen", "127.0.0.1:8080", "listen address for -mode=serve")
+	servePublicIP := flag.String("serve-public-ip", "", "explicit public ICE candidate IP for -mode=serve; also configure firewall UDP range")
 	// FIX 25: cell-sharded capacity run (see runLocalSFUCellShardedProof).
 	// N worker subprocesses, each a complete single-process room for
 	// publishers/N tracks. 1 = the historical single-process run.
@@ -1055,6 +1056,10 @@ func main() {
 	mintTokenRoles := flag.String("token-roles", "publish,subscribe", "comma-separated roles for -mode=mint-token: publish, subscribe")
 	mintTokenSubject := flag.String("token-subject", "", "subject for -mode=mint-token")
 	mintTokenTTL := flag.Duration("token-ttl", time.Hour, "lifetime for -mode=mint-token")
+	// Browser token minting: publishes a short-lived token for one browser identity.
+	browserTokenSubject := flag.String("browser-token-subject", "", "identity for -mode=mint-browser-token")
+	browserTokenRole := flag.String("browser-token-role", "", "publish or subscribe role for -mode=mint-browser-token")
+	browserTokenTTL := flag.Duration("browser-token-ttl", 10*time.Minute, "browser token lifetime for -mode=mint-browser-token")
 	// Part 3: standalone TURN server flags for -mode=turn-server.
 	turnListen := flag.String("turn-listen", "", "listen address for -mode=turn-server (default HAMI_SFU_TURN_LISTEN or 127.0.0.1:3478)")
 	m7hPairs := flag.Int("m7h-viewers", 3000, "M7-H publisher/viewer pair count (1-3000; one viewer per publisher)")
@@ -1244,6 +1249,12 @@ func main() {
 		}
 		return
 	}
+	if *mode == "mint-browser-token" {
+		if err := runMintBrowserToken(*browserTokenSubject, *browserTokenRole, *browserTokenTTL); err != nil {
+			fail("mint browser token: %v", err)
+		}
+		return
+	}
 	// Part 3: run the standalone TURN server until killed.
 	if *mode == "turn-server" {
 		if err := runTURNServer(*turnListen); err != nil {
@@ -1253,6 +1264,14 @@ func main() {
 	}
 	// Part 4: run the browser-facing SFU server for streamers and viewers.
 	if *mode == "serve" {
+		if strings.TrimSpace(*servePublicIP) != "" {
+			if existing := strings.TrimSpace(os.Getenv("HAMI_SFU_ICE_PUBLIC_IP")); existing != "" && existing != strings.TrimSpace(*servePublicIP) {
+				fail("-serve-public-ip conflicts with HAMI_SFU_ICE_PUBLIC_IP")
+			}
+			if err := os.Setenv("HAMI_SFU_ICE_PUBLIC_IP", strings.TrimSpace(*servePublicIP)); err != nil {
+				fail("set public ICE IP: %v", err)
+			}
+		}
 		if err := runServeMode(*serveListen); err != nil {
 			fail("serve: %v", err)
 		}
@@ -1734,7 +1753,7 @@ const publicModeList = "pair, sfu, sfu-single, sfu-cascade, turn-server, mint-to
 
 func validateMode(mode string, dev bool) error {
 	switch mode {
-	case "pair", "sfu", "sfu-single", "sfu-cascade", "turn-server", "mint-token", "serve":
+	case "pair", "sfu", "sfu-single", "sfu-cascade", "turn-server", "mint-token", "mint-browser-token", "serve":
 		return nil
 	case "m7h-sfu", "m1h", "m2h", "m3h", "m4h", "m5h", "m6h", "m7h", "m9h", "audio-rung1":
 		if dev {

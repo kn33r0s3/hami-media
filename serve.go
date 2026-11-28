@@ -21,6 +21,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -202,6 +204,81 @@ func (s *serveState) recentChat(room string) []serveChatMessage {
 	return append([]serveChatMessage(nil), s.chat[room]...)
 }
 
+// serveICEConfig is opt-in public ICE configuration for browser serve mode.
+// The default stays loopback-only. Public mode requires an advertised
+// address and bounded UDP port range so remote peers never receive 127/8.
+type serveICEConfig struct {
+	advertisedIP net.IP
+	portMin      uint16
+	portMax      uint16
+}
+
+func validateServeICEConfig(config serveICEConfig) error {
+	if config.advertisedIP == nil {
+		if config.portMin != 0 || config.portMax != 0 {
+			return errors.New("public ICE port range requires HAMI_SFU_ICE_PUBLIC_IP")
+		}
+		return nil
+	}
+	if !config.advertisedIP.IsGlobalUnicast() || config.advertisedIP.IsLoopback() {
+		return errors.New("public ICE advertised IP must be a non-loopback unicast address")
+	}
+	if config.portMin == 0 || config.portMax < config.portMin {
+		return errors.New("public ICE UDP port range is invalid")
+	}
+	return nil
+}
+
+func loadServeICEConfig() (serveICEConfig, error) {
+	ipText := strings.TrimSpace(os.Getenv("HAMI_SFU_ICE_PUBLIC_IP"))
+	minText := strings.TrimSpace(os.Getenv("HAMI_SFU_ICE_PORT_MIN"))
+	maxText := strings.TrimSpace(os.Getenv("HAMI_SFU_ICE_PORT_MAX"))
+	if ipText == "" && minText == "" && maxText == "" {
+		return serveICEConfig{}, nil
+	}
+	if ipText == "" || minText == "" || maxText == "" {
+		return serveICEConfig{}, errors.New("public ICE needs HAMI_SFU_ICE_PUBLIC_IP, HAMI_SFU_ICE_PORT_MIN, and HAMI_SFU_ICE_PORT_MAX together")
+	}
+	ip := net.ParseIP(ipText)
+	if ip == nil || !ip.IsGlobalUnicast() || ip.IsLoopback() {
+		return serveICEConfig{}, errors.New("HAMI_SFU_ICE_PUBLIC_IP must be a valid non-loopback unicast address")
+	}
+	minPort, err := strconv.ParseUint(minText, 10, 16)
+	if err != nil || minPort == 0 {
+		return serveICEConfig{}, errors.New("HAMI_SFU_ICE_PORT_MIN must be between 1 and 65535")
+	}
+	maxPort, err := strconv.ParseUint(maxText, 10, 16)
+	if err != nil || maxPort < minPort {
+		return serveICEConfig{}, errors.New("HAMI_SFU_ICE_PORT_MAX must be >= HAMI_SFU_ICE_PORT_MIN and <= 65535")
+	}
+	config := serveICEConfig{advertisedIP: ip, portMin: uint16(minPort), portMax: uint16(maxPort)}
+	if err := validateServeICEConfig(config); err != nil {
+		return serveICEConfig{}, err
+	}
+	return config, nil
+}
+
+func serveICEPeerSettings(config serveICEConfig) (webrtc.SettingEngine, ice.UDPMux, error) {
+	if config.advertisedIP == nil {
+		return loopbackSettings(false, 0)
+	}
+	settings := webrtc.SettingEngine{}
+	settings.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
+	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	if err := settings.SetEphemeralUDPPortRange(config.portMin, config.portMax); err != nil {
+		return webrtc.SettingEngine{}, nil, fmt.Errorf("set public ICE UDP port range: %w", err)
+	}
+	if err := settings.SetICEAddressRewriteRules(webrtc.ICEAddressRewriteRule{
+		External:        []string{config.advertisedIP.String()},
+		AsCandidateType: webrtc.ICECandidateTypeHost,
+		Mode:            webrtc.ICEAddressRewriteReplace,
+		Networks:        []webrtc.NetworkType{webrtc.NetworkTypeUDP4},
+	}); err != nil {
+		return webrtc.SettingEngine{}, nil, fmt.Errorf("set public ICE address rewrite: %w", err)
+	}
+	return settings, nil, nil
+}
+
 // runServeMode starts the browser-facing SFU on listenAddr.
 func runServeMode(listenAddr string) error {
 	authVerifier, err := loadSFUAuthVerifier()
@@ -223,9 +300,13 @@ func runServeMode(listenAddr string) error {
 		maxSubscribers:  500,
 	}
 
-	settings, mux, settingsErr := loopbackSettings(false, 0)
+	iceConfig, err := loadServeICEConfig()
+	if err != nil {
+		return fmt.Errorf("load serve ICE config: %w", err)
+	}
+	settings, mux, settingsErr := serveICEPeerSettings(iceConfig)
 	if settingsErr != nil {
-		return fmt.Errorf("configure shard 0: %w", settingsErr)
+		return fmt.Errorf("configure serve ICE: %w", settingsErr)
 	}
 	server.settingsByShard[0] = settings
 	server.muxByShard[0] = mux
@@ -394,7 +475,8 @@ func serveHandlePublisher(server *m7hRemoteSFUServer, state *serveState) http.Ha
 			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("publisher_id and offer are required"))
 			return
 		}
-		if !server.authorizeToken(w, request.Token, sfuTokenRolePublish, request.PublisherID) {
+		if _, err := verifyBrowserSFUToken(server.auth, request.Token, sfuTokenRolePublish, request.PublisherID); err != nil {
+			writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired browser token"))
 			return
 		}
 		server.mu.Lock()
@@ -473,7 +555,8 @@ func serveHandlePublisherLeave(server *m7hRemoteSFUServer, state *serveState) ht
 			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("publisher_id is required"))
 			return
 		}
-		if !server.authorizeToken(w, request.Token, sfuTokenRolePublish, request.PublisherID) {
+		if _, err := verifyBrowserSFUToken(server.auth, request.Token, sfuTokenRolePublish, request.PublisherID); err != nil {
+			writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired browser token"))
 			return
 		}
 		// Remove publisher tracks from all viewers.
@@ -516,7 +599,8 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("viewer_id, key (publisher_id, track_id), and offer are required"))
 			return
 		}
-		if !server.authorizeToken(w, request.Token, sfuTokenRoleSubscribe, request.ViewerID) {
+		if _, err := verifyBrowserSFUToken(server.auth, request.Token, sfuTokenRoleSubscribe, request.ViewerID); err != nil {
+			writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired browser token"))
 			return
 		}
 		if err := server.router.waitForTracks(r.Context(), []sfuMediaSource{{key: request.Key}}); err != nil {

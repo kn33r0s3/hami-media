@@ -94,10 +94,113 @@ type sfuTokenClaims struct {
 	Iat     int64    `json:"iat,omitempty"`
 }
 
+type browserSFUTokenClaims struct {
+	Room           string   `json:"room"`
+	Roles          []string `json:"roles"`
+	Subject        string   `json:"sub"`
+	Exp            int64    `json:"exp"`
+	Iat            int64    `json:"iat,omitempty"`
+	TURNURL        string   `json:"turn_url,omitempty"`
+	TURNUsername   string   `json:"turn_username,omitempty"`
+	TURNCredential string   `json:"turn_credential,omitempty"`
+}
+
+func mintBrowserSFUToken(verifier *sfuAuthVerifier, subject, role string, ttl time.Duration) (string, error) {
+	if verifier == nil || len(verifier.key) == 0 {
+		return "", errSFUAuthNoKey
+	}
+	if !validSFURole(role) {
+		return "", fmt.Errorf("unknown browser token role %q", role)
+	}
+	if strings.TrimSpace(subject) == "" {
+		return "", errors.New("browser token subject is required")
+	}
+	if ttl <= 0 || ttl > sfuTokenMaxTTL {
+		return "", fmt.Errorf("browser token TTL must be > 0 and <= %s", sfuTokenMaxTTL)
+	}
+	effectiveTTL := ttl
+	if verifier.turnSecret != "" {
+		effectiveTTL = min(ttl, sfuTURNRESTCredentialTTL)
+	}
+	claims := browserSFUTokenClaims{Room: verifier.room, Roles: []string{role}, Subject: subject, Exp: time.Now().Add(effectiveTTL).Unix(), Iat: time.Now().Unix()}
+	if verifier.turnSecret != "" {
+		claims.TURNURL = verifier.turnURL
+		username, credential, err := generateSFUTURNRESTCredentials(verifier.turnSecret, subject, effectiveTTL)
+		if err != nil {
+			return "", fmt.Errorf("mint browser TURN REST credentials: %w", err)
+		}
+		claims.TURNUsername, claims.TURNCredential = username, credential
+	}
+	payload, err := json.Marshal(claims)
+	if err != nil {
+		return "", fmt.Errorf("encode browser token: %w", err)
+	}
+	return signSFUPayload(verifier.key, payload), nil
+}
+
+func verifyBrowserSFUToken(verifier *sfuAuthVerifier, token, requiredRole, identity string) (*browserSFUTokenClaims, error) {
+	if verifier == nil || len(verifier.key) == 0 {
+		return nil, errSFUAuthNoKey
+	}
+	if len(token) == 0 || len(token) > sfuTokenMaxLength {
+		return nil, errSFUAuthMalformed
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return nil, errSFUAuthMalformed
+	}
+	payload, err := base64.RawURLEncoding.Strict().DecodeString(parts[0])
+	if err != nil {
+		return nil, errSFUAuthMalformed
+	}
+	signature, err := base64.RawURLEncoding.Strict().DecodeString(parts[1])
+	if err != nil {
+		return nil, errSFUAuthMalformed
+	}
+	mac := hmac.New(sha256.New, verifier.key)
+	_, _ = mac.Write([]byte(parts[0]))
+	if subtle.ConstantTimeCompare(signature, mac.Sum(nil)) != 1 {
+		return nil, errSFUAuthBadSignature
+	}
+	var claims browserSFUTokenClaims
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&claims); err != nil {
+		return nil, errSFUAuthMalformed
+	}
+	now := time.Now()
+	if claims.Exp <= now.Unix() {
+		return nil, errSFUAuthExpired
+	}
+	if claims.Iat != 0 && (claims.Iat > now.Unix() || claims.Exp-claims.Iat > int64(sfuTokenMaxTTL.Seconds())) {
+		return nil, errSFUAuthExpired
+	}
+	if claims.Room != verifier.room {
+		return nil, errSFUAuthWrongRoom
+	}
+	if strings.TrimSpace(identity) == "" || claims.Subject != identity {
+		return nil, errSFUAuthWrongSubject
+	}
+	if (claims.TURNURL == "") != (claims.TURNUsername == "" && claims.TURNCredential == "") || (claims.TURNURL != "" && (claims.TURNUsername == "" || claims.TURNCredential == "")) {
+		return nil, errSFUAuthMalformed
+	}
+	if claims.TURNURL != "" && (claims.Iat == 0 || claims.Exp-claims.Iat > int64(sfuTURNRESTCredentialTTL.Seconds())) {
+		return nil, errSFUAuthExpired
+	}
+	for _, role := range claims.Roles {
+		if role == requiredRole {
+			return &claims, nil
+		}
+	}
+	return nil, errSFUAuthWrongRole
+}
+
 // sfuAuthVerifier mints and verifies SFU tokens for one room with one key.
 type sfuAuthVerifier struct {
-	key  []byte
-	room string
+	key        []byte
+	room       string
+	turnURL    string
+	turnSecret string
 }
 
 // validSFURole reports whether role is one the SFU grants.
@@ -165,7 +268,22 @@ func loadSFUAuthVerifier() (*sfuAuthVerifier, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newSFUAuthVerifier(key, sfuAuthRoom())
+	verifier, err := newSFUAuthVerifier(key, sfuAuthRoom())
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_REST_SECRET_FILE")) != "" || strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_REST_SECRET")) != "" {
+		config, configured, err := sfuTURNConfigFromEnv()
+		if err != nil {
+			return nil, fmt.Errorf("load SFU TURN config: %w", err)
+		}
+		if !configured || config.RESTSecret == "" {
+			return nil, errors.New("TURN REST mode configuration is incomplete")
+		}
+		verifier.turnURL = config.URL
+		verifier.turnSecret = config.RESTSecret
+	}
+	return verifier, nil
 }
 
 // sfuChildEnv returns this process's environment with any inherited SFU key
@@ -232,10 +350,8 @@ func (v *sfuAuthVerifier) mint(claims sfuTokenClaims) (string, error) {
 // valid for ttl from now.
 func (v *sfuAuthVerifier) mintSFUToken(room, subject string, roles []string, ttl time.Duration) (string, error) {
 	return v.mint(sfuTokenClaims{
-		Room:    room,
-		Roles:   roles,
-		Subject: subject,
-		Exp:     time.Now().Add(ttl).Unix(),
+		Room: room, Roles: roles, Subject: subject,
+		Exp: time.Now().Add(ttl).Unix(),
 	})
 }
 
@@ -291,6 +407,19 @@ func (v *sfuAuthVerifier) verify(token, role string) (*sfuTokenClaims, error) {
 		}
 	}
 	return nil, errSFUAuthWrongRole
+}
+
+func runMintBrowserToken(subject, role string, ttl time.Duration) error {
+	verifier, err := loadSFUAuthVerifier()
+	if err != nil {
+		return err
+	}
+	token, err := mintBrowserSFUToken(verifier, subject, role, ttl)
+	if err != nil {
+		return err
+	}
+	fmt.Println(token)
+	return nil
 }
 
 // runMintToken implements -mode=mint-token. It prints one token to stdout and

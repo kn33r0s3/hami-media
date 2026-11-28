@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +49,54 @@ func TestSFUTokenMintVerifyRoundTrip(t *testing.T) {
 		if claims.Room != "default" || claims.Subject != "alice" {
 			t.Fatalf("claims mismatch: %+v", claims)
 		}
+	}
+}
+
+func TestBrowserSFUTokenCarriesOnlyShortLivedTURNRESTCredentials(t *testing.T) {
+	verifier := testSFUAuthVerifier(t)
+	verifier.turnURL = "turn:turn.example.invalid:3478"
+	verifier.turnSecret = "test-turn-rest-shared-secret-0123456789"
+	token, err := mintBrowserSFUToken(verifier, "viewer-1", sfuTokenRoleSubscribe, time.Hour)
+	if err != nil {
+		t.Fatalf("mintBrowserSFUToken: %v", err)
+	}
+	claims, err := verifyBrowserSFUToken(verifier, token, sfuTokenRoleSubscribe, "viewer-1")
+	if err != nil {
+		t.Fatalf("verifyBrowserSFUToken: %v", err)
+	}
+	if claims.TURNURL != verifier.turnURL || claims.TURNUsername == "" || claims.TURNCredential == "" {
+		t.Fatalf("TURN REST claims missing: %+v", claims)
+	}
+	if claims.Exp-claims.Iat > int64(sfuTURNRESTCredentialTTL.Seconds()) {
+		t.Fatalf("browser token outlives TURN credential: lifetime=%d seconds", claims.Exp-claims.Iat)
+	}
+	if strings.Contains(token, verifier.turnSecret) {
+		t.Fatal("browser token contains TURN REST shared secret")
+	}
+	if _, _, err := generateSFUTURNRESTCredentials(verifier.turnSecret, "bad:user", time.Minute); err == nil {
+		t.Fatal("TURN REST username containing colon accepted")
+	}
+}
+
+func TestBrowserSFUTokenWithoutTURNKeepsTURNFieldsEmpty(t *testing.T) {
+	verifier := testSFUAuthVerifier(t)
+	token, err := mintBrowserSFUToken(verifier, "viewer-1", sfuTokenRoleSubscribe, time.Minute)
+	if err != nil {
+		t.Fatalf("mint browser token without TURN: %v", err)
+	}
+	claims, err := verifyBrowserSFUToken(verifier, token, sfuTokenRoleSubscribe, "viewer-1")
+	if err != nil {
+		t.Fatalf("verify browser token without TURN: %v", err)
+	}
+	if claims.TURNURL != "" || claims.TURNUsername != "" || claims.TURNCredential != "" {
+		t.Fatalf("unexpected TURN fields in token: %+v", claims)
+	}
+	legacy, err := verifier.mintSFUToken("default", "viewer-legacy", []string{sfuTokenRoleSubscribe}, time.Minute)
+	if err != nil {
+		t.Fatalf("mint legacy no-TURN token: %v", err)
+	}
+	if _, err := verifyBrowserSFUToken(verifier, legacy, sfuTokenRoleSubscribe, "viewer-legacy"); err != nil {
+		t.Fatalf("legacy token without iat rejected by browser path: %v", err)
 	}
 }
 

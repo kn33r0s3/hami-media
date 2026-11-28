@@ -3,8 +3,13 @@
 /hami-media
 hami-media
 
-# Run logs and measurement output stay out of the repo.
+# Run logs and measurement output stay out of the repo, except the recorded
+# local safe-suite summary referenced by docs/change-log.md.
 *.log
+/results/test-all/*/
+!/results/test-all/20261128T141000Z-Rvqv8B/
+/results/test-all/20261128T141000Z-Rvqv8B/*
+!/results/test-all/20261128T141000Z-Rvqv8B/summary.json
 
 # macOS Finder metadata.
 .DS_Store

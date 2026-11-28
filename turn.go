@@ -49,6 +49,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/pion/turn/v5"
 	"github.com/pion/webrtc/v4"
@@ -63,6 +64,11 @@ const sfuTURNDefaultRealm = "hami"
 // sfuTURNDefaultListen is the listen address for -mode=turn-server.
 const sfuTURNDefaultListen = "127.0.0.1:3478"
 
+// Browser TURN credentials are deliberately much shorter-lived than the
+// maximum Hami token lifetime. Clients receive only derived credentials;
+// the TURN REST shared secret never leaves the server.
+const sfuTURNRESTCredentialTTL = 10 * time.Minute
+
 // sfuTURNRelayMinPort / sfuTURNRelayMaxPort bound relay allocations.
 // 10,000 ports (49152-59152): one relay port per concurrent
 // TURN-relayed client, so the 20x10000 target is not capped at 1,000
@@ -72,13 +78,52 @@ const (
 	sfuTURNRelayMaxPort = 59152
 )
 
-// sfuTURNConfig is everything a client (or the standalone server) needs
-// to use the TURN server. Password is never logged.
 type sfuTURNConfig struct {
-	URL      string
-	Username string
-	Password string
-	Realm    string
+	URL        string
+	Username   string
+	Password   string
+	Realm      string
+	RESTSecret string
+	ListenAddr string
+	RelayIP    net.IP
+}
+
+// loadSFUTURNRESTSecret returns the optional TURN REST shared secret. The
+// secret stays server-side; only timestamped credentials derived from it are
+// placed in expiring Hami client tokens.
+func loadSFUTURNRESTSecret() (string, bool, error) {
+	file := strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_REST_SECRET_FILE"))
+	value := strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_REST_SECRET"))
+	if file != "" && value != "" {
+		return "", false, errors.New("set only one of HAMI_SFU_TURN_REST_SECRET_FILE and HAMI_SFU_TURN_REST_SECRET")
+	}
+	if file != "" {
+		raw, err := readOwnerOnlySecretFile(file, "TURN REST shared-secret file")
+		if err != nil {
+			return "", false, err
+		}
+		value = string(raw)
+	}
+	if value == "" {
+		return "", false, nil
+	}
+	if len(value) < sfuTokenMinKeyBytes {
+		return "", false, fmt.Errorf("TURN REST shared secret is %d bytes, want at least %d", len(value), sfuTokenMinKeyBytes)
+	}
+	return value, true, nil
+}
+
+func generateSFUTURNRESTCredentials(sharedSecret, user string, ttl time.Duration) (username, password string, err error) {
+	if strings.TrimSpace(sharedSecret) == "" {
+		return "", "", errors.New("TURN REST shared secret is required")
+	}
+	if strings.TrimSpace(user) == "" || strings.Contains(user, ":") {
+		return "", "", errors.New("TURN REST user must be non-empty and cannot contain ':'")
+	}
+	if ttl <= 0 || ttl > sfuTURNRESTCredentialTTL {
+		return "", "", fmt.Errorf("TURN REST credential TTL must be > 0 and <= %s", sfuTURNRESTCredentialTTL)
+	}
+	return turn.GenerateLongTermTURNRESTCredentials(sharedSecret, user, ttl)
 }
 
 // loadSFUTURNPassword reads the TURN password from
@@ -106,8 +151,9 @@ func loadSFUTURNPassword() (string, error) {
 // can run without TURN. The URL and realm always have defaults.
 func sfuTURNConfigFromEnv() (sfuTURNConfig, bool, error) {
 	config := sfuTURNConfig{
-		URL:   strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_URL")),
-		Realm: strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_REALM")),
+		URL:        strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_URL")),
+		Realm:      strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_REALM")),
+		ListenAddr: strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_LISTEN")),
 	}
 	if config.URL == "" {
 		config.URL = sfuTURNDefaultURL
@@ -115,15 +161,46 @@ func sfuTURNConfigFromEnv() (sfuTURNConfig, bool, error) {
 	if config.Realm == "" {
 		config.Realm = sfuTURNDefaultRealm
 	}
-	config.Username = strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_USERNAME"))
-	if config.Username == "" {
-		return config, false, nil
+	if relayIP := strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_RELAY_IP")); relayIP != "" {
+		config.RelayIP = net.ParseIP(relayIP)
+		if config.RelayIP == nil || !config.RelayIP.IsGlobalUnicast() || config.RelayIP.IsLoopback() {
+			return config, false, errors.New("HAMI_SFU_TURN_RELAY_IP must be a valid unicast address and not loopback")
+		}
 	}
-	password, err := loadSFUTURNPassword()
+	var err error
+	config.RESTSecret, _, err = loadSFUTURNRESTSecret()
 	if err != nil {
 		return config, false, err
 	}
-	config.Password = password
+	config.Username = strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_USERNAME"))
+	if config.RESTSecret != "" {
+		if config.Username != "" || strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_PASSWORD")) != "" ||
+			strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_PASSWORD_FILE")) != "" {
+			return config, false, errors.New("TURN REST mode cannot be combined with static TURN username/password")
+		}
+		if strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_URL")) == "" {
+			return config, false, errors.New("HAMI_SFU_TURN_URL is required in TURN REST mode")
+		}
+		if config.ListenAddr == "" {
+			return config, false, errors.New("HAMI_SFU_TURN_LISTEN is required in TURN REST mode")
+		}
+		if config.RelayIP == nil {
+			return config, false, errors.New("HAMI_SFU_TURN_RELAY_IP is required in TURN REST mode")
+		}
+		if strings.TrimSpace(os.Getenv("HAMI_SFU_ICE_PUBLIC_IP")) == "" ||
+			strings.TrimSpace(os.Getenv("HAMI_SFU_ICE_PORT_MIN")) == "" ||
+			strings.TrimSpace(os.Getenv("HAMI_SFU_ICE_PORT_MAX")) == "" {
+			return config, false, errors.New("TURN REST mode also requires public HAMI_SFU_ICE_PUBLIC_IP and HAMI_SFU_ICE_PORT_MIN/MAX for SFU candidates")
+		}
+		return config, true, nil
+	}
+	if config.Username == "" {
+		return config, false, nil
+	}
+	config.Password, err = loadSFUTURNPassword()
+	if err != nil {
+		return config, false, err
+	}
 	return config, true, nil
 }
 
@@ -159,11 +236,34 @@ type sfuTURNServer struct {
 // given username->password map. Relay allocations are confined to
 // sfuTURNRelayMinPort..sfuTURNRelayMaxPort on the listen IP.
 func startSFUTURNServer(addr, realm string, users map[string]string) (*sfuTURNServer, error) {
+	if len(users) == 0 {
+		return nil, errors.New("TURN server needs at least one user")
+	}
+	return startSFUTURNServerWithAuth(addr, realm, nil, func(ra *turn.RequestAttributes) (string, []byte, bool) {
+		password, exists := users[ra.Username]
+		if !exists {
+			return "", nil, false
+		}
+		return ra.Username, turn.GenerateAuthKey(ra.Username, ra.Realm, password), true
+	})
+}
+
+func startSFUTURNRESTServer(addr, realm string, sharedSecret string, relayIP net.IP) (*sfuTURNServer, error) {
+	if len(sharedSecret) < sfuTokenMinKeyBytes {
+		return nil, fmt.Errorf("TURN REST shared secret is %d bytes, want at least %d", len(sharedSecret), sfuTokenMinKeyBytes)
+	}
+	if relayIP == nil || !relayIP.IsGlobalUnicast() || relayIP.IsLoopback() {
+		return nil, errors.New("TURN REST server requires an explicit routable HAMI_SFU_TURN_RELAY_IP")
+	}
+	return startSFUTURNServerWithAuth(addr, realm, relayIP, turn.LongTermTURNRESTAuthHandler(sharedSecret, nil))
+}
+
+func startSFUTURNServerWithAuth(addr, realm string, relayIP net.IP, authHandler turn.AuthHandler) (*sfuTURNServer, error) {
 	if realm == "" {
 		return nil, errors.New("TURN realm is required")
 	}
-	if len(users) == 0 {
-		return nil, errors.New("TURN server needs at least one user")
+	if authHandler == nil {
+		return nil, errors.New("TURN auth handler is required")
 	}
 	conn, err := net.ListenPacket("udp", addr)
 	if err != nil {
@@ -174,30 +274,24 @@ func startSFUTURNServer(addr, realm string, users map[string]string) (*sfuTURNSe
 		_ = conn.Close()
 		return nil, fmt.Errorf("TURN listen address %s is not UDP", conn.LocalAddr())
 	}
-	relayIP := listenAddr.IP
 	if relayIP == nil {
-		relayIP = net.ParseIP("127.0.0.1")
+		relayIP = listenAddr.IP
+		if relayIP == nil || relayIP.IsUnspecified() {
+			relayIP = net.ParseIP("127.0.0.1")
+		}
 	}
 	server, err := turn.NewServer(turn.ServerConfig{
-		Realm: realm,
-		AuthHandler: func(ra *turn.RequestAttributes) (string, []byte, bool) {
-			password, exists := users[ra.Username]
-			if !exists {
-				return "", nil, false
-			}
-			return ra.Username, turn.GenerateAuthKey(ra.Username, ra.Realm, password), true
-		},
-		PacketConnConfigs: []turn.PacketConnConfig{
-			{
-				PacketConn: conn,
-				RelayAddressGenerator: &turn.RelayAddressGeneratorPortRange{
-					RelayAddress: relayIP,
-					Address:      "0.0.0.0",
-					MinPort:      sfuTURNRelayMinPort,
-					MaxPort:      sfuTURNRelayMaxPort,
-				},
+		Realm:       realm,
+		AuthHandler: authHandler,
+		PacketConnConfigs: []turn.PacketConnConfig{{
+			PacketConn: conn,
+			RelayAddressGenerator: &turn.RelayAddressGeneratorPortRange{
+				RelayAddress: relayIP,
+				Address:      "0.0.0.0",
+				MinPort:      sfuTURNRelayMinPort,
+				MaxPort:      sfuTURNRelayMaxPort,
 			},
-		},
+		}},
 	})
 	if err != nil {
 		_ = conn.Close()
@@ -231,17 +325,25 @@ func runTURNServer(listenAddr string) (returnErr error) {
 		return err
 	}
 	if !configured {
-		return errors.New("TURN server needs HAMI_SFU_TURN_USERNAME and HAMI_SFU_TURN_PASSWORD_FILE (or HAMI_SFU_TURN_PASSWORD)")
+		return errors.New("TURN server needs static username/password or a configured TURN REST shared secret")
 	}
-	if listenAddr == "" {
-		listenAddr = strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_LISTEN"))
-	}
-	if listenAddr == "" {
-		listenAddr = sfuTURNDefaultListen
+	if config.RESTSecret != "" && listenAddr != "" && listenAddr != config.ListenAddr {
+		return errors.New("TURN REST mode uses HAMI_SFU_TURN_LISTEN; do not override with -turn-listen")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	server, err := startSFUTURNServer(listenAddr, config.Realm, map[string]string{config.Username: config.Password})
+	var server *sfuTURNServer
+	if config.RESTSecret != "" {
+		server, err = startSFUTURNRESTServer(config.ListenAddr, config.Realm, config.RESTSecret, config.RelayIP)
+	} else {
+		if listenAddr == "" {
+			listenAddr = config.ListenAddr
+		}
+		if listenAddr == "" {
+			listenAddr = sfuTURNDefaultListen
+		}
+		server, err = startSFUTURNServer(listenAddr, config.Realm, map[string]string{config.Username: config.Password})
+	}
 	if err != nil {
 		return err
 	}
@@ -250,7 +352,11 @@ func runTURNServer(listenAddr string) (returnErr error) {
 			returnErr = errors.Join(returnErr, fmt.Errorf("close TURN server: %w", err))
 		}
 	}()
-	fmt.Fprintf(os.Stderr, "hami TURN server: listening=%s realm=%s url=%s\n", server.Addr(), config.Realm, server.URL())
+	if config.RESTSecret != "" {
+		fmt.Fprintf(os.Stderr, "hami TURN REST server: listening=%s advertised_relay_ip=%s realm=%s credentials=short-lived\n", server.Addr(), config.RelayIP, config.Realm)
+	} else {
+		fmt.Fprintf(os.Stderr, "hami TURN server: listening=%s realm=%s url=%s\n", server.Addr(), config.Realm, server.URL())
+	}
 	<-ctx.Done()
 	return nil
 }

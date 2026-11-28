@@ -26,7 +26,20 @@ Sync status: **not synced**. This tree is a VM working copy; the
 coordinator merges it and the owner syncs it. Nothing in this log
 claims a Mac run.
 
-## Format for later entries
+## 2026-11-28 — TURN REST and public ICE preparation (local working tree)
+
+Working copy: Mac `main`, based on the updated `origin/main`. Go 1.27.4 (darwin/arm64), module Go 1.24, Pion version as recorded by `go.mod`.
+
+| Change | Local verification evidence |
+|---|---|
+| TURN REST credential generation, browser-token TURN claims, and REST server configuration | Focused Go tests and `go build ./...` passed. |
+| Public ICE address and UDP range configuration for browser `serve`; SDK ICE configuration | `node test/web-sdk-test.mjs` passed. |
+| Safe verification suite on the rebased working tree | `results/test-all/20261128T141000Z-Rvqv8B/summary.json` reports PASS for leak scan, gofmt, vet, unit/integration, NACK carve-out, race, and four fuzz smoke tests. This is local Mac evidence, not a VM run. |
+
+G2 remains open: no different-network viewer media receipt or TURN relay allocation has been verified. Capacity/load testing was not run; the reference Mac swap preflight remains above its unchanged gate. No deployment or service restart was performed.
+
+Sync status: **not deployed**. This entry records local verification only and does not claim remote deployment or VM validation.
+
 
 ```
 ## YYYY-MM-DD — <short title>

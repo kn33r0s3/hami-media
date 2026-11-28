@@ -1,0 +1,54 @@
+{
+  "code_sha256_main_go": "391d77493d343b412fc94fe0f08e8397047b93736e0659b9f5e16fe1350de9dc",
+  "environment": {
+    "go_version": "go version go1.27.4 darwin/arm64",
+    "platform": "macOS-26.6.2-arm64-arm-64bit"
+  },
+  "image_hash": "n/a-native",
+  "parameters": {
+    "fuzz_time_per_target": "10s",
+    "runner": "scripts/test-all.sh"
+  },
+  "raw_log_sha256": {
+    "fuzz-FuzzParseRTCP.txt": "0ee09c2c49520bd618cd07b2c048be0877b2630e3163c4daf55637eb2c1f7986",
+    "fuzz-FuzzParseRTP.txt": "2d951a8bf02584abaad6562db29c9492fb4414548dc95d8b8763985b3f4a7eb7",
+    "fuzz-FuzzParseSDP.txt": "b7f09c3cc2fb064eec9be8ae19fc595b6c5bc342717aa612c93848dd5dcdda2e",
+    "fuzz-FuzzSignalingJSON.txt": "f30b73986fbdf84442c041d37a87d53f7f331e68f23a15cd9965a7905076f05a",
+    "leak.txt": "72ce0f9dad21d675665b240d20e9bb4131a5713eac0841d94d3d3d2d8f364ac9",
+    "nack.txt": "613f2a5dcf3025dbde758f4fe8dcf225eb0590ad9b3ca5258a72df62ad0cacb7",
+    "race.txt": "f6c950e8fee264ab77b01cdb30b2fde513d6caa1325a65afa71d4b2f37a514f9",
+    "unit.txt": "356304f4a7e9aecd83e2532f51c4bb23afbf59fc3c4f3e12af8bb3ebac64a5e7",
+    "vet.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "raw_logs": [
+    "fuzz-FuzzParseRTCP.txt",
+    "fuzz-FuzzParseRTP.txt",
+    "fuzz-FuzzParseSDP.txt",
+    "fuzz-FuzzSignalingJSON.txt",
+    "leak.txt",
+    "nack.txt",
+    "race.txt",
+    "unit.txt",
+    "vet.txt"
+  ],
+  "schema": "hami-media-test-all/v1",
+  "source_manifest_sha256": "09ea2f666271a6c2c2ea5f0967b110a1c996e385902427633eca4dd2f99ac7ab",
+  "started_at_utc": "2026-11-28T14:10:00+00:00",
+  "status": "PASS",
+  "steps": {
+    "fuzz:FuzzParseRTCP": "PASS",
+    "fuzz:FuzzParseRTP": "PASS",
+    "fuzz:FuzzParseSDP": "PASS",
+    "fuzz:FuzzSignalingJSON": "PASS",
+    "go_vet": "PASS",
+    "gofmt": "PASS",
+    "leak_scan": "PASS",
+    "nack_carve_out": "PASS",
+    "overall": "PASS",
+    "race": "PASS",
+    "unit_and_integration": "PASS"
+  },
+  "trial_ids": [
+    "20261128T141000Z-Rvqv8B"
+  ]
+}

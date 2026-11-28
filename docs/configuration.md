@@ -1,6 +1,6 @@
 # Configuration
 
-Run `./hami-media -h` for the full flag list. This page covers the flags and settings you will actually touch.
+Run `go run . -h` for the full flag list from the current source tree. This page covers the flags and settings you will actually touch.
 
 ## Modes
 
@@ -13,6 +13,7 @@ One binary, several public modes. `-mode` picks the job.
 | `sfu-single` | The scale proof: N publishers, M viewers each, one room. |
 | `sfu-cascade` | SFU proof across worker processes. |
 | `mint-token` | Print one client token and exit. |
+| `mint-browser-token` | Print one short-lived browser token and exit. |
 | `turn-server` | Run the standalone TURN relay until stopped. |
 
 Internal proof and server modes are hidden by default. Pass `-dev` to
@@ -53,7 +54,26 @@ The server process is started by the harness, not by hand. It inherits its liste
 | `-max-subscribers` | 0 | Maximum concurrent viewers. Same rules as `-max-publishers`. |
 | `-max-heap-bytes` | derived | M7-H service mode derives a heap guard from its viewer limit. An explicit value overrides it; 0 disables the heap guard. |
 
-Check the detector's answer without starting a server: `./hami-media capacity`. It prints the device, the recommended limits, the scale factor, and the anchors. It takes no arguments.
+Check the detector's answer without starting a server: `go run . capacity`. It prints the device, the recommended limits, the scale factor, and the anchors. It takes no arguments.
+
+## Browser token flags (`-mode mint-browser-token`)
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-browser-token-subject` | — | Identity for the browser token. Required. |
+| `-browser-token-role` | — | `publish` or `subscribe`. Required. |
+| `-browser-token-ttl` | 10 min | Requested token lifetime; TURN REST mode caps it at the TURN credential lifetime. |
+
+The command also uses `HAMI_SFU_ROOM` (default `default`) and the configured HMAC key. Run it on a trusted host and protect its stdout: the token contains short-lived TURN credentials when TURN REST mode is enabled.
+
+## Serve flags (`-mode serve`)
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-serve-listen` | `127.0.0.1:8080` | HTTP listen address. |
+| `-serve-public-ip` | — | Explicit public ICE candidate address; equivalent to `HAMI_SFU_ICE_PUBLIC_IP`. Configure the matching UDP port range and firewall separately. |
+
+`serve` remains loopback-only unless a public ICE address and both UDP port bounds are configured.
 
 ## Token flags (`-mode mint-token`)
 
@@ -83,6 +103,12 @@ Check the detector's answer without starting a server: `./hami-media capacity`. 
 | `HAMI_SFU_TURN_PASSWORD_FILE` | Path to a file holding the TURN password. Preferred. |
 | `HAMI_SFU_TURN_REALM` | TURN realm. Default `hami`. |
 | `HAMI_SFU_TURN_LISTEN` | Where `-mode turn-server` listens. Default `127.0.0.1:3478`. |
+| `HAMI_SFU_TURN_REST_SECRET` | TURN REST shared secret. Keep it server-side; do not place it in browser configuration. |
+| `HAMI_SFU_TURN_REST_SECRET_FILE` | Owner-only file containing the TURN REST shared secret; set instead of the direct secret variable. |
+| `HAMI_SFU_TURN_RELAY_IP` | Explicit routable relay address required for TURN REST mode. |
+| `HAMI_SFU_ICE_PUBLIC_IP` | Public ICE candidate address for `serve`; required with both ICE port bounds. |
+| `HAMI_SFU_ICE_PORT_MIN` | Lowest UDP port in the public ICE range. |
+| `HAMI_SFU_ICE_PORT_MAX` | Highest UDP port in the public ICE range. |
 | `HAMI_SFU_EGRESS_SHARDS` | Egress shard count, 0–32. 0 is the default. |
 | `GOMEMLIMIT` | Go heap limit. If unset, the binary sets a 4 GiB default; M7-H service mode lowers it to the derived heap budget when that budget is smaller. |
 | `GOGC` | Go GC target percentage. Default 100. Lower values collect more often (less heap, more CPU); aggressive values cost frames — GOGC 20 lost frames on 3 of 20 tracks at 20 x 8,000, GOGC 50 lost frames on 1 track, default lost none. |
