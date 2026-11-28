@@ -32,6 +32,37 @@ and [docs/stop-rules.md](docs/stop-rules.md).
 - It works behind a home router too. A built-in TURN server relays video when a direct connection is blocked.
 - It measures itself. Every run reports how many frames arrived and how late they were.
 
+## Try it in a browser (GitHub Codespaces)
+
+Start a Linux development environment in your browser:
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/kn33r0s3/hami-media)
+
+The devcontainer installs FFmpeg and downloads Go modules after creation. The image tracks the current Go devcontainer release; the module declares Go 1.26.0, so verify the selected toolchain with `go version` if a build reports a toolchain error.
+
+Inside the Codespace terminal:
+
+```sh
+go build -o hami-media .
+ffmpeg -f lavfi -i testsrc=duration=3:size=640x360:rate=5 \
+  -c:v libx264 -f h264 test.h264
+./hami-media -mode pair -video-file test.h264 -duration 3s
+```
+
+This exercises a local simulated publisher/viewer path and prints its run report when the environment permits the required networking. It is not a real-browser or remote-media test.
+
+### Suitable uses
+
+- Build the project and run Go tests or vet.
+- Try short local proof runs, subject to Codespaces networking and the unchanged host-safety preflight.
+- Build and review contributions.
+
+### Limitations
+
+- This is not proof that a phone or other remote viewer can receive media. Codespaces port forwarding does not establish Hami's public UDP/WebRTC media path; G2 remains open.
+- Do not use Codespaces results as comparable capacity benchmarks for the reference machine.
+- Codespaces availability, quotas, and prebuild configuration depend on GitHub account and repository settings; check GitHub's current Codespaces documentation for applicable limits.
+
 ## Run it in 5 minutes
 
 You need Go 1.24 or newer. macOS, Linux, and Windows all work.

@@ -986,7 +986,7 @@ func main() {
 		}
 		return
 	}
-	mode := flag.String("mode", "pair", "mode: pair, sfu, sfu-single, sfu-cascade, turn-server, mint-token, or serve")
+	mode := flag.String("mode", "pair", "mode: pair, sfu, sfu-single, sfu-cascade, turn-server, mint-token, mint-browser-token, or serve")
 	dev := flag.Bool("dev", false, "enable internal proof and server modes")
 	videoPath := flag.String("video-file", "", "local Annex-B H.264 source file")
 	duration := flag.Duration("duration", 3*time.Second, "local media send duration")
