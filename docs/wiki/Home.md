@@ -33,17 +33,17 @@ Treat `serve` as a development path until a viewer on another network is verifie
 
 ## Where to start
 
-**See a local media proof:** [Quickstart: pair mode](Quickstart-Pair-Mode) — build the binary and run a simulated publisher/viewer pair on one machine.
+**See a local media proof:** [Quickstart: pair mode](Quickstart-Pair-Mode.md) — build the binary and run a simulated publisher/viewer pair on one machine.
 
 **Start a browser development environment:** [Try it in a Codespace](../../README.md#try-it-in-a-browser-github-codespaces) — build and run local checks. It does not verify remote UDP media delivery.
 
-**Run a local SFU proof:** [Running sfu-single locally](Running-SFU-Single) — use one room and local simulated peers; this is not a remote-viewer test.
+**Run a local SFU proof:** [Running sfu-single locally](Running-SFU-Single.md) — use one room and local simulated peers; this is not a remote-viewer test.
 
-**Understand the design:** [Architecture overview](Architecture) — modes, routing, and capacity detection.
+**Understand the design:** [Architecture overview](Architecture.md) — modes, routing, and capacity detection.
 
-**Review the measurements:** [Measurement and capacity](Measurement-and-Capacity) — what the recorded results establish and how they are reproduced.
+**Review the measurements:** [Measurement and capacity](Measurement-and-Capacity.md) — what the recorded results establish and how they are reproduced.
 
-**Evaluate the comparison:** [Comparison with LiveKit OSS](Comparison-LiveKit-OSS) — read alongside the preregistration and its open G2 gate.
+**Evaluate the comparison:** [Comparison with LiveKit OSS](Comparison-LiveKit-OSS.md) — read alongside the preregistration and its open G2 gate.
 
 ---
 
@@ -52,33 +52,33 @@ Treat `serve` as a development path until a viewer on another network is verifie
 > Pages marked as linked but not yet written will be added as time and verified content allow. A dead link is a planned page, not a claim that the page already exists.
 
 ### Getting started
-- [Quickstart: pair mode](Quickstart-Pair-Mode)
-- [Building from source](Building-From-Source)
-- [Configuration reference](Configuration-Reference)
+- [Quickstart: pair mode](Quickstart-Pair-Mode.md)
+- [Building from source](Building-From-Source.md)
+- [Configuration reference](Configuration-Reference.md)
 
 ### Operating
-- [Modes and what they do](Modes)
-- [The capacity detector](Capacity-Detector)
-- [Host safety gates](Host-Safety-Gates)
-- [TURN: static vs REST auth](TURN-Authentication)
-- [systemd deployment](systemd-Deployment) — checked-in units are localhost-oriented and are not the verified public deployment path.
+- [Modes and what they do](Modes.md)
+- [The capacity detector](Capacity-Detector.md)
+- [Host safety gates](Host-Safety-Gates.md)
+- [TURN: static vs REST auth](TURN-Authentication.md)
+- [systemd deployment](systemd-Deployment.md) — checked-in units are localhost-oriented and are not the verified public deployment path.
 
 ### Understanding
-- [Architecture overview](Architecture)
-- [Why one room per process](One-Room-Per-Process)
-- [Why no Redis](Why-No-Redis)
-- [What the browser SDK does today](Browser-SDK)
+- [Architecture overview](Architecture.md)
+- [Why one room per process](One-Room-Per-Process.md)
+- [Why no Redis](Why-No-Redis.md)
+- [What the browser SDK does today](Browser-SDK.md)
 
 ### Measuring
-- [Measurement and capacity](Measurement-and-Capacity)
-- [Reproducing the published numbers](Reproducing-Numbers)
-- [Reading test evidence](Reading-Test-Evidence)
+- [Measurement and capacity](Measurement-and-Capacity.md)
+- [Reproducing the published numbers](Reproducing-Numbers.md)
+- [Reading test evidence](Reading-Test-Evidence.md)
 
 ### Contributing
-- [Building and testing](Building-and-Testing)
-- [Test harness overview](Test-Harness)
-- [Change log discipline](Change-Log-Discipline)
-- [Approval register](Approval-Register)
+- [Building and testing](Building-and-Testing.md)
+- [Test harness overview](Test-Harness.md)
+- [Change log discipline](Change-Log-Discipline.md)
+- [Approval register](Approval-Register.md)
 
 Pages will be added when there is verified content to say, not merely to fill this list.
 
@@ -101,15 +101,15 @@ The repository documentation is canonical; this wiki summarizes and connects it.
 
 | Topic | Repository document | Wiki page |
 |---|---|---|
-| Setup | [Setup](../setup.md) | [Building from source](Building-From-Source) |
-| Configuration | [Configuration](../configuration.md) | [Configuration reference](Configuration-Reference) |
-| Capacity | [Capacity](../capacity.md) | [Measurement and capacity](Measurement-and-Capacity) |
-| TURN | [TURN](../turn.md), [Auth and TURN](../auth-turn.md) | [TURN authentication](TURN-Authentication) |
-| Operator guidance | [Operator guide](../operator.md) | [Operating](Operating) |
+| Setup | [Setup](../setup.md) | [Building from source](Building-From-Source.md) |
+| Configuration | [Configuration](../configuration.md) | [Configuration reference](Configuration-Reference.md) |
+| Capacity | [Capacity](../capacity.md) | [Measurement and capacity](Measurement-and-Capacity.md) |
+| TURN | [TURN](../turn.md), [Auth and TURN](../auth-turn.md) | [TURN authentication](TURN-Authentication.md) |
+| Operator guidance | [Operator guide](../operator.md) | [Operating](Operating.md) |
 | Known limitations | [Known limitations](../known-limitations.md) | See “What hami-media is not” |
-| Troubleshooting | [Troubleshooting](../troubleshooting.md) | [Troubleshooting](Troubleshooting) |
-| Architecture | [Architecture](../architecture.md) | [Architecture overview](Architecture) |
-| LiveKit comparison | [Comparison draft](../livekit-comparison-oss.md) | [Comparison with LiveKit OSS](Comparison-LiveKit-OSS) |
+| Troubleshooting | [Troubleshooting](../troubleshooting.md) | [Troubleshooting](Troubleshooting.md) |
+| Architecture | [Architecture](../architecture.md) | [Architecture overview](Architecture.md) |
+| LiveKit comparison | [Comparison draft](../livekit-comparison-oss.md) | [Comparison with LiveKit OSS](Comparison-LiveKit-OSS.md) |
 
 If a wiki page and repository document disagree, the repository document wins; report the mismatch as an issue.
 
@@ -122,7 +122,7 @@ If a wiki page and repository document disagree, the repository document wins; r
 - Keep changes scoped and tied to a concrete test or documented need.
 - Treat capacity claims as claims only when the evidence and protocol can be reviewed and reproduced.
 
-See [Change log discipline](Change-Log-Discipline), [stop rules](../stop-rules.md), and the [approval register](../approval-register.md).
+See [Change log discipline](Change-Log-Discipline.md), [stop rules](../stop-rules.md), and the [approval register](../approval-register.md).
 
 ---
 
