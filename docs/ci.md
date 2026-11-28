@@ -26,21 +26,16 @@ is also saved as `docs/ci/loopback-job.yml` so it can be dropped into
 
 In this VM sandbox those six tests FAIL — the sandbox blocks
 unconnected UDP sends, and Pion only ever sends unconnected, so no
-ICE packet can leave either side. Five of the six pass on a real
-runner (and on the reference machine). The sixth,
-`TestLocalSFURoutesAuthorizedStreamsAndRTCP`, FAILS on a default
-build on any real runner too: job 2.1 restored SRTP replay
-protection, so the viewer's SRTP layer drops the re-sent copy the
-test counts as proof of a NACK retransmission (see
-`docs/nack-test-carve-out.md`). It passes only with
-`-tags hami_disable_srtp_replay`, which is how the CI job and the
-release gate run it. The CI job therefore must run
-on a real runner; a sandbox runner would fail the job for a sandbox
-reason, not a code reason. The release gate
-(`scripts/release-check.sh`) encodes exactly this: it runs the suite
-twice — a default run that skips the NACK test, and a tagged run
-covering only that test — and passes when
-the failing set is a subset of the six known sandbox failures.
+ICE packet can leave either side. All six pass on a real runner (and
+on the reference machine). `TestLocalSFURoutesAuthorizedStreamsAndRTCP`
+now injects a one-shot egress packet loss for each viewer and verifies
+recovery through the normal NACK path with SRTP replay protection
+enabled (see `docs/nack-retransmission-test.md`). The test runs in the
+default suite; no replay-disabling tag is used. The CI job therefore
+must run on a real runner; sandbox execution fails for environment
+constraints, not because of this test.
+The release gate (`scripts/release-check.sh`) runs the full suite and
+accepts only the six known sandbox UDP failures.
 
 ## What is owed
 

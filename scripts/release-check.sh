@@ -6,16 +6,6 @@
 # docs set exists, and the source manifest exists. Exit 0 = all gates
 # pass. This script does NOT create the tag; it only gates it.
 #
-# NACK carve-out (Option A, docs/nack-test-carve-out.md):
-# TestLocalSFURoutesAuthorizedStreamsAndRTCP is skipped in the
-# default test run and run separately below with
-# -tags hami_disable_srtp_replay. The test counts duplicate-sequence
-# packets at the viewer, but job 2.1 restored SRTP replay protection,
-# so the gate can never pass on a default build. The tag invocation
-# must -run ONLY that test (never the whole suite: the replay test
-# fails under the tag by design) and the tag must never be used for
-# a shipped/production binary. In the VM the tag changes nothing for
-# this test (it still fails at ICE), so it stays in the known set.
 set -eu
 export PATH="$HOME/go/bin:$PATH"
 FAIL=0
@@ -34,10 +24,7 @@ check "preregistration 16.1/16.2" test -f docs/benchmark-preregistration.json
 check "docs set" test -f docs/architecture.md -a -f docs/operator.md -a -f docs/api.md -a -f docs/known-limitations.md
 check "changelog" test -f CHANGELOG.md
 check "notice" test -f NOTICE
-go test -json -skip 'TestLocalSFURoutesAuthorizedStreamsAndRTCP' ./... 2>/dev/null > /tmp/release-check-tests.json || true
-# NACK loss test, tagged carve-out (docs/nack-test-carve-out.md):
-# -run ONLY this test, never the whole suite.
-go test -json -tags hami_disable_srtp_replay -run 'TestLocalSFURoutesAuthorizedStreamsAndRTCP' ./... 2>/dev/null >> /tmp/release-check-tests.json || true
+go test -json ./... 2>/dev/null > /tmp/release-check-tests.json || true
 python3 - <<'PY' || FAIL=1
 import json
 known = {"TestCountingUDPMuxCountsPeerWritesWithoutClosingSharedMux",

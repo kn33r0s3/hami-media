@@ -11,17 +11,6 @@
 # them separately. On a machine where UDP works they must pass;
 # the script exits non-zero whenever any test fails.
 #
-# NACK carve-out (Option A, docs/nack-test-carve-out.md):
-# TestLocalSFURoutesAuthorizedStreamsAndRTCP is skipped in the
-# default suite and run separately below with
-# -tags hami_disable_srtp_replay. The test counts duplicate-sequence
-# packets at the viewer, but job 2.1 restored SRTP replay protection,
-# so the viewer's SRTP layer drops the re-sent copy as a replay and
-# the gate can never pass on a default build. The tag invocation must
-# -run ONLY that test (never the whole suite: the replay test fails
-# under the tag by design) and the tag must never be used for a
-# shipped/production binary. In this VM the tag changes nothing for
-# this test (it still fails at ICE), so it stays in KNOWN below.
 set -u
 cd "$(dirname "$0")/.."
 
@@ -80,9 +69,7 @@ else
 fi
 
 echo "== unit + integration (go test) =="
-# The NACK loss test is skipped here; it runs separately below with
-# the carve-out tag (docs/nack-test-carve-out.md).
-if go test -skip 'TestLocalSFURoutesAuthorizedStreamsAndRTCP' -count=1 ./... > "$TMPDIR_WORK/unit.txt" 2>&1; then
+if go test -count=1 ./... > "$TMPDIR_WORK/unit.txt" 2>&1; then
   echo "unit: PASS"
   record_step unit_and_integration PASS
 else
@@ -92,22 +79,8 @@ else
   overall=1
 fi
 
-echo "== NACK loss test (tagged carve-out, see docs/nack-test-carve-out.md) =="
-# -run ONLY this test, never the whole suite: the replay test fails
-# under this tag by design. The tag is test-only, never for a
-# shipped/production binary.
-if go test -tags hami_disable_srtp_replay -run 'TestLocalSFURoutesAuthorizedStreamsAndRTCP' -count=1 ./... > "$TMPDIR_WORK/nack.txt" 2>&1; then
-  echo "nack loss test: PASS"
-  record_step nack_carve_out PASS
-else
-  echo "nack loss test: FAIL"
-  grep "^--- FAIL" "$TMPDIR_WORK/nack.txt" || true
-  record_step nack_carve_out FAIL
-  overall=1
-fi
-
 echo "== race (go test -race) =="
-if go test -race -skip 'TestLocalSFURoutesAuthorizedStreamsAndRTCP' -count=1 ./... > "$TMPDIR_WORK/race.txt" 2>&1; then
+if go test -race -count=1 ./... > "$TMPDIR_WORK/race.txt" 2>&1; then
   echo "race: PASS (no data races)"
   record_step race PASS
 else
@@ -138,10 +111,10 @@ fi
 
 echo "== summary =="
 if [ "$overall" -eq 0 ]; then
-  echo "test-all: ALL PASS (leak, gofmt, vet, unit, nack, race, fuzz)"
+  echo "test-all: ALL PASS (leak, gofmt, vet, unit, race, fuzz)"
   record_step overall PASS
 else
-  fails="$(grep "^--- FAIL" "$TMPDIR_WORK/unit.txt" "$TMPDIR_WORK/race.txt" "$TMPDIR_WORK/nack.txt" 2>/dev/null | sed 's/.*FAIL: \([A-Za-z0-9]*\).*/\1/' | sort -u | tr '\n' ' ')"
+  fails="$(grep "^--- FAIL" "$TMPDIR_WORK/unit.txt" "$TMPDIR_WORK/race.txt" 2>/dev/null | sed 's/.*FAIL: \([A-Za-z0-9]*\).*/\1/' | sort -u | tr '\n' ' ')"
   known_only=1
   for f in $fails; do
     case " $KNOWN " in *" $f "*) ;; *) known_only=0 ;; esac

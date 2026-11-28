@@ -33,26 +33,15 @@ jobs:
       - name: go vet
         run: go vet ./...
       - name: tests
-        # The NACK loss test is skipped here; it runs in the tagged
-        # step below (carve-out, docs/nack-test-carve-out.md).
-        run: go test -skip 'TestLocalSFURoutesAuthorizedStreamsAndRTCP' -count=1 ./...
-      - name: NACK loss test (tagged carve-out)
-        # -run ONLY this test, never the whole suite: the replay test
-        # fails under this tag by design. The tag is test-only, never
-        # for a shipped/production binary.
-        run: go test -tags hami_disable_srtp_replay -run 'TestLocalSFURoutesAuthorizedStreamsAndRTCP' -count=1 ./...
+        run: go test -count=1 ./...
       - name: race (core package)
-        run: go test -race -skip 'TestLocalSFURoutesAuthorizedStreamsAndRTCP' -count=1 ./...
+        run: go test -race -count=1 ./...
 
   # Loopback integration job (job 15.3; fragment from
   # docs/ci/loopback-job.yml). Runs the full suite (which includes
   # the loopback integration tests) on every push and pull request.
   # See docs/ci.md for the known runner difference: the six UDP
-  # tests fail only in the VM sandbox, never on a real runner —
-  # except the NACK loss test, which is skipped in the default suite
-  # and run separately with the carve-out tag below
-  # (docs/nack-test-carve-out.md), because it can never pass on a
-  # default build since job 2.1 restored SRTP replay protection.
+  # tests fail only in the VM sandbox, never on a real runner.
   loopback-integration:
     runs-on: ubuntu-latest
     steps:
@@ -67,11 +56,4 @@ jobs:
       - name: leak scan
         run: ./scripts/leak-scan.sh .
       - name: tests (unit + loopback integration)
-        # The NACK loss test is skipped here; it runs in the tagged
-        # step below (carve-out, docs/nack-test-carve-out.md).
-        run: go test -skip 'TestLocalSFURoutesAuthorizedStreamsAndRTCP' ./...
-      - name: NACK loss test (tagged carve-out)
-        # -run ONLY this test, never the whole suite: the replay test
-        # fails under this tag by design. The tag is test-only, never
-        # for a shipped/production binary.
-        run: go test -tags hami_disable_srtp_replay -run 'TestLocalSFURoutesAuthorizedStreamsAndRTCP' -count=1 ./...
+        run: go test ./...

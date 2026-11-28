@@ -313,7 +313,20 @@ func TestLocalSFURoutesAuthorizedStreamsAndRTCP(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	result, err := runLocalSFUProof(ctx, frames, 1500*time.Millisecond)
+	faultInjectors := map[string]*faultInjector{
+		"hami-sfu-viewer-1": newFaultInjector().DropOrdinal(1),
+		"hami-sfu-viewer-2": newFaultInjector().DropOrdinal(1),
+	}
+	result, err := runLocalSFUProofWithConfig(ctx, frames, 1500*time.Millisecond, sfuProofConfig{
+		proofID: "sfu",
+		tracks: []sfuTrackSpec{
+			{publisherID: "hami-sfu-publisher", trackID: "stream-red"},
+			{publisherID: "hami-sfu-publisher", trackID: "stream-blue"},
+		},
+		viewerTrackIndexes: []int{0, 1},
+		exerciseRTCP:       true,
+		faultInjection:     faultInjectors,
+	})
 	if err != nil {
 		t.Fatalf("run local SFU proof: %v", err)
 	}
@@ -356,6 +369,13 @@ func TestLocalSFURoutesAuthorizedStreamsAndRTCP(t *testing.T) {
 			t.Fatalf("viewers share an egress SSRC: %+v", result.Viewers)
 		}
 		seenSSRCs[viewer.Received.SSRC] = struct{}{}
+		injector, ok := faultInjectors[viewer.ViewerID]
+		if !ok {
+			t.Fatalf("viewer %s had no configured fault injector", viewer.ViewerID)
+		}
+		if got := injector.Stats().DroppedTotal; got != 1 {
+			t.Fatalf("viewer %s injected drops = %d, want 1", viewer.ViewerID, got)
+		}
 		if viewer.RetransmittedPackets == 0 ||
 			viewer.FeedbackForwarded.NACKReceived == 0 ||
 			viewer.FeedbackForwarded.NACKRetransmitted == 0 ||
