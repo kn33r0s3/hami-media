@@ -35,8 +35,9 @@
   <input id="room" value="demo" placeholder="Room" size="10">
   <input id="streamer-id" value="streamer-1" placeholder="Streamer ID" size="12">
   <input id="display-name" value="Streamer One" placeholder="Display Name" size="14">
-  <input id="token" type="password" autocomplete="off" placeholder="Publish Token" size="30">
+  <input id="token" type="password" autocomplete="off" placeholder="Optional publish token" size="30">
 </div>
+<p class="filter-note">On a local loopback server, Go Live mints a short-lived token for publishing and room events. Remote servers require a supplied token.</p>
 
 <div class="controls">
   <button id="btn-live">Go Live</button>
@@ -87,6 +88,7 @@
 </div>
 
 <script src="/sdk/web/hami.js?v=0.3.1"></script>
+<script src="/examples/browser-token.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 if (!$('server').value) {
@@ -481,8 +483,11 @@ function appendChat(msg) {
 
 $('btn-live').onclick = async () => {
   try {
-    const publishToken = $('token').value.trim() || sessionToken;
-    if (!publishToken) throw new Error('Enter a publish token before going live');
+    let publishToken = $('token').value.trim() || sessionToken;
+    if (!publishToken) {
+      setStatus('Getting local publish token...');
+      publishToken = await window.requestBrowserToken('publish', $('streamer-id').value, $('server').value);
+    }
     setStatus('Acquiring camera and mic (720p30)...');
     localStream = await navigator.mediaDevices.getUserMedia({
       audio: true,

@@ -11,6 +11,7 @@
 //
 // New routes added here:
 //   POST /publisher/leave   – publisher stops without closing the room
+//   POST /browser-token     – loopback-only short-lived browser token minting
 //   GET  /rooms/{room}/members – live member list (JSON)
 //   GET  /rooms/{room}/events  – Server-Sent Events (publisher-joined, publisher-left, chat)
 //   POST /rooms/{room}/chat    – send a chat message (broadcast via SSE)
@@ -25,6 +26,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -263,7 +265,10 @@ func serveICEPeerSettings(config serveICEConfig) (webrtc.SettingEngine, ice.UDPM
 		return loopbackSettings(false, 0)
 	}
 	settings := webrtc.SettingEngine{}
-	settings.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
+	// Browser peers may signal privacy-preserving mDNS host candidates.
+	// QueryOnly resolves remote mDNS candidates while keeping this server's
+	// own host candidates as IP addresses.
+	settings.SetICEMulticastDNSMode(ice.MulticastDNSModeQueryOnly)
 	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 	if err := settings.SetEphemeralUDPPortRange(config.portMin, config.portMax); err != nil {
 		return webrtc.SettingEngine{}, nil, fmt.Errorf("set public ICE UDP port range: %w", err)
@@ -329,17 +334,17 @@ func runServeMode(listenAddr string) error {
 		}
 	}()
 
-	state := newServeState()
-
-	httpMux := newBrowserServeMux(server, state, authVerifier)
-
-	// Add CORS middleware
-	handler := corsMiddleware(httpMux)
-
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", listenAddr, err)
 	}
+	defer listener.Close()
+
+	state := newServeState()
+	httpMux := newBrowserServeMux(server, state, authVerifier, isLoopbackListener(listener.Addr()))
+
+	// Add CORS middleware
+	handler := corsMiddleware(httpMux)
 
 	httpServer := &http.Server{
 		Handler:           handler,
@@ -366,7 +371,7 @@ func runServeMode(listenAddr string) error {
 
 // newBrowserServeMux extends the one shared SFU route table with browser-only
 // endpoints and overrides authentication/signaling where the browser contract differs.
-func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerifier *sfuAuthVerifier) *http.ServeMux {
+func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerifier *sfuAuthVerifier, allowLoopbackBrowserTokens bool) *http.ServeMux {
 	return newM7HSFUMux(server, "", m7hSFURouteOverrides{
 		handlers: map[string]http.Handler{
 			"/": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -393,6 +398,7 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 		metrics: server.router.metricsHandler(),
 		register: func(mux *http.ServeMux) {
 			mux.Handle("/publisher/leave", serveHandlePublisherLeave(server, state))
+			mux.Handle("/browser-token", browserTokenMintHandler(authVerifier, allowLoopbackBrowserTokens))
 			mux.HandleFunc("/rooms/", func(w http.ResponseWriter, r *http.Request) {
 				path := strings.TrimPrefix(r.URL.Path, "/rooms/")
 				parts := strings.SplitN(path, "/", 2)
@@ -438,6 +444,80 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 			})
 		},
 	})
+}
+
+const browserTokenDefaultTTL = 10 * time.Minute
+
+func isLoopbackListener(addr net.Addr) bool {
+	tcpAddr, ok := addr.(*net.TCPAddr)
+	return ok && tcpAddr.IP.IsLoopback()
+}
+
+func browserTokenMintHandler(verifier *sfuAuthVerifier, allowLoopback bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeM7HJSONError(w, http.StatusMethodNotAllowed, fmt.Errorf("POST required"))
+			return
+		}
+		if !allowLoopback || !isLoopbackRemoteAddr(r.RemoteAddr) || !isLoopbackSameOriginRequest(r) {
+			writeM7HJSONError(w, http.StatusForbidden, fmt.Errorf("browser tokens can only be minted from this loopback server"))
+			return
+		}
+
+		var request struct {
+			Role    string `json:"role"`
+			Subject string `json:"subject"`
+		}
+		if err := decodeM7HJSON(w, r, &request); err != nil {
+			writeM7HJSONError(w, http.StatusBadRequest, err)
+			return
+		}
+		request.Subject = strings.TrimSpace(request.Subject)
+		if request.Subject == "" || len(request.Subject) > 128 {
+			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("subject must be between 1 and 128 characters"))
+			return
+		}
+		if !validSFURole(request.Role) {
+			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("role must be publish or subscribe"))
+			return
+		}
+		token, err := mintBrowserSFUToken(verifier, request.Subject, request.Role, browserTokenDefaultTTL)
+		if err != nil {
+			writeM7HJSONError(w, http.StatusInternalServerError, fmt.Errorf("mint browser token: %w", err))
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeM7HJSON(w, http.StatusOK, map[string]string{"token": token})
+	}
+}
+
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func isLoopbackSameOriginRequest(r *http.Request) bool {
+	origin, err := url.Parse(r.Header.Get("Origin"))
+	if err != nil ||
+		(origin.Scheme != "http" && origin.Scheme != "https") ||
+		origin.Host == "" ||
+		!strings.EqualFold(origin.Host, r.Host) ||
+		origin.User != nil ||
+		origin.Path != "" ||
+		origin.RawQuery != "" ||
+		origin.Fragment != "" {
+		return false
+	}
+	host := origin.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func corsMiddleware(next http.Handler) http.Handler {

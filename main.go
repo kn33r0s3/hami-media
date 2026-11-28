@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"log"
 	"math"
 	"net"
 	"net/http"
@@ -6523,6 +6524,7 @@ func (r *sfuRouter) registerPublisher(
 	r.mu.Unlock()
 
 	peer.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		log.Printf("OnTrack publisher=%s kind=%s id=%s streamID=%s", publisherID, track.Kind(), track.ID(), track.StreamID())
 		if err := r.registerTrack(publisherID, track); err != nil {
 			r.recordError(fmt.Errorf("register publisher %s track: %w", publisherID, err))
 		}
@@ -9280,6 +9282,10 @@ func (r *sfuRouter) errorsSnapshot() []string {
 }
 
 func (r *sfuRouter) recordError(err error) {
+	if err == nil {
+		return
+	}
+	log.Printf("sfuRouter error: %v", err)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.closed {

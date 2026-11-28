@@ -66,6 +66,10 @@ Check the detector's answer without starting a server: `go run . capacity`. It p
 
 The command also uses `HAMI_SFU_ROOM` (default `default`) and the configured HMAC key. Run it on a trusted host and protect its stdout: the token contains short-lived TURN credentials when TURN REST mode is enabled.
 
+Browser publisher tokens include both `publish` and `subscribe` roles so the
+streamer page can use room events and chat. Viewer tokens grant `subscribe`
+only.
+
 ## Serve flags (`-mode serve`)
 
 | Flag | Default | Meaning |

@@ -106,11 +106,30 @@ type browserSFUTokenClaims struct {
 }
 
 func mintBrowserSFUToken(verifier *sfuAuthVerifier, subject, role string, ttl time.Duration) (string, error) {
+	roles := []string{role}
+	if role == sfuTokenRolePublish {
+		// Browser publishers also subscribe to room events and chat.
+		roles = append(roles, sfuTokenRoleSubscribe)
+	}
+	return mintBrowserSFUTokenWithRoles(verifier, subject, roles, ttl)
+}
+
+func mintBrowserSFUTokenWithRoles(verifier *sfuAuthVerifier, subject string, roles []string, ttl time.Duration) (string, error) {
 	if verifier == nil || len(verifier.key) == 0 {
 		return "", errSFUAuthNoKey
 	}
-	if !validSFURole(role) {
-		return "", fmt.Errorf("unknown browser token role %q", role)
+	if len(roles) == 0 {
+		return "", errors.New("browser token requires at least one role")
+	}
+	seenRoles := make(map[string]struct{}, len(roles))
+	for _, role := range roles {
+		if !validSFURole(role) {
+			return "", fmt.Errorf("unknown browser token role %q", role)
+		}
+		if _, exists := seenRoles[role]; exists {
+			return "", fmt.Errorf("duplicate browser token role %q", role)
+		}
+		seenRoles[role] = struct{}{}
 	}
 	if strings.TrimSpace(subject) == "" {
 		return "", errors.New("browser token subject is required")
@@ -122,7 +141,7 @@ func mintBrowserSFUToken(verifier *sfuAuthVerifier, subject, role string, ttl ti
 	if verifier.turnSecret != "" {
 		effectiveTTL = min(ttl, sfuTURNRESTCredentialTTL)
 	}
-	claims := browserSFUTokenClaims{Room: verifier.room, Roles: []string{role}, Subject: subject, Exp: time.Now().Add(effectiveTTL).Unix(), Iat: time.Now().Unix()}
+	claims := browserSFUTokenClaims{Room: verifier.room, Roles: append([]string(nil), roles...), Subject: subject, Exp: time.Now().Add(effectiveTTL).Unix(), Iat: time.Now().Unix()}
 	if verifier.turnSecret != "" {
 		claims.TURNURL = verifier.turnURL
 		username, credential, err := generateSFUTURNRESTCredentials(verifier.turnSecret, subject, effectiveTTL)

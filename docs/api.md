@@ -26,6 +26,18 @@ body (`"token"` field) or query parameter (`?token=`). The token is
 minted with `-mode=mint-token`. Join tokens for publishers/viewers are
 HMAC-SHA256 (room, identity, roles, expiry) — see `docs/api-auth.md`.
 
+For a same-machine browser test, `-mode=serve` also provides
+`POST /browser-token` when its HTTP listener is bound to a loopback
+address. The streamer and viewer pages request short-lived tokens
+automatically when their token fields are empty. Publisher tokens grant
+publish plus subscribe (needed for room events and chat); viewer tokens
+grant subscribe only.
+The endpoint accepts only same-origin requests with a loopback origin
+and loopback client; servers listening on non-loopback addresses refuse
+token minting.
+Remote deployments should continue to issue tokens through the operator
+CLI and provide them to the browser explicitly.
+
 ## Browser signaling contract (serve mode)
 
 ### POST /publisher

@@ -42,10 +42,11 @@
   <input id="room" value="demo" placeholder="Room" size="10">
   <input id="viewer-id" value="viewer-1" placeholder="Viewer ID" size="12">
   <input id="display-name" value="Viewer One" placeholder="Display Name" size="14">
-  <input id="token" type="password" autocomplete="off" placeholder="Subscribe Token" size="30">
+  <input id="token" type="password" autocomplete="off" placeholder="Optional subscribe token" size="30">
   <button id="btn-watch">Watch Room</button>
   <button id="btn-leave" disabled>Leave Room</button>
 </div>
+<p class="network-note">On a local loopback server, Watch Room mints a short-lived subscribe token automatically. Remote servers require a supplied token.</p>
 
 <div id="status-bar">Status: Idle</div>
 
@@ -71,6 +72,7 @@
 </div>
 
 <script src="/sdk/web/hami.js"></script>
+<script src="/examples/browser-token.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 if (!$('server').value) {
@@ -172,13 +174,16 @@ async function subscribeToMember(pubId, videoEl) {
       viewerID: $('viewer-id').value,
       subscriberID: `${$('viewer-id').value}-${pubId}`,
       onTrack: (track, streams) => {
-        const stream = (streams && streams[0]) ||
-          (videoEl.srcObject instanceof MediaStream ? videoEl.srcObject : new MediaStream());
+        const stream = videoEl.srcObject instanceof MediaStream
+          ? videoEl.srcObject
+          : (streams && streams[0]) || new MediaStream();
         if (!stream.getTracks().includes(track)) stream.addTrack(track);
-        videoEl.srcObject = stream;
-        videoEl.play().catch(err => {
-          member.statusEl.title = `Video playback failed: ${err.message}`;
-        });
+        if (videoEl.srcObject !== stream) videoEl.srcObject = stream;
+        if (stream.getVideoTracks().length && videoEl.paused) {
+          videoEl.play().catch(err => {
+            member.statusEl.title = `Video playback failed: ${err.message}`;
+          });
+        }
       }
     });
     member.subClient = subClient;
@@ -224,7 +229,7 @@ $('btn-watch').onclick = async () => {
   $('chat-messages').replaceChildren();
   try {
     setStatus('Connecting to room...');
-    const token = $('token').value.trim();
+    const token = $('token').value.trim() || await window.requestBrowserToken('subscribe', $('viewer-id').value, $('server').value);
     client = new HamiClient({
       serverUrl: $('server').value,
       token,
