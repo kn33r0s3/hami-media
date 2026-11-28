@@ -1001,7 +1001,7 @@ func main() {
 	)
 	// Part 4: standalone serve flags for -mode=serve.
 	serveListen := flag.String("serve-listen", "127.0.0.1:8080", "listen address for -mode=serve")
-	servePublicIP := flag.String("serve-public-ip", "", "explicit public ICE candidate IP for -mode=serve; also configure firewall UDP range")
+	servePublicIP := flag.String("serve-public-ip", "", "explicit public ICE candidate IP (IPv4 or IPv6) for -mode=serve; also configure firewall UDP range")
 	// FIX 25: cell-sharded capacity run (see runLocalSFUCellShardedProof).
 	// N worker subprocesses, each a complete single-process room for
 	// publishers/N tracks. 1 = the historical single-process run.

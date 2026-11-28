@@ -222,8 +222,17 @@ func validateServeICEConfig(config serveICEConfig) error {
 		}
 		return nil
 	}
-	if !config.advertisedIP.IsGlobalUnicast() || config.advertisedIP.IsLoopback() {
-		return errors.New("public ICE advertised IP must be a non-loopback unicast address")
+	// IsGlobalUnicast accepts IPv4 private (10/8, 172.16/12, 192.168/16)
+	// and IPv6 ULA (fc00::/7) per RFC 4193 by design. Neither is reachable
+	// from the public internet, so reject them explicitly alongside loopback
+	// and link-local. This becomes load-bearing once IPv6 is supported:
+	// fc00::/7 and fe80::/10 would otherwise pass as "public" and silently
+	// produce unreachable candidates.
+	if !config.advertisedIP.IsGlobalUnicast() ||
+		config.advertisedIP.IsLoopback() ||
+		config.advertisedIP.IsLinkLocalUnicast() ||
+		config.advertisedIP.IsPrivate() {
+		return errors.New("public ICE advertised IP must be a globally routable unicast address")
 	}
 	if config.portMin == 0 || config.portMax < config.portMin {
 		return errors.New("public ICE UDP port range is invalid")
@@ -260,16 +269,27 @@ func loadServeICEConfig() (serveICEConfig, error) {
 	return config, nil
 }
 
+func serveICEPeerNetworkType(advertisedIP net.IP) webrtc.NetworkType {
+	// Pick the network type from the advertised address family.
+	// IPv4-mapped IPv6 (::ffff:1.2.3.4) parses as 16 bytes but To4()
+	// returns non-nil, so it belongs to the IPv4 branch.
+	if advertisedIP.To4() == nil {
+		return webrtc.NetworkTypeUDP6
+	}
+	return webrtc.NetworkTypeUDP4
+}
+
 func serveICEPeerSettings(config serveICEConfig) (webrtc.SettingEngine, ice.UDPMux, error) {
 	if config.advertisedIP == nil {
 		return loopbackSettings(false, 0)
 	}
+	networkType := serveICEPeerNetworkType(config.advertisedIP)
 	settings := webrtc.SettingEngine{}
 	// Browser peers may signal privacy-preserving mDNS host candidates.
 	// QueryOnly resolves remote mDNS candidates while keeping this server's
 	// own host candidates as IP addresses.
 	settings.SetICEMulticastDNSMode(ice.MulticastDNSModeQueryOnly)
-	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	settings.SetNetworkTypes([]webrtc.NetworkType{networkType})
 	if err := settings.SetEphemeralUDPPortRange(config.portMin, config.portMax); err != nil {
 		return webrtc.SettingEngine{}, nil, fmt.Errorf("set public ICE UDP port range: %w", err)
 	}
@@ -277,7 +297,7 @@ func serveICEPeerSettings(config serveICEConfig) (webrtc.SettingEngine, ice.UDPM
 		External:        []string{config.advertisedIP.String()},
 		AsCandidateType: webrtc.ICECandidateTypeHost,
 		Mode:            webrtc.ICEAddressRewriteReplace,
-		Networks:        []webrtc.NetworkType{webrtc.NetworkTypeUDP4},
+		Networks:        []webrtc.NetworkType{networkType},
 	}); err != nil {
 		return webrtc.SettingEngine{}, nil, fmt.Errorf("set public ICE address rewrite: %w", err)
 	}

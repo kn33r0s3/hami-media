@@ -4,6 +4,8 @@ import (
 	"net"
 	"reflect"
 	"testing"
+
+	"github.com/pion/webrtc/v4"
 )
 
 func TestServeICEPeerSettingsDefaultsToLoopback(t *testing.T) {
@@ -82,4 +84,91 @@ func TestRemoteViewerRequestSubscriberID(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateServeICEConfigRejectsIPv6ULAAndLinkLocal(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ip   string
+	}{
+		{name: "ULA fc00::/7", ip: "fd12:3456:789a:1::1"},
+		{name: "link-local fe80::/10", ip: "fe80::1"},
+		{name: "loopback ::1", ip: "::1"},
+		{name: "unspecified ::", ip: "::"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := serveICEConfig{advertisedIP: net.ParseIP(tc.ip), portMin: 60000, portMax: 60100}
+			if err := validateServeICEConfig(cfg); err == nil {
+				t.Fatalf("accepted non-routable IPv6 address %s as public ICE", tc.ip)
+			}
+		})
+	}
+}
+
+func TestValidateServeICEConfigRejectsIPv4Private(t *testing.T) {
+	for _, ip := range []string{"10.0.0.1", "172.16.0.1", "192.168.1.1"} {
+		t.Run(ip, func(t *testing.T) {
+			cfg := serveICEConfig{advertisedIP: net.ParseIP(ip), portMin: 60000, portMax: 60100}
+			if err := validateServeICEConfig(cfg); err == nil {
+				t.Fatalf("accepted RFC 1918 address %s as public ICE", ip)
+			}
+		})
+	}
+}
+
+func TestValidateServeICEConfigAcceptsGlobalIPv6(t *testing.T) {
+	cfg := serveICEConfig{
+		advertisedIP: net.ParseIP("2001:4860:4860::8888"),
+		portMin:      60000,
+		portMax:      60100,
+	}
+	if err := validateServeICEConfig(cfg); err != nil {
+		t.Fatalf("rejected global IPv6 address: %v", err)
+	}
+}
+
+func TestServeICEPeerSettingsIPv6SelectsUDP6(t *testing.T) {
+	cfg := serveICEConfig{
+		advertisedIP: net.ParseIP("2001:4860:4860::8888"),
+		portMin:      60000,
+		portMax:      60100,
+	}
+	if got := serveICEPeerNetworkType(cfg.advertisedIP); got != webrtc.NetworkTypeUDP6 {
+		t.Fatalf("serveICEPeerNetworkType(IPv6) = %v, want UDP6", got)
+	}
+	if err := validateServeICEConfig(cfg); err != nil {
+		t.Fatalf("validate IPv6 config: %v", err)
+	}
+	settings, mux, err := serveICEPeerSettings(cfg)
+	if err != nil {
+		t.Fatalf("serveICEPeerSettings IPv6: %v", err)
+	}
+	if mux != nil {
+		_ = mux.Close()
+	}
+	_ = settings
+}
+
+func TestServeICEPeerSettingsIPv4MappedIPv6UsesUDP4(t *testing.T) {
+	// ::ffff:203.0.113.10 is IPv4-mapped IPv6. ParseIP returns 16 bytes
+	// but To4() is non-nil, so the network type must be UDP4, not UDP6.
+	cfg := serveICEConfig{
+		advertisedIP: net.ParseIP("::ffff:203.0.113.10"),
+		portMin:      60000,
+		portMax:      60100,
+	}
+	if got := serveICEPeerNetworkType(cfg.advertisedIP); got != webrtc.NetworkTypeUDP4 {
+		t.Fatalf("serveICEPeerNetworkType(IPv4-mapped IPv6) = %v, want UDP4", got)
+	}
+	if err := validateServeICEConfig(cfg); err != nil {
+		t.Fatalf("validate mapped config: %v", err)
+	}
+	settings, mux, err := serveICEPeerSettings(cfg)
+	if err != nil {
+		t.Fatalf("serveICEPeerSettings mapped: %v", err)
+	}
+	if mux != nil {
+		_ = mux.Close()
+	}
+	_ = settings
 }

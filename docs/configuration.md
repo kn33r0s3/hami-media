@@ -75,7 +75,7 @@ only.
 | Flag | Default | Meaning |
 |---|---|---|
 | `-serve-listen` | `127.0.0.1:8080` | HTTP listen address. |
-| `-serve-public-ip` | — | Explicit public ICE candidate address; equivalent to `HAMI_SFU_ICE_PUBLIC_IP`. Configure the matching UDP port range and firewall separately. |
+| `-serve-public-ip` | — | Explicit public ICE candidate address (IPv4 or IPv6); equivalent to `HAMI_SFU_ICE_PUBLIC_IP`. Configure the matching UDP port range and firewall separately. |
 
 `serve` remains loopback-only unless a public ICE address and both UDP port bounds are configured.
 
@@ -110,7 +110,7 @@ only.
 | `HAMI_SFU_TURN_REST_SECRET` | TURN REST shared secret. Keep it server-side; do not place it in browser configuration. |
 | `HAMI_SFU_TURN_REST_SECRET_FILE` | Owner-only file containing the TURN REST shared secret; set instead of the direct secret variable. |
 | `HAMI_SFU_TURN_RELAY_IP` | Explicit routable relay address required for TURN REST mode. |
-| `HAMI_SFU_ICE_PUBLIC_IP` | Public ICE candidate address for `serve`; required with both ICE port bounds. |
+| `HAMI_SFU_ICE_PUBLIC_IP` | Public ICE candidate address for `serve`; IPv4 or IPv6. The ICE network type (UDP4 or UDP6) is selected from the address family. Required with both ICE port bounds. Must be globally routable (rejects loopback, link-local, RFC 1918, and IPv6 ULA). |
 | `HAMI_SFU_ICE_PORT_MIN` | Lowest UDP port in the public ICE range. |
 | `HAMI_SFU_ICE_PORT_MAX` | Highest UDP port in the public ICE range. |
 | `HAMI_SFU_EGRESS_SHARDS` | Egress shard count, 0–32. 0 is the default. |
