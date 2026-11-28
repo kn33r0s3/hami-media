@@ -14,7 +14,9 @@
 //     killed and serves the single configured user.
 //
 // Credentials come from the environment or a file ONLY — never
-// hardcoded, never logged, never printed:
+// hardcoded, never printed, and secrets/passwords are never logged. Allocation
+// lifecycle logs include the authenticated user ID and network endpoints, but
+// not the TURN REST password or shared secret.
 //
 //	HAMI_SFU_TURN_URL            turn: URL clients use (default turn:127.0.0.1:3478)
 //	HAMI_SFU_TURN_USERNAME       TURN username
@@ -44,6 +46,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"os/signal"
@@ -258,6 +261,24 @@ func startSFUTURNRESTServer(addr, realm string, sharedSecret string, relayIP net
 	return startSFUTURNServerWithAuth(addr, realm, relayIP, turn.LongTermTURNRESTAuthHandler(sharedSecret, nil))
 }
 
+func sfuTURNAllocationEventHandler(logger *log.Logger) turn.EventHandler {
+	if logger == nil {
+		logger = log.Default()
+	}
+	return turn.EventHandler{
+		OnAllocationCreated: func(clientAddr, _ net.Addr, protocol, userID, realm string, relayAddr net.Addr, requestedPort int) {
+			logger.Printf("turn allocation created: user=%q client=%s relay=%s protocol=%s realm=%q requested_port=%d",
+				userID, clientAddr, relayAddr, protocol, realm, requestedPort)
+		},
+		OnAllocationDeleted: func(clientAddr, _ net.Addr, protocol, userID, realm string) {
+			logger.Printf("turn allocation deleted: user=%q client=%s protocol=%s realm=%q",
+				userID, clientAddr, protocol, realm)
+		},
+	}
+}
+
+// startSFUTURNServerWithAuth starts a TURN server with the supplied auth
+// handler and logs allocation lifecycle events without credentials.
 func startSFUTURNServerWithAuth(addr, realm string, relayIP net.IP, authHandler turn.AuthHandler) (*sfuTURNServer, error) {
 	if realm == "" {
 		return nil, errors.New("TURN realm is required")
@@ -281,8 +302,9 @@ func startSFUTURNServerWithAuth(addr, realm string, relayIP net.IP, authHandler 
 		}
 	}
 	server, err := turn.NewServer(turn.ServerConfig{
-		Realm:       realm,
-		AuthHandler: authHandler,
+		Realm:        realm,
+		AuthHandler:  authHandler,
+		EventHandler: sfuTURNAllocationEventHandler(nil),
 		PacketConnConfigs: []turn.PacketConnConfig{{
 			PacketConn: conn,
 			RelayAddressGenerator: &turn.RelayAddressGeneratorPortRange{

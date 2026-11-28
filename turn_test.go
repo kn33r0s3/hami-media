@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,6 +49,36 @@ func TestSFUTURNConfigFromEnv(t *testing.T) {
 		t.Fatalf("sfuTURNConfigFromEnv without username: %v", err)
 	} else if configured {
 		t.Fatal("TURN config reported configured without a username")
+	}
+}
+
+func TestSFUTURNAllocationEventsLogSubjectAndAddressesWithoutCredential(t *testing.T) {
+	var output bytes.Buffer
+	logger := log.New(&output, "", 0)
+	events := sfuTURNAllocationEventHandler(logger)
+	fullCredential := "1760000000:phone-viewer:derived-password-must-not-appear"
+	if events.OnAllocationCreated == nil || events.OnAllocationDeleted == nil {
+		t.Fatal("allocation lifecycle callbacks are not configured")
+	}
+	events.OnAllocationCreated(
+		&net.UDPAddr{IP: net.ParseIP("203.0.113.25"), Port: 51000},
+		&net.UDPAddr{IP: net.ParseIP("203.0.113.10"), Port: 3478},
+		"udp", "phone-viewer", "hami",
+		&net.UDPAddr{IP: net.ParseIP("203.0.113.10"), Port: 49152}, 0,
+	)
+	events.OnAllocationDeleted(
+		&net.UDPAddr{IP: net.ParseIP("203.0.113.25"), Port: 51000},
+		&net.UDPAddr{IP: net.ParseIP("203.0.113.10"), Port: 3478},
+		"udp", "phone-viewer", "hami",
+	)
+	logged := output.String()
+	for _, expected := range []string{"turn allocation created", "turn allocation deleted", "phone-viewer", "203.0.113.25:51000", "203.0.113.10:49152"} {
+		if !strings.Contains(logged, expected) {
+			t.Errorf("allocation log missing %q: %s", expected, logged)
+		}
+	}
+	if strings.Contains(logged, fullCredential) || strings.Contains(logged, "derived-password") {
+		t.Fatalf("allocation logs exposed full credential: %s", logged)
 	}
 }
 
