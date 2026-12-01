@@ -15,6 +15,10 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26"
+      - name: install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ffmpeg
       - name: leak scan
         run: python3 scripts/leak-scan.py .
       - name: source manifest
@@ -36,6 +40,8 @@ jobs:
         run: go test -count=1 ./...
       - name: race (core package)
         run: go test -race -count=1 ./...
+      - name: fuzz smoke
+        run: sh scripts/fuzz-smoke.sh 10
 
   # Loopback integration job (job 15.3; fragment from
   # docs/ci/loopback-job.yml). Runs the full suite (which includes
@@ -49,6 +55,10 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26"
+      - name: install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ffmpeg
       - name: gofmt
         run: test -z "$(gofmt -l .)"
       - name: go vet

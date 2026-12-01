@@ -18,6 +18,28 @@ You set both. Unset one.
 
 The Bearer token is missing or wrong. The Bearer token is made fresh per server run and belongs to the harness that started the server. It is not the client token. Use both: Bearer token for the endpoint, client token for the room and role.
 
+## Browser page says "No URI specified" or cannot connect
+
+In the streamer's or viewer's **Server URL** field, enter only the server's
+base URI, including the scheme and port, for example
+`http://[2001:db8::1]:8080` for an IPv6 literal. IPv6 literals need square
+brackets. Do not paste the page URL or token into this field; invite links keep
+the token after `#token=` and can set the matching identity with `?viewer_id=...`.
+
+Use **Test server** to check the HTTP `/health` endpoint. A successful check
+only proves that HTTP signalling is reachable; it does not prove that WebRTC
+media can connect. For remote video, the viewer must also reach the server's
+advertised ICE address and configured UDP port range. If the viewer's network
+has no route to that address or blocks direct UDP, configure a publicly
+reachable TURN relay and mint a fresh token with the TURN credentials. Local
+loopback or private addresses are not reachable from another network.
+
+If a token is rejected, use a fresh token with the correct role (`publish` for
+the streamer, `subscribe` for the viewer), same room, and a subject matching
+the page's **Streamer ID** or **Viewer ID**. The pages can identify an expired
+token or visible subject mismatch before connecting, but the server remains
+authoritative for token validation.
+
 ## "token expired" or a resume refused
 
 The client token passed its `exp`. Mint a fresh one with `-mode mint-token`. There is no clock-skew allowance.

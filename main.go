@@ -6331,6 +6331,7 @@ type sfuFeedbackEvent struct {
 
 type viewerEndpoint struct {
 	id               string
+	viewerID         string
 	key              sfuTrackKey
 	client           *webrtc.PeerConnection
 	capture          *sfuViewerCapture
@@ -11515,6 +11516,8 @@ func buildSFUScaleProofConfig(publisherCount int, viewersPerPublisher int) (sfuP
 	}
 	tracks := make([]sfuTrackSpec, publisherCount)
 	viewerTrackIndexes := make([]int, 0, totalViewers)
+	faultInjection := make(map[string]*faultInjector, totalViewers)
+	viewerIndex := 0
 	for publisherIndex := range tracks {
 		tracks[publisherIndex] = sfuTrackSpec{
 			publisherID: fmt.Sprintf("hami-m6h-scale-publisher-%04d", publisherIndex+1),
@@ -11522,12 +11525,16 @@ func buildSFUScaleProofConfig(publisherCount int, viewersPerPublisher int) (sfuP
 		}
 		for range viewersPerPublisher {
 			viewerTrackIndexes = append(viewerTrackIndexes, publisherIndex)
+			viewerIndex++
+			viewerID := fmt.Sprintf("hami-sfu-viewer-%d", viewerIndex)
+			faultInjection[viewerID] = newFaultInjector().DropOrdinal(1)
 		}
 	}
 	return sfuProofConfig{
 		proofID:             fmt.Sprintf("m6h-scale-p%d-vpp%d-v%d-fps5", publisherCount, viewersPerPublisher, totalViewers),
 		tracks:              tracks,
 		viewerTrackIndexes:  viewerTrackIndexes,
+		faultInjection:      faultInjection,
 		measureLatency:      true,
 		exerciseRTCP:        true,
 		scoringMode:         sfuScoringStrict,
@@ -13925,7 +13932,7 @@ func runLocalSFUProofWithConfig(
 		}
 	}()
 	sendDone := make(chan sfuSendResult, 1)
-	firstMeasurementTimestamp := sources[0].initialRTPTimestamp + sampleRTPTicks(videoFrames[0], 90000)
+	firstFrameTimestamp := sources[0].initialRTPTimestamp + sampleRTPTicks(videoFrames[0], 90000)
 	// M7-H attempt 6: phase snapshot — streaming starts here.
 	setRunPhase("streaming")
 	// FIX 24b: hand each published track its publisher's frame clock so
@@ -13949,7 +13956,7 @@ func runLocalSFUProofWithConfig(
 			sources,
 			videoFrames,
 			latencyClocks,
-			firstMeasurementTimestamp,
+			firstFrameTimestamp,
 			config.videoInterval,
 			publisherSendStats,
 			config.cellIndex,
@@ -14772,11 +14779,11 @@ func (r *sfuRouter) waitForTracks(ctx context.Context, sources []sfuMediaSource)
 		}
 		errs := append([]string(nil), r.forwardingErrors...)
 		r.mu.RUnlock()
-		if len(errs) != 0 {
-			return fmt.Errorf("publisher track registration failed: %s", strings.Join(errs, "; "))
-		}
 		if registered == len(sources) {
 			return nil
+		}
+		if len(errs) != 0 {
+			return fmt.Errorf("publisher track registration failed: %s", strings.Join(errs, "; "))
 		}
 		select {
 		case <-ctx.Done():
@@ -16039,6 +16046,7 @@ func sendPublisherVideo(
 	defer ticker.Stop()
 	var frameIndex, framesSent uint64
 	frameTimestamp := firstFrameTimestamp
+	timestampClock := newRTPTimestampClock(90000, frames[0].Duration)
 	// FIX 22a: send the first frame immediately instead of waiting
 	// for the first tick. A 200 ms ticker over a 60 s window yields
 	// only 299 frames (first tick at +200 ms, last tick races the
@@ -16053,15 +16061,9 @@ func sendPublisherVideo(
 		// LADDER FIX 3: rotate the file by the publisher's phase offset
 		// (see frameIndexForSend) so IDRs spread across the IDR period.
 		frame := frames[frameIndexForSend(frameIndex, framePhaseOffset, len(frames))]
-		// Job 3.1: the timestamp step follows the SEND interval
-		// (videoInterval), not the sample's stored Duration. The
-		// scale harness sends every 200 ms (5 fps) while the file
-		// stamps 60 ms (5,400 ticks); stamping the send interval
-		// (18,000 ticks) is what a receiver observes.
-		ticks := videoTimestampStep(videoInterval, frame, 90000)
-		if ticks == 0 {
-			return errors.New("video frame duration produces no RTP timestamp ticks")
-		}
+		frame.Duration = videoInterval
+		// Pion derives RTP timestamp steps from Sample.Duration, so it
+		// must match the send interval used by the local capture clock.
 		if clock != nil {
 			clock.CaptureNow(uint64(frameTimestamp))
 		}
@@ -16087,7 +16089,7 @@ func sendPublisherVideo(
 		}
 		writeSampleBuckets[writeBucket].Add(1)
 		sendStats.record(scheduledAt, time.Now())
-		frameTimestamp += ticks
+		frameTimestamp += timestampClock.advance(frame.Duration)
 		frameIndex++
 		framesSent++
 		return nil

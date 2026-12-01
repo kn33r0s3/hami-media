@@ -1,12 +1,7 @@
 // Hami media timing helpers (jobs 3.1, 3.2, 3.6).
 //
-// The RTP timestamp step must follow the SEND interval, not the
-// sample's stored Duration: the scale harness sends video every
-// 200 ms (5 fps) while readH264Frames stamped every sample with
-// videoFrameDuration (60 ms, 5,400 ticks at 90 kHz), so a receiver
-// trusting the timestamps saw 140 ms of false jitter per frame.
-// videoTimestampStep derives the step from the send interval; the
-// frame-rate flag (3.2) makes the stored Duration agree with it.
+// The RTP timestamp clock follows the send interval and retains
+// fractional ticks like Pion's TrackLocalStaticSample packetizer.
 package main
 
 import (
@@ -19,25 +14,33 @@ import (
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
-// videoTimestampStep returns the RTP timestamp advance for one video
-// frame sent on a ticker of videoInterval at clockRate. The step comes
-// from the send interval: that is the spacing a receiver observes.
-// A non-positive interval falls back to the sample's Duration (the
-// pre-fix behaviour) so callers that do not pass an interval keep
-// working; new callers must pass the real send interval.
-func videoTimestampStep(videoInterval time.Duration, sample media.Sample, clockRate uint32) uint32 {
-	if videoInterval > 0 {
-		return rtpTicksForDuration(videoInterval, clockRate)
-	}
-	return sampleRTPTicks(sample, clockRate)
+type rtpTimestampClock struct {
+	clockRate float64
+	remainder float64
 }
 
-// rtpTicksForDuration converts a wall-clock duration to RTP timestamp
-// ticks at clockRate, truncating like sampleRTPTicks does. Keeping the
-// one conversion in one place is what keeps the publisher's own clock
-// (FrameClock, stamped with these ticks) in agreement with Pion's
-// packetizer, which advances by the same integer truncation of
-// sample.Duration.
+func newRTPTimestampClock(clockRate uint32, previousSampleDuration time.Duration) rtpTimestampClock {
+	clock := rtpTimestampClock{clockRate: float64(clockRate)}
+	if previousSampleDuration > 0 && clockRate != 0 {
+		total := previousSampleDuration.Seconds() * clock.clockRate
+		firstTicks := uint32(total)
+		clock.remainder = total - float64(firstTicks)
+	}
+	return clock
+}
+
+func (c *rtpTimestampClock) advance(duration time.Duration) uint32 {
+	if duration <= 0 || c.clockRate == 0 {
+		return 0
+	}
+	total := duration.Seconds()*c.clockRate + c.remainder
+	ticks := uint32(total)
+	c.remainder = total - float64(ticks)
+	return ticks
+}
+
+// rtpTicksForDuration converts one wall-clock duration to RTP timestamp
+// ticks without carrying fractional ticks between samples.
 func rtpTicksForDuration(d time.Duration, clockRate uint32) uint32 {
 	if d <= 0 || clockRate == 0 {
 		return 0

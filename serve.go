@@ -408,6 +408,7 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 			"/publisher":       serveHandlePublisher(server, state),
 			"/publisher/leave": serveHandlePublisherLeave(server, state),
 			"/viewer":          serveHandleViewer(server, state),
+			"/viewer/leave":    serveHandleViewerLeave(server),
 			"/stats": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				server.mu.RLock()
 				pubs, viewers := len(server.publishers), len(server.viewers)
@@ -418,6 +419,7 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 		metrics: server.router.metricsHandler(),
 		register: func(mux *http.ServeMux) {
 			mux.Handle("/publisher/leave", serveHandlePublisherLeave(server, state))
+			mux.Handle("/viewer/leave", serveHandleViewerLeave(server))
 			mux.Handle("/browser-token", browserTokenMintHandler(authVerifier, allowLoopbackBrowserTokens))
 			mux.HandleFunc("/rooms/", func(w http.ResponseWriter, r *http.Request) {
 				path := strings.TrimPrefix(r.URL.Path, "/rooms/")
@@ -758,11 +760,67 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			return
 		}
 		server.viewers[subscriberID] = viewerEndpoint{
-			id:  subscriberID,
-			key: request.Key,
+			id:       subscriberID,
+			viewerID: request.ViewerID,
+			key:      request.Key,
 		}
 		server.mu.Unlock()
 		writeM7HJSON(w, http.StatusOK, m7hRemoteSDPResponse{Answer: answer})
+	}
+}
+
+type serveViewerLeaveRequest struct {
+	ViewerID     string `json:"viewer_id"`
+	SubscriberID string `json:"subscriber_id"`
+	Token        string `json:"token"`
+}
+
+func serveHandleViewerLeave(server *m7hRemoteSFUServer) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeM7HJSONError(w, http.StatusMethodNotAllowed, fmt.Errorf("POST required"))
+			return
+		}
+		var request serveViewerLeaveRequest
+		if err := decodeM7HJSON(w, r, &request); err != nil {
+			writeM7HJSONError(w, http.StatusBadRequest, err)
+			return
+		}
+		request.ViewerID = strings.TrimSpace(request.ViewerID)
+		request.SubscriberID = strings.TrimSpace(request.SubscriberID)
+		if request.SubscriberID == "" {
+			request.SubscriberID = request.ViewerID
+		}
+		if request.ViewerID == "" || request.SubscriberID == "" {
+			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("viewer_id and subscriber_id are required"))
+			return
+		}
+		if _, err := verifyBrowserSFUToken(server.auth, request.Token, sfuTokenRoleSubscribe, request.ViewerID); err != nil {
+			writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired browser token"))
+			return
+		}
+
+		server.mu.RLock()
+		viewer, exists := server.viewers[request.SubscriberID]
+		server.mu.RUnlock()
+		if !exists {
+			writeM7HJSON(w, http.StatusOK, map[string]bool{"left": false})
+			return
+		}
+		if viewer.viewerID != request.ViewerID {
+			writeM7HJSONError(w, http.StatusForbidden, fmt.Errorf("viewer does not own subscriber %q", request.SubscriberID))
+			return
+		}
+		if err := server.router.removeViewer(request.SubscriberID); err != nil {
+			writeM7HJSONError(w, http.StatusInternalServerError, fmt.Errorf("remove viewer subscription: %w", err))
+			return
+		}
+		server.mu.Lock()
+		if current, exists := server.viewers[request.SubscriberID]; exists && current.viewerID == request.ViewerID {
+			delete(server.viewers, request.SubscriberID)
+		}
+		server.mu.Unlock()
+		writeM7HJSON(w, http.StatusOK, map[string]bool{"left": true})
 	}
 }
 

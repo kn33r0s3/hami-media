@@ -1,18 +1,39 @@
 #!/bin/sh
-# Cluster C §8.6/§8.7 — fixed-time fuzz smoke + dependency vulnerability scan.
+# Fixed-time smoke run for every Go fuzz target in the repository.
 # Usage: sh scripts/fuzz-smoke.sh [seconds-per-target, default 60]
-#        sh scripts/vuln-scan.sh
-# No CI exists yet (cluster A owns the workflow file); these scripts are
-# the standalone deliverables. The CI wiring is: run fuzz-smoke.sh and
-# vuln-scan.sh on every change; fail the build on any crash or on a
-# known vulnerability above LOW severity.
 set -eu
 cd "$(dirname "$0")/.."
-GO="${GO:-$HOME/go/bin/go}"
+GO="${GO:-go}"
 SECS="${1:-60}"
+case "$SECS" in
+  ''|*[!0-9]*)
+    echo "fuzz-smoke: seconds-per-target must be a positive integer" >&2
+    exit 2
+    ;;
+esac
+if [ "$SECS" -lt 1 ]; then
+  echo "fuzz-smoke: seconds-per-target must be a positive integer" >&2
+  exit 2
+fi
+
+targets="$(grep -rh --include='*_test.go' '^func Fuzz' . | sed -E 's/^func ([^(]+).*/\1/' | sort -u)"
+if [ -z "$targets" ]; then
+  echo "fuzz-smoke: no Go fuzz targets found" >&2
+  exit 1
+fi
+
+log="$(mktemp)"
 echo "fuzz-smoke: go=$GO fuzztime=${SECS}s per target"
-for target in FuzzParseSDP FuzzParseRTP FuzzParseRTCP FuzzSignalingJSON; do
+for target in $targets; do
   echo "--- $target (${SECS}s) ---"
-  "$GO" test -run="^$" -fuzz="$target" -fuzztime="${SECS}s" . 2>&1 | tail -5
+  if "$GO" test -run='^$' -fuzz="^${target}$" -fuzztime="${SECS}s" . > "$log" 2>&1; then
+    tail -n 5 "$log"
+  else
+    status=$?
+    cat "$log" >&2
+    rm -f "$log"
+    exit "$status"
+  fi
 done
+rm -f "$log"
 echo "fuzz-smoke: all targets finished with no crash"

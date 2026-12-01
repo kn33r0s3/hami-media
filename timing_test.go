@@ -12,30 +12,29 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media"
 )
 
-// Job 3.1: the timestamp step follows the SEND interval, not the
-// sample's stored Duration. At 5 fps the step is 18,000 ticks
-// (200 ms at 90 kHz); at 30 fps it is 3,000 ticks (33.33 ms). The
-// pre-fix code stamped 5,400 ticks (60 ms) at both rates.
-func TestVideoTimestampStepAt30And5FPS(t *testing.T) {
-	sample := media.Sample{Duration: videoFrameDuration} // 60 ms, the old stamp
-	step5 := videoTimestampStep(200*time.Millisecond, sample, 90000)
-	if step5 != 18000 {
-		t.Fatalf("5 fps step = %d ticks, want 18000 (200 ms at 90 kHz)", step5)
+// Pion carries fractional RTP ticks between samples. The local capture
+// clock must do the same or its frame IDs drift from received RTP timestamps.
+func TestRTPTimestampClockCarriesFractionalTicks(t *testing.T) {
+	clock := newRTPTimestampClock(90000, 33333333*time.Nanosecond)
+	var total uint32
+	for frame := 0; frame < 30; frame++ {
+		got := clock.advance(33333333 * time.Nanosecond)
+		if got != 3000 {
+			t.Fatalf("30 fps post-warmup step %d = %d ticks, want 3000", frame, got)
+		}
+		total += got
 	}
-	step30 := videoTimestampStep(33333333*time.Nanosecond, sample, 90000)
-	// 33,333,333 ns truncates to 2,999 ticks; one tick off the ideal
-	// 3,000 is the integer-truncation cost, shared with Pion's
-	// packetizer (same formula), so publisher and receiver agree.
-	if step30 < 2999 || step30 > 3000 {
-		t.Fatalf("30 fps step = %d ticks, want 2999..3000", step30)
+	if total != 90000 {
+		t.Fatalf("30 fps post-warmup total = %d ticks, want 90000", total)
 	}
-	// The step must NOT follow the sample's 60 ms Duration when the
-	// send interval is 200 ms: that was the bug.
-	if step5 == sampleRTPTicks(sample, 90000) {
-		t.Fatalf("5 fps step still follows the 60 ms sample Duration (%d ticks)", step5)
+
+	clock = newRTPTimestampClock(90000, 200*time.Millisecond)
+	for frame := 0; frame < 5; frame++ {
+		if got := clock.advance(200 * time.Millisecond); got != 18000 {
+			t.Fatalf("5 fps step %d = %d ticks, want 18000", frame, got)
+		}
 	}
 }
 

@@ -12,6 +12,9 @@
   button:hover:not(:disabled) { background: #ddd; }
   input { padding: 0.4rem 0.6rem; font-size: 0.95rem; border: 1px solid #ccc; border-radius: 4px; }
   .network-note { padding: 0.75rem; background: #fff4d6; border: 1px solid #e8c66a; border-radius: 4px; }
+  #server-check { padding: 0.5rem; border-radius: 4px; background: #f3f3f3; }
+  #server-check[data-state="ok"] { background: #e8f5e9; }
+  #server-check[data-state="error"] { background: #ffebee; }
   
   /* Layout: Focused Frame & Member Tiles Grid */
   .layout { display: flex; flex-direction: column; gap: 1rem; }
@@ -35,10 +38,11 @@
 <body>
 
 <h1>Hami Browser Viewer</h1>
-<p class="network-note">This demo link opens the page, but live video between devices is not configured—even on the same Wi-Fi. The server advertises loopback-only WebRTC candidates; an HTTPS tunnel does not carry media.</p>
+<p class="network-note">Remote clients must reach the server's advertised ICE address and UDP port range. If a network cannot route that address or blocks direct UDP, configure a reachable TURN relay; an HTTPS tunnel alone does not carry WebRTC media.</p>
 
 <div class="controls">
   <input id="server" value="" placeholder="Server URL" size="24">
+  <button id="btn-test-server" type="button">Test server</button>
   <input id="room" value="demo" placeholder="Room" size="10">
   <input id="viewer-id" value="viewer-1" placeholder="Viewer ID" size="12">
   <input id="display-name" value="Viewer One" placeholder="Display Name" size="14">
@@ -46,9 +50,10 @@
   <button id="btn-watch">Watch Room</button>
   <button id="btn-leave" disabled>Leave Room</button>
 </div>
+<p id="server-check" role="status" aria-live="polite">HTTP status not checked. This test checks signalling only, not media connectivity.</p>
 <p class="network-note">On a local loopback server, Watch Room mints a short-lived subscribe token automatically. Remote servers require a supplied token.</p>
 
-<div id="status-bar">Status: Idle</div>
+<div id="status-bar" role="status" aria-live="polite">Status: Idle</div>
 
 <div class="layout">
   <!-- Focus Frame (Click to Return) -->
@@ -78,6 +83,10 @@ const $ = id => document.getElementById(id);
 if (!$('server').value) {
   $('server').value = window.location.origin;
 }
+const linkViewerID = new URLSearchParams(window.location.search).get('viewer_id');
+if (linkViewerID && linkViewerID.trim()) {
+  $('viewer-id').value = linkViewerID.trim();
+}
 const linkToken = new URLSearchParams(window.location.hash.slice(1)).get('token');
 if (linkToken) {
   $('token').value = linkToken;
@@ -91,6 +100,49 @@ let focusedId = null;
 function setStatus(s) {
   $('status-bar').textContent = 'Status: ' + s;
 }
+
+function setServerCheck(message, state) {
+  $('server-check').textContent = message;
+  $('server-check').dataset.state = state;
+}
+
+function explainViewerError(error) {
+  if (error.code === 'INVALID_CONFIG') return error.message;
+  if (error.code === 'AUTH_ERROR') {
+    return `${error.message}. Use a fresh subscribe token whose subject matches Viewer ID.`;
+  }
+  if (error.code === 'NETWORK_ERROR' || error instanceof TypeError) {
+    return 'Cannot reach the signalling server. Check the full server URI, network route, and HTTP listener.';
+  }
+  return error.message || String(error);
+}
+
+$('btn-test-server').onclick = async () => {
+  let serverURI;
+  try {
+    serverURI = window.parseHamiServerURI($('server').value);
+  } catch (error) {
+    setServerCheck(error.message, 'error');
+    return;
+  }
+  const button = $('btn-test-server');
+  button.disabled = true;
+  setServerCheck('Checking HTTP signalling…', 'pending');
+  const controller = new AbortController();
+  const timeoutID = setTimeout(() => controller.abort(), 8000);
+  try {
+    await window.checkHamiServer(serverURI, controller.signal);
+    setServerCheck(
+      'HTTP is reachable. This confirms signalling only; video also needs a route to the advertised ICE address and UDP ports, or a reachable TURN relay.',
+      'ok'
+    );
+  } catch (error) {
+    setServerCheck(error.message, 'error');
+  } finally {
+    clearTimeout(timeoutID);
+    button.disabled = false;
+  }
+};
 
 function appendChat(msg) {
   const div = document.createElement('div');
@@ -168,11 +220,24 @@ async function subscribeToMember(pubId, videoEl) {
     if (!members.has(pubId) || client !== roomClient) return;
 
     const subClient = new HamiClient({
-      serverUrl: $('server').value,
+      serverUrl: window.parseHamiServerURI($('server').value),
       token: roomClient.token,
       room: $('room').value,
       viewerID: $('viewer-id').value,
       subscriberID: `${$('viewer-id').value}-${pubId}`,
+      viewerLeavePath: '/viewer/leave',
+      onConnectionState: state => {
+        if (state === 'failed') {
+          member.statusEl.textContent = `${member.name || pubId} (media path failed)`;
+          member.statusEl.title = 'Signalling succeeded, but ICE could not connect. The client needs a route to the advertised ICE address and UDP port range, or a reachable TURN relay.';
+        } else if (state === 'disconnected') {
+          member.statusEl.textContent = `${member.name || pubId} (media disconnected)`;
+          member.statusEl.title = 'The media path is temporarily disconnected. Check network connectivity and UDP access.';
+        } else if (state === 'connected') {
+          member.statusEl.textContent = member.name || pubId;
+          member.statusEl.title = 'Media path connected.';
+        }
+      },
       onTrack: (track, streams) => {
         const stream = videoEl.srcObject instanceof MediaStream
           ? videoEl.srcObject
@@ -188,7 +253,11 @@ async function subscribeToMember(pubId, videoEl) {
     });
     member.subClient = subClient;
     await subClient.subscribe(pubId, trackID);
-    if (members.has(pubId)) member.statusEl.textContent = member.name || pubId;
+    if (members.has(pubId) &&
+        subClient.pc.iceConnectionState !== 'failed' &&
+        subClient.pc.iceConnectionState !== 'disconnected') {
+      member.statusEl.textContent = member.name || pubId;
+    }
   } catch (err) {
     const member = members.get(pubId);
     if (member) {
@@ -198,6 +267,29 @@ async function subscribeToMember(pubId, videoEl) {
     console.error(`Subscribe to ${pubId} error:`, err);
   }
 }
+
+window.addEventListener('pagehide', () => {
+  for (const member of members.values()) {
+    const subClient = member.subClient;
+    if (!subClient || !subClient.pc || !subClient.viewerLeavePath) continue;
+    const body = JSON.stringify({
+      viewer_id: subClient.viewerID,
+      subscriber_id: subClient.subscriberID,
+      token: subClient.token
+    });
+    const endpoint = subClient.serverUrl + subClient.viewerLeavePath;
+    const payload = new Blob([body], { type: 'application/json' });
+    if (!navigator.sendBeacon(endpoint, payload)) {
+      fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        keepalive: true
+      }).catch(err => console.warn('Viewer leave request failed:', err.message));
+    }
+    try { subClient.pc.close(); } catch (e) { /* already closed */ }
+  }
+});
 
 // S9: Focus view
 function focusTile(id) {
@@ -227,17 +319,29 @@ $('focus-container').onclick = unfocusTile;
 
 $('btn-watch').onclick = async () => {
   $('chat-messages').replaceChildren();
+  $('btn-watch').disabled = true;
   try {
+    const serverURI = window.parseHamiServerURI($('server').value);
+    const viewerID = $('viewer-id').value.trim();
+    if (!viewerID) throw new Error('Enter a Viewer ID.');
     setStatus('Connecting to room...');
-    const token = $('token').value.trim() || await window.requestBrowserToken('subscribe', $('viewer-id').value, $('server').value);
+    const token = $('token').value.trim() || await window.requestBrowserToken('subscribe', viewerID, serverURI);
+    const claims = window.inspectHamiToken(token);
+    if (claims && claims.sub && claims.sub !== viewerID) {
+      throw new Error(`Token is for Viewer ID "${claims.sub}", but this page is "${viewerID}". Open the matching invite link or change Viewer ID.`);
+    }
+    if (claims && claims.exp && claims.exp <= Math.floor(Date.now() / 1000)) {
+      throw new Error('Subscribe token has expired. Use a fresh invite link or mint a new token.');
+    }
     client = new HamiClient({
-      serverUrl: $('server').value,
+      serverUrl: serverURI,
       token,
       room: $('room').value,
-      viewerID: $('viewer-id').value,
+      viewerID,
       displayName: $('display-name').value,
       onMemberJoined: addParticipantTile,
       onMemberLeft: data => removeParticipantTile(data.id),
+      onError: () => setStatus('Room events disconnected; the browser will retry automatically.'),
       onChat: appendChat
     });
 
@@ -256,7 +360,13 @@ $('btn-watch').onclick = async () => {
     $('btn-leave').disabled = false;
     $('btn-chat-send').disabled = false;
   } catch (err) {
-    setStatus('Error: ' + err.message);
+    if (client) {
+      const failedClient = client;
+      client = null;
+      await failedClient.leave();
+    }
+    setStatus('Error: ' + explainViewerError(err));
+    $('btn-watch').disabled = false;
   }
 };
 

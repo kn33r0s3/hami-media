@@ -1,9 +1,15 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/pion/webrtc/v4"
 )
@@ -171,4 +177,91 @@ func TestServeICEPeerSettingsIPv4MappedIPv6UsesUDP4(t *testing.T) {
 		_ = mux.Close()
 	}
 	_ = settings
+}
+
+func TestWaitForTracksIgnoresFeedbackErrorsWhenSourceIsRegistered(t *testing.T) {
+	key := sfuTrackKey{PublisherID: "publisher-1", TrackID: "video"}
+	router := &sfuRouter{
+		tracks: map[sfuTrackKey]*sfuPublishedTrack{
+			key: {},
+		},
+		forwardingErrors: []string{"read viewer viewer-1 RTCP feedback: EOF"},
+	}
+	if err := router.waitForTracks(context.Background(), []sfuMediaSource{{key: key}}); err != nil {
+		t.Fatalf("waitForTracks rejected a registered source due to an unrelated feedback error: %v", err)
+	}
+}
+
+func TestServeHandleViewerLeaveRemovesOwnedViewer(t *testing.T) {
+	verifier := testSFUAuthVerifier(t)
+	token, err := mintBrowserSFUToken(verifier, "viewer-1", sfuTokenRoleSubscribe, time.Hour)
+	if err != nil {
+		t.Fatalf("mint viewer token: %v", err)
+	}
+	otherToken, err := mintBrowserSFUToken(verifier, "viewer-2", sfuTokenRoleSubscribe, time.Hour)
+	if err != nil {
+		t.Fatalf("mint other viewer token: %v", err)
+	}
+	api := webrtc.NewAPI()
+	router, err := newSFURouter(api)
+	if err != nil {
+		t.Fatalf("newSFURouter: %v", err)
+	}
+	t.Cleanup(func() { _ = router.close() })
+	peer, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection: %v", err)
+	}
+	const subscriberID = "viewer-1-streamer-1"
+	if err := router.registerViewer(subscriberID, peer); err != nil {
+		t.Fatalf("registerViewer: %v", err)
+	}
+	server := &m7hRemoteSFUServer{
+		router: router,
+		auth:   verifier,
+		viewers: map[string]viewerEndpoint{
+			subscriberID: {id: subscriberID, viewerID: "viewer-1"},
+		},
+	}
+	handler := serveHandleViewerLeave(server)
+	post := func(request serveViewerLeaveRequest) *httptest.ResponseRecorder {
+		body, err := json.Marshal(request)
+		if err != nil {
+			t.Fatalf("marshal leave request: %v", err)
+		}
+		recorder := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/viewer/leave", strings.NewReader(string(body)))
+		handler.ServeHTTP(recorder, req)
+		return recorder
+	}
+
+	wrongOwner := post(serveViewerLeaveRequest{
+		ViewerID:     "viewer-2",
+		SubscriberID: subscriberID,
+		Token:        otherToken,
+	})
+	if wrongOwner.Code != http.StatusForbidden {
+		t.Fatalf("wrong owner leave status = %d, want %d: %s", wrongOwner.Code, http.StatusForbidden, wrongOwner.Body.String())
+	}
+	if _, exists := server.viewers[subscriberID]; !exists {
+		t.Fatal("wrong owner removed the viewer endpoint")
+	}
+
+	response := post(serveViewerLeaveRequest{
+		ViewerID:     "viewer-1",
+		SubscriberID: subscriberID,
+		Token:        token,
+	})
+	if response.Code != http.StatusOK {
+		t.Fatalf("leave status = %d, want %d: %s", response.Code, http.StatusOK, response.Body.String())
+	}
+	if _, exists := server.viewers[subscriberID]; exists {
+		t.Fatal("viewer endpoint remains after leave")
+	}
+	router.mu.RLock()
+	_, exists := router.viewers[subscriberID]
+	router.mu.RUnlock()
+	if exists {
+		t.Fatal("router viewer remains after leave")
+	}
 }

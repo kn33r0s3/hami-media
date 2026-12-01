@@ -16,6 +16,9 @@
   select { padding: 0.4rem 0.6rem; font-size: 0.95rem; border: 1px solid #ccc; border-radius: 4px; }
   .filter-note { flex-basis: 100%; color: #555; font-size: 0.85rem; }
   .network-note { padding: 0.75rem; background: #fff4d6; border: 1px solid #e8c66a; border-radius: 4px; }
+  #server-check { padding: 0.5rem; border-radius: 4px; background: #f3f3f3; }
+  #server-check[data-state="ok"] { background: #e8f5e9; }
+  #server-check[data-state="error"] { background: #ffebee; }
   .video-container { width: 100%; aspect-ratio: 16/9; background: #111; border-radius: 8px; overflow: hidden; position: relative; margin-top: 1rem; }
   video { width: 100%; height: 100%; object-fit: cover; }
   #status-bar { padding: 0.5rem; background: #eee; border-radius: 4px; font-size: 0.85rem; margin-top: 0.5rem; font-family: monospace; }
@@ -28,15 +31,17 @@
 <body>
 
 <h1>Hami Browser Streamer</h1>
-<p class="network-note">This demo link opens the page, but live video between devices is not configured—even on the same Wi-Fi. The server advertises loopback-only WebRTC candidates; an HTTPS tunnel does not carry media.</p>
+<p class="network-note">Remote clients must reach the server's advertised ICE address and UDP port range. If a network cannot route that address or blocks direct UDP, configure a reachable TURN relay; an HTTPS tunnel alone does not carry WebRTC media.</p>
 
 <div class="controls">
   <input id="server" value="" placeholder="Server URL" size="24">
+  <button id="btn-test-server" type="button">Test server</button>
   <input id="room" value="demo" placeholder="Room" size="10">
   <input id="streamer-id" value="streamer-1" placeholder="Streamer ID" size="12">
   <input id="display-name" value="Streamer One" placeholder="Display Name" size="14">
   <input id="token" type="password" autocomplete="off" placeholder="Optional publish token" size="30">
 </div>
+<p id="server-check" role="status" aria-live="polite">HTTP status not checked. This test checks signalling only, not media connectivity.</p>
 <p class="filter-note">On a local loopback server, Go Live mints a short-lived token for publishing and room events. Remote servers require a supplied token.</p>
 
 <div class="controls">
@@ -76,7 +81,7 @@
   <video id="preview" autoplay muted playsinline></video>
 </div>
 
-<div id="status-bar">Status: Idle</div>
+<div id="status-bar" role="status" aria-live="polite">Status: Idle</div>
 
 <div class="chat-box">
   <h3>Room Chat</h3>
@@ -153,6 +158,55 @@ function getFilterLabel(filterID) {
 function setStatus(s) {
   $('status-bar').textContent = 'Status: ' + s;
 }
+
+function setServerCheck(message, state) {
+  $('server-check').textContent = message;
+  $('server-check').dataset.state = state;
+}
+
+function explainStreamerError(error) {
+  if (error.code === 'INVALID_CONFIG') return error.message;
+  if (error.code === 'AUTH_ERROR') {
+    return `${error.message}. Use a fresh publish token whose subject matches Streamer ID.`;
+  }
+  if (error.code === 'NETWORK_ERROR' || error instanceof TypeError) {
+    return 'Cannot reach the signalling server. Check the full server URI, network route, and HTTP listener.';
+  }
+  if (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError') {
+    return 'Camera or microphone permission was denied. Allow access in the browser and try again.';
+  }
+  if (error.name === 'NotFoundError') {
+    return 'No camera or microphone was found. Connect a device and try again.';
+  }
+  return error.message || String(error);
+}
+
+$('btn-test-server').onclick = async () => {
+  let serverURI;
+  try {
+    serverURI = window.parseHamiServerURI($('server').value);
+  } catch (error) {
+    setServerCheck(error.message, 'error');
+    return;
+  }
+  const button = $('btn-test-server');
+  button.disabled = true;
+  setServerCheck('Checking HTTP signalling…', 'pending');
+  const controller = new AbortController();
+  const timeoutID = setTimeout(() => controller.abort(), 8000);
+  try {
+    await window.checkHamiServer(serverURI, controller.signal);
+    setServerCheck(
+      'HTTP is reachable. This confirms signalling only; video also needs a route to the advertised ICE address and UDP ports, or a reachable TURN relay.',
+      'ok'
+    );
+  } catch (error) {
+    setServerCheck(error.message, 'error');
+  } finally {
+    clearTimeout(timeoutID);
+    button.disabled = false;
+  }
+};
 
 async function createCameraSourceVideo() {
   if (!localStream || !localStream.getVideoTracks().length) {
@@ -482,11 +536,26 @@ function appendChat(msg) {
 }
 
 $('btn-live').onclick = async () => {
+  $('btn-live').disabled = true;
   try {
+    const serverURI = window.parseHamiServerURI($('server').value);
+    const streamerID = $('streamer-id').value.trim();
+    if (!streamerID) throw new Error('Enter a Streamer ID.');
     let publishToken = $('token').value.trim() || sessionToken;
     if (!publishToken) {
       setStatus('Getting local publish token...');
-      publishToken = await window.requestBrowserToken('publish', $('streamer-id').value, $('server').value);
+      publishToken = await window.requestBrowserToken('publish', streamerID, serverURI);
+    }
+    const claims = window.inspectHamiToken(publishToken);
+    if (claims && claims.sub && claims.sub !== streamerID) {
+      throw new Error(`Token is for Streamer ID "${claims.sub}", but this page is "${streamerID}". Use the matching invite or change Streamer ID.`);
+    }
+    if (claims && claims.exp && claims.exp <= Math.floor(Date.now() / 1000)) {
+      throw new Error('Publish token has expired. Use a fresh invite link or mint a new token.');
+    }
+    if (client) {
+      await client.leave();
+      client = null;
     }
     setStatus('Acquiring camera and mic (720p30)...');
     localStream = await navigator.mediaDevices.getUserMedia({
@@ -496,11 +565,20 @@ $('btn-live').onclick = async () => {
     $('preview').srcObject = localStream;
 
     client = new HamiClient({
-      serverUrl: $('server').value,
+      serverUrl: serverURI,
       token: publishToken,
       room: $('room').value,
-      publisherID: $('streamer-id').value,
+      publisherID: streamerID,
       displayName: $('display-name').value,
+      onConnectionState: state => {
+        if (state === 'failed') {
+          setStatus('Signaling succeeded, but the media path failed. The client needs a route to the advertised ICE address and UDP port range, or a reachable TURN relay.');
+        } else if (state === 'disconnected') {
+          setStatus('Media path disconnected. Check network connectivity and UDP access.');
+        } else if (state === 'connected' || state === 'completed') {
+          setStatus('LIVE — media path connected.');
+        }
+      },
       onChat: appendChat
     });
 
@@ -515,12 +593,21 @@ $('btn-live').onclick = async () => {
     } else {
       $('preview').srcObject = localStream;
     }
+    setStatus('Publishing to SFU; checking media network path...');
     await client.publish(publishStream);
     client.connectEvents($('room').value);
     sessionToken = publishToken;
     $('token').value = '';
 
-    setStatus(activeFilter === 'none' ? 'LIVE' : 'LIVE - ' + getFilterLabel(activeFilter));
+    const liveLabel = activeFilter === 'none' ? 'LIVE' : 'LIVE - ' + getFilterLabel(activeFilter);
+    const iceState = client.publishPC && client.publishPC.iceConnectionState;
+    if (iceState === 'failed') {
+      setStatus('Signaling succeeded, but the media path failed. The client needs a route to the advertised ICE address and UDP port range, or a reachable TURN relay.');
+    } else if (iceState === 'connected' || iceState === 'completed') {
+      setStatus(liveLabel + ' — media path connected.');
+    } else {
+      setStatus(liveLabel + ' — checking media path...');
+    }
     $('btn-live').disabled = true;
     $('btn-stop-live').disabled = false;
     $('btn-mic').disabled = false;
@@ -529,13 +616,14 @@ $('btn-live').onclick = async () => {
     $('btn-leave').disabled = false;
     $('btn-chat-send').disabled = false;
   } catch (err) {
-    let message = err.message;
-    if (client && client.publishPC) {
+    let message = explainStreamerError(err);
+    if (client) {
       try {
-        await client.stopPublishing();
+        await client.leave();
       } catch (cleanupError) {
         message += '; publisher cleanup failed: ' + cleanupError.message;
       }
+      client = null;
     }
     stopFilterPipeline();
     stopDeepARPipeline();
@@ -550,6 +638,7 @@ $('btn-live').onclick = async () => {
     }
     $('preview').srcObject = null;
     setStatus('Error: ' + message);
+    $('btn-live').disabled = false;
   }
 };
 

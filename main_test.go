@@ -324,6 +324,7 @@ func TestLocalSFURoutesAuthorizedStreamsAndRTCP(t *testing.T) {
 			{publisherID: "hami-sfu-publisher", trackID: "stream-blue"},
 		},
 		viewerTrackIndexes: []int{0, 1},
+		measureLatency:     true,
 		exerciseRTCP:       true,
 		faultInjection:     faultInjectors,
 	})
@@ -348,7 +349,6 @@ func TestLocalSFURoutesAuthorizedStreamsAndRTCP(t *testing.T) {
 	if len(result.Viewers) != 2 || len(result.UpstreamFeedback) != 2 {
 		t.Fatalf("expected two viewers and two upstream feedback records: %+v", result)
 	}
-
 	expectedTracks := []string{"stream-red", "stream-blue"}
 	seenSSRCs := make(map[uint32]struct{}, len(result.Viewers))
 	for index, viewer := range result.Viewers {
@@ -361,6 +361,10 @@ func TestLocalSFURoutesAuthorizedStreamsAndRTCP(t *testing.T) {
 		if viewer.PeerConnection != webrtcConnected || viewer.Received.PacketsReceived == 0 {
 			t.Fatalf("viewer %s did not receive RTP over a connected PeerConnection: %+v",
 				viewer.ViewerID, viewer)
+		}
+		if viewer.Latency == nil || viewer.Latency.Frames == 0 || viewer.Latency.Unmatched != 0 {
+			t.Fatalf("viewer %s had unmatched frame timestamps: %+v, received RTP timestamps %d..%d",
+				viewer.ViewerID, viewer.Latency, viewer.Received.FirstTimestamp, viewer.Received.LastTimestamp)
 		}
 		if viewer.Received.SSRC == 0 {
 			t.Fatalf("viewer %s received zero SSRC: %+v", viewer.ViewerID, viewer)
@@ -1522,6 +1526,21 @@ func TestBuildSFUScaleProofConfigSupportsTwentyByFiveHundred(t *testing.T) {
 	if len(config.tracks) != 20 || len(config.viewerTrackIndexes) != 10000 {
 		t.Fatalf("scale config has %d publishers and %d viewers, want 20 and 10000",
 			len(config.tracks), len(config.viewerTrackIndexes))
+	}
+	if len(config.faultInjection) != 10000 {
+		t.Fatalf("scale config has %d viewer fault injectors, want 10000", len(config.faultInjection))
+	}
+	seenInjectors := make(map[*faultInjector]struct{}, len(config.faultInjection))
+	for viewerIndex := 1; viewerIndex <= 10000; viewerIndex++ {
+		viewerID := fmt.Sprintf("hami-sfu-viewer-%d", viewerIndex)
+		injector := config.faultInjection[viewerID]
+		if injector == nil {
+			t.Fatalf("scale config has no fault injector for %s", viewerID)
+		}
+		if _, exists := seenInjectors[injector]; exists {
+			t.Fatalf("scale config reuses a fault injector for %s", viewerID)
+		}
+		seenInjectors[injector] = struct{}{}
 	}
 	if config.videoInterval != 200*time.Millisecond {
 		t.Fatalf("video interval = %s, want 200ms (5 fps)", config.videoInterval)

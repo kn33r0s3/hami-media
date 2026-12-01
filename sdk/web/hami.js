@@ -56,20 +56,33 @@
   // remote tracks.
   function HamiClient(opts) {
     opts = opts || {};
-    if (!opts.serverUrl) throw HamiError('INVALID_CONFIG', 'serverUrl is required');
+    if (!opts.serverUrl) {
+      throw HamiError('INVALID_CONFIG', 'serverUrl must be a complete http(s) URI');
+    }
     if (!opts.token) throw HamiError('INVALID_CONFIG', 'token is required');
     if (!opts.room) throw HamiError('INVALID_CONFIG', 'room is required');
+    var parsedServerURL;
+    try {
+      parsedServerURL = new URL(opts.serverUrl);
+    } catch (e) {
+      throw HamiError('INVALID_CONFIG', 'serverUrl must be a complete http(s) URI; bracket IPv6 addresses, e.g. http://[2001:db8::1]:8080');
+    }
+    if (parsedServerURL.protocol !== 'http:' && parsedServerURL.protocol !== 'https:') {
+      throw HamiError('INVALID_CONFIG', 'serverUrl must use http:// or https://');
+    }
     this.serverUrl = opts.serverUrl.replace(/\/$/, '');
     this.token = opts.token;
     this.room = opts.room;
     this.publisherID = opts.publisherID || '';
     this.viewerID = opts.viewerID || '';
     this.subscriberID = opts.subscriberID || this.viewerID;
+    this.viewerLeavePath = opts.viewerLeavePath || '';
     this.displayName = opts.displayName || '';
     this.pc = null;
     this.publishPC = null; // separate PC for publishing
     this.layer = 'top';
     this.onTrack = opts.onTrack || null;
+    this.onConnectionState = opts.onConnectionState || null;
     this.onError = opts.onError || null;
     this.onMemberJoined = opts.onMemberJoined || null;
     this.onMemberLeft = opts.onMemberLeft || null;
@@ -96,7 +109,14 @@
     } catch (e) {
       throw HamiError('NETWORK_ERROR', scrubDetail(e.message));
     }
-    if (res.status === 401) throw HamiError('AUTH_ERROR', 'invalid or expired token');
+    if (res.status === 401) {
+      var authMessage = path === '/viewer'
+        ? 'viewer token rejected; it may be expired or its subject may not match the Viewer ID'
+        : path === '/publisher'
+          ? 'publisher token rejected; it may be expired or its subject or role may not match the publisher'
+          : 'invalid or expired token';
+      throw HamiError('AUTH_ERROR', authMessage);
+    }
     if (!res.ok) {
       var errText = '';
       try { var errBody = await res.json(); errText = errBody.error || ''; } catch (_) {}
@@ -111,6 +131,12 @@
     if (!stream) throw HamiError('INVALID_CONFIG', 'a MediaStream is required');
     this.publishPC = this._pcFactory(iceConfigFromToken(this.token));
     var self = this;
+    var publishPC = this.publishPC;
+    publishPC.oniceconnectionstatechange = function () {
+      if (self.publishPC === publishPC && self.onConnectionState) {
+        self.onConnectionState(publishPC.iceConnectionState);
+      }
+    };
     this._localStream = stream;
 
     stream.getTracks().forEach(function (track) {
@@ -158,7 +184,11 @@
   HamiClient.prototype.subscribe = async function (publisherID, trackID) {
     this.pc = this._pcFactory(iceConfigFromToken(this.token));
     var self = this;
+    var pc = this.pc;
     this.pc.ontrack = function (ev) { if (self.onTrack) self.onTrack(ev.track, ev.streams); };
+    this.pc.oniceconnectionstatechange = function () {
+      if (self.pc === pc && self.onConnectionState) self.onConnectionState(pc.iceConnectionState);
+    };
     this.pc.addTransceiver('video', { direction: 'recvonly' });
     this.pc.addTransceiver('audio', { direction: 'recvonly' });
     var offer = await this.pc.createOffer();
@@ -297,7 +327,15 @@
   HamiClient.prototype.getMembers = async function (room) {
     var url = this.serverUrl + '/rooms/' + encodeURIComponent(room || this.room) +
               '/members?token=' + encodeURIComponent(this.token);
-    var res = await this._fetch(url);
+    var res;
+    try {
+      res = await this._fetch(url);
+    } catch (e) {
+      throw HamiError('NETWORK_ERROR', scrubDetail(e.message));
+    }
+    if (res.status === 401) {
+      throw HamiError('AUTH_ERROR', 'subscribe token rejected; it may be expired, for another room, or missing subscribe permission');
+    }
     if (!res.ok) throw HamiError('SERVER_ERROR', 'GET members failed: ' + res.status);
     return res.json();
   };
@@ -339,7 +377,21 @@
       try { this.publishPC.close(); } catch (e) { /* already closed */ }
       this.publishPC = null;
     }
-    if (this.pc) { try { this.pc.close(); } catch (e) { /* already closed */ } this.pc = null; }
+    if (this.pc) {
+      if (this.viewerLeavePath && this.subscriberID) {
+        try {
+          await this._post(this.viewerLeavePath, {
+            viewer_id: this.viewerID,
+            subscriber_id: this.subscriberID,
+            token: this.token
+          });
+        } catch (e) {
+          console.warn('HamiSDK: viewer leave failed:', scrubDetail(e.message));
+        }
+      }
+      try { this.pc.close(); } catch (e) { /* already closed */ }
+      this.pc = null;
+    }
     if (this._eventSource) { this._eventSource.close(); this._eventSource = null; }
     this._state = 'left';
   };
