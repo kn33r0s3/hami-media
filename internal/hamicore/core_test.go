@@ -348,7 +348,7 @@ func TestCoreEvaluationRetainsPerModeMetricDeltas(t *testing.T) {
 	baseline := coreExperimentResult{
 		Status: "passed", CandidateID: "one-slow-q64",
 		Direct: coreArmSummary{MedianQueueDrops: 10, MedianWorstP95MS: 8, MedianHealthyP95MS: 3, MedianSlowP95MS: 8, MedianGoCPUSeconds: 1, MedianAllocatedBytes: 1000, MedianPeakGoroutines: 20},
-		Sharded: coreArmSummary{MedianQueueDrops: 2, MedianWorstP95MS: 5, MedianHealthyP95MS: 2, MedianSlowP95MS: 5, MedianGoCPUSeconds: 0.8, MedianAllocatedBytes: 900, MedianPeakGoroutines: 18},
+		Sharded: coreArmSummary{MedianQueueDrops: 0, MedianWorstP95MS: 5, MedianHealthyP95MS: 2, MedianSlowP95MS: 5, MedianGoCPUSeconds: 0.8, MedianAllocatedBytes: 900, MedianPeakGoroutines: 18},
 	}
 	encoded, err := json.Marshal(baseline)
 	if err != nil {
