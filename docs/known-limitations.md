@@ -32,8 +32,41 @@ runners. They are sandbox failures, not code failures.
   (job 2.6).
 - **No slow-viewer policy** — no step-down, no throttle, no
   isolation test (jobs 4.7, 5.11).
-- **No room model** — one global router, one room per process
-  (job 9.2). No admin API, no webhooks, no data channel.
+- **Multi-room verification is incomplete.** The server now has a room
+  registry and distinct per-room media runtimes, room-scoped tokens, and
+  process/per-room publisher and subscriber admission limits. An empty-room
+  runtime smoke test created and cleaned up 1, 10, and 100 rooms in one
+  process; it had zero participants and carried no media, so it is not a
+  capacity result. In the recorded run, 100 room runtimes took 1 ms
+  cumulatively to create, with 2 us p50 / 6 us p95 create latency and a
+  174,416-byte post-GC Go heap delta; cleanup took under 1 ms. The raw output is
+  `test/multiroom_scale_results.txt`, produced by
+  `go test -run '^TestRoomRuntimeScaleThrough100Rooms$' -count=1 -v .`
+  in an isolated copy with the current room sources overlaid.
+  A two-room headless-browser test passed with synthetic audio/video sources:
+  the default room carried two publishers and four media subscriptions, while
+  the isolated room carried one publisher and two media subscriptions. Both
+  viewers received audio and video; each room's member list contained only
+  its own publisher(s). The room-local admission check also rejected a third
+  publisher in the full room while audio/video continued in the other room.
+  This verifies admission isolation, not sustained noisy-neighbor behavior
+  under packet, CPU, or queue pressure. Reproduce with
+  `go build -o /tmp/hami-media-multiroom-e2e .` followed by
+  `HAMI_E2E_BINARY=/tmp/hami-media-multiroom-e2e node test/browser_e2e.mjs`.
+  The raw run and structured result are
+  `test/multiroom_browser_run_3.txt` and
+  `test/multiroom_browser_results-2026-12-01T21-49-04-114Z.json`.
+  The tests use browser-generated media, not physical devices. Sustained
+  noisy-neighbor stress remains unverified. CPU utilization, process RSS,
+  throughput, media latency distributions, packet drops, and matched old-vs-new
+  performance were not measured. `-max-rooms` remains a software ceiling,
+  not a measured safe capacity.
+- **No independent track, subscription, or bandwidth admission limits.**
+  Existing per-subscription queues are bounded, but ingress/egress
+  bandwidth, socket/file-descriptor pressure, and per-room CPU/memory
+  budgets are not yet separately controlled or measured.
+- **No multi-node** (§11), packager (§13.1), supported SDKs (§10),
+  webhooks, or wired data channel.
 - **No public signaling service or wired rate limits.** The current
   `/publisher` and `/viewer` API is private to the loopback M7-H proof
   harness. `limits.go` contains tested helpers but no endpoint middleware;

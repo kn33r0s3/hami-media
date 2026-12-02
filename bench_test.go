@@ -285,3 +285,65 @@ func BenchmarkEnqueueRTPUnpooled(b *testing.B) {
 	close(subscription.rtpQueue)
 	<-done
 }
+
+func BenchmarkMultiroomRoomRuntimeLifecycle(b *testing.B) {
+	server, cfg := newMultiroomBenchmarkRuntime(b, 2)
+	b.Cleanup(func() {
+		if err := server.closeRooms(); err != nil {
+			b.Errorf("close benchmark room runtimes: %v", err)
+		}
+	})
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := server.rooms.createRoom("benchmark-room", "H264", cfg); err != nil {
+			b.Fatalf("create room runtime: %v", err)
+		}
+		if err := server.rooms.deleteRoom("benchmark-room"); err != nil {
+			b.Fatalf("delete room runtime: %v", err)
+		}
+	}
+}
+
+func BenchmarkMultiroomRoomStatsSnapshot(b *testing.B) {
+	const roomCount = 10
+	server, cfg := newMultiroomBenchmarkRuntime(b, roomCount+1)
+	for i := 0; i < roomCount; i++ {
+		name := "benchmark-room-" + strconv.Itoa(i)
+		if _, err := server.rooms.createRoom(name, "H264", cfg); err != nil {
+			b.Fatalf("create room %s: %v", name, err)
+		}
+	}
+	b.Cleanup(func() {
+		if err := server.closeRooms(); err != nil {
+			b.Errorf("close benchmark room runtimes: %v", err)
+		}
+	})
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if stats := server.statsSnapshot(); stats.RoomCount != roomCount {
+			b.Fatalf("stats snapshot returned %d rooms, want %d", stats.RoomCount, roomCount)
+		}
+	}
+}
+
+func newMultiroomBenchmarkRuntime(b *testing.B, maxRooms int) (*m7hRemoteSFUServer, profileConfig) {
+	b.Helper()
+	cfg, err := loadProfileConfig("")
+	if err != nil {
+		b.Fatal(err)
+	}
+	auth, err := newSFUAuthVerifier([]byte("hami-core-room-runtime-benchmark-key"), "benchmark-default")
+	if err != nil {
+		b.Fatal(err)
+	}
+	server := &m7hRemoteSFUServer{
+		auth:       auth,
+		apis:       []*webrtc.API{webrtc.NewAPI()},
+		publishers: make(map[string]m7hRemotePublisherState),
+		viewers:    make(map[string]viewerEndpoint),
+	}
+	server.rooms = newRoomManagerWithRuntime(server.createRoomRuntime, maxRooms)
+	return server, cfg
+}

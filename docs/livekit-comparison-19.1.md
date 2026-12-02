@@ -107,9 +107,11 @@ and agent dispatches. `Room.Join` enforces `MaxParticipants`
 timeout, defaulted from config). Rooms are first-class: many rooms
 per node, each with its own participants, tracks and config.
 
-hami-media has a **single global router / one room per process**
-(the token names the room; job 9.2, room model, is open). The gap
-is structural, not a tuning difference.
+Historical hami-media baseline (the tree used for this comparison) had a
+**single global router / one room per process**. The current tree has a
+room registry and separate per-room router runtimes, but this comparison
+does not measure that newer implementation. The gap described here was
+structural, not a tuning difference, at the time this note was written.
 
 ## Other verified LiveKit facts (prior verification, restated)
 

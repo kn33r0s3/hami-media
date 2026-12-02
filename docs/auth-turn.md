@@ -32,7 +32,7 @@ token = base64url(JSON claims) "." base64url(HMAC-SHA256(key, payload))
 {"room":"default","roles":["publish","subscribe"],"sub":"alice","exp":1790000000,"iat":1789996400}
 ```
 
-- `room`: the SFU room (one room per SFU process).
+- `room`: the room this token grants access to; one SFU process may host multiple rooms.
 - `roles`: subset of `["publish", "subscribe"]`.
 - `sub`: required publisher/viewer identity; the request ID must match it.
 - `exp`: unix seconds; rejected at/after `exp` with no clock-skew allowance.

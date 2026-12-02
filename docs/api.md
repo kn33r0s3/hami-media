@@ -40,6 +40,35 @@ CLI and provide them to the browser explicitly.
 
 ## Browser signaling contract (serve mode)
 
+One `serve` process owns a room registry and a separate media router per
+room. The configured `HAMI_SFU_ROOM` (default `default`) is created at
+startup; additional rooms are managed through the authenticated admin API.
+Room IDs in browser signaling requests are optional for compatibility: when
+omitted, the server uses the room claim in the token. If supplied, the room
+must match that claim.
+
+To mint a browser token for a non-default room, include `room_id`:
+
+```json
+{"room_id":"team-a","role":"publish","subject":"streamer-1"}
+```
+
+Room lifecycle endpoints are available only when `HAMI_ADMIN_KEY` is set to
+at least 32 bytes. Send it as `Authorization: Bearer <admin-key>`:
+
+| Method + path | Purpose |
+|---|---|
+| `POST /admin/rooms` | Create `{"name":"team-a","codec":"H264"}`. |
+| `GET /admin/rooms` | List room IDs. |
+| `DELETE /admin/rooms/{room}` | Close and remove that room and its media resources. |
+
+`-max-rooms` bounds room count; `-max-publishers` and `-max-subscribers`
+are process-wide admission limits. `-max-room-publishers` and
+`-max-room-subscribers` optionally impose lower per-room limits. The room
+count ceiling is an operational guard, not a measured capacity claim; see
+the current limitations and benchmark status before choosing production
+values.
+
 ### POST /publisher
 
 Publish media tracks. Requires a publish token.
@@ -47,6 +76,7 @@ Publish media tracks. Requires a publish token.
 **Request:**
 ```json
 {
+  "room_id": "team-a",
   "publisher_id": "streamer-1",
   "offer": "<SDP offer string>",
   "token": "<HMAC publish token>",
@@ -72,6 +102,7 @@ tracks from every viewer. Requires a publish token.
 **Request:**
 ```json
 {
+  "room_id": "team-a",
   "publisher_id": "streamer-1",
   "token": "<HMAC publish token>"
 }
@@ -91,6 +122,7 @@ Subscribe to a publisher's tracks. Requires a subscribe token.
 **Request:**
 ```json
 {
+  "room_id": "team-a",
   "viewer_id": "viewer-1",
   "subscriber_id": "viewer-1-streamer-1",
   "key": {
@@ -111,6 +143,24 @@ publishers; older clients may omit it.
   "answer": "<SDP answer string>"
 }
 ```
+
+### POST /viewer/leave
+
+Remove one viewer subscription. `room_id` is optional when the token already
+identifies the room.
+
+**Request:**
+```json
+{
+  "room_id": "team-a",
+  "viewer_id": "viewer-1",
+  "subscriber_id": "viewer-1-streamer-1",
+  "token": "<HMAC subscribe token>"
+}
+```
+
+**Response (200):** `{"left":true}` when a subscription was removed;
+`{"left":false}` when it was already absent.
 
 ### GET /rooms/{room}/members?token=\<subscribe-token\>
 
@@ -171,13 +221,61 @@ Send a chat message. Either publish or subscribe token accepted.
 
 ### GET /stats
 
-**Response (200):**
+The browser server returns aggregate counts without room names by default.
+Send `Authorization: Bearer <admin-key>` to include the per-room breakdown.
+Room IDs are otherwise available only through the authenticated room-management
+API. This preserves the public aggregate stats response without disclosing the
+room list.
+
+**Example response (200; illustrative values), admin-authenticated:**
 ```json
 {
+  "active_rooms": 2,
   "publishers": 1,
-  "viewers": 2
+  "subscribers": 2,
+  "tracks": 3,
+  "subscriptions": 2,
+  "rtp_ingress_packets": 100,
+  "rtp_ingress_payload_bytes": 24000,
+  "rtp_forwarded_packets": 180,
+  "rtp_forwarded_payload_bytes": 43200,
+  "rtp_queue_drops": 0,
+  "rtp_queue_depth": 0,
+  "rtp_forward_write_samples": 180,
+  "rtp_forward_write_mean_ns": 12000,
+  "rtp_queue_wait_samples": 180,
+  "rtp_queue_wait_mean_ns": 9000,
+  "process_cpu_seconds": 18.7,
+  "process_heap_alloc_bytes": 7340032,
+  "process_goroutines": 42,
+  "rooms": [
+    {
+      "room_id":"default","publishers":0,"subscribers":0,"tracks":0,"subscriptions":0,
+      "rtp_ingress_packets":0,"rtp_ingress_payload_bytes":0,
+      "rtp_forwarded_packets":0,"rtp_forwarded_payload_bytes":0,
+      "rtp_queue_drops":0,"rtp_queue_depth":0,
+      "rtp_forward_write_samples":0,"rtp_forward_write_mean_ns":0,
+      "rtp_queue_wait_samples":0,"rtp_queue_wait_mean_ns":0
+    },
+    {
+      "room_id":"team-a","publishers":1,"subscribers":2,"tracks":3,"subscriptions":2,
+      "rtp_ingress_packets":100,"rtp_ingress_payload_bytes":24000,
+      "rtp_forwarded_packets":180,"rtp_forwarded_payload_bytes":43200,
+      "rtp_queue_drops":0,"rtp_queue_depth":0,
+      "rtp_forward_write_samples":180,"rtp_forward_write_mean_ns":12000,
+      "rtp_queue_wait_samples":180,"rtp_queue_wait_mean_ns":9000
+    }
+  ]
 }
 ```
+
+Without an admin key, the same response contains aggregate fields and
+`"rooms": null`.
+Ingress/forwarded byte counters cover RTP payload bytes, not IP/UDP/RTP headers.
+Write and queue-wait means are cumulative per-room averages since process start;
+queue depth is a snapshot. CPU seconds, heap allocation, and goroutine count are
+process-wide snapshots and are not room-attributed. These counters do not provide
+latency percentiles or establish sustained media capacity by themselves.
 
 ## M7-H Endpoints (all on the fd-3 listener, loopback by deployment)
 

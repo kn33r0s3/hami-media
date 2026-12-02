@@ -1,0 +1,233 @@
+# Hami Core Evolution V2
+
+## Persistent and cross-domain implementation
+
+Evolution V2 adds three executable capabilities:
+
+- `hami-media core agent` runs bounded observe/discover cycles. Benchmark
+  execution is opt-in with `-authorize-local-benchmark`; an authorized agent
+  must have a finite cycle count.
+- `hami-media core investigate` parses root-package Go test source to discover
+  benchmark functions and ranks unattempted candidates by the least-attempted
+  domain, using a deterministic name tie-break. Domain labels are inferred
+  from broad benchmark-name tokens; unknown names are placed in
+  `general-benchmark`. This is a bounded discovery heuristic, not open-ended
+  semantic understanding.
+- `hami-media core prepare-livekit` prepares the pinned LiveKit server artifact
+  without starting or exposing it.
+
+New ledger events include a `producer` label distinguishing Core observations,
+model construction, Hami decisions, joint operator/Hami authorization, and
+local test-harness measurements. Decision events carry an algorithm version
+and evidence event IDs. Benchmark candidates record the source file and SHA-256
+observed during discovery; execution checks that hash again to detect source
+changes.
+
+The machine model distinguishes locally measured host facts from static
+application topology and built-in operator policy. The latter are explicitly
+marked preconfigured references, not Hami-discovered facts. This is not yet a
+general Hami Machine Representation or a conversational intent interpreter.
+
+## Benchmark authorization
+
+Discovery is read-only unless the caller passes
+`-authorize-local-benchmark`. That one explicit CLI grant is bound to the
+selected candidate and source hash, expires after ten minutes, and allows one
+benchmark invocation with a two-minute subprocess timeout. Example:
+
+```sh
+hami-media core investigate \
+  -store /tmp/hami-core-demo/knowledge.jsonl \
+  -authorize-local-benchmark
+```
+
+For `agent`, use a bounded count (maximum 24):
+
+```sh
+hami-media core agent \
+  -store /tmp/hami-core-demo/knowledge.jsonl \
+  -count 2 \
+  -authorize-local-benchmark
+```
+
+This is an auditable application-level capability, not an OS sandbox. The Go
+test process runs with the repository user's permissions; only benchmark
+source located in the repository root package is discoverable, and its source
+hash is checked immediately before execution. Do not authorize untrusted
+repository code. Any attempted benchmark, including a failed attempt, is
+recorded and is not automatically retried.
+
+## Cross-domain proof
+
+Hami's first V2 investigation discovered
+`BenchmarkCopyRTPPacketUnpooled` from real source capabilities:
+
+- Domain: memory copy
+- Median: 410.7 ns/op
+- Median: 172 B/op
+- Median: 2 allocs/op
+
+The one-cycle persistent agent then recovered the first benchmark result and
+selected `BenchmarkEnqueueRTP` for the next unmeasured domain:
+
+- Domain: queue scheduling
+- Median: 8224 ns/op
+- Median: 1040 B/op
+
+These are synthetic Go benchmark results. They do not establish a production
+packet-forwarding advantage or real-world browser/network behavior.
+They are historical ledger values; verifying the ledger chain does not
+reproduce the benchmark runs.
+
+## Multi-room SFU observation
+
+`hami-media core observe-sfu` reads authenticated per-room counts from the
+browser server's `/stats` endpoint. It accepts only an HTTP URL on a loopback
+IP address, reads `HAMI_ADMIN_KEY` from the process environment, and persists
+no credential. The event records the capture time, room IDs and occupancy,
+per-room RTP ingress/forward payload counters, queue drops/depth, cumulative
+mean write and queue-wait times, plus process-wide CPU seconds, heap allocation,
+and goroutines:
+
+```sh
+HAMI_ADMIN_KEY="$HAMI_ADMIN_KEY" hami-media core observe-sfu \
+  -url http://127.0.0.1:8095/stats \
+  -store /tmp/hami-core-multiroom/knowledge.jsonl
+```
+
+When an SFU observation exists, `core investigate` prioritizes discovered
+multi-room runtime benchmarks. Multiple active rooms or observed queue pressure
+prefer the stats snapshot benchmark; otherwise the lifecycle benchmark is
+preferred. The discovered question includes the observed forwarding/queue
+signals. Subsequent questions cite the previous measured `ns/op`, `B/op`, and
+`allocs/op` together with the live SFU counters, and use both events as evidence.
+Execution remains opt-in and one candidate at a time:
+
+```sh
+hami-media core investigate \
+  -store /tmp/hami-core-multiroom/knowledge.jsonl \
+  -results-dir /tmp/hami-core-multiroom/raw \
+  -authorize-local-benchmark
+```
+
+These are local room-runtime control-plane microbenchmarks, not active-media
+capacity tests. The headless Chrome E2E uses generated camera/microphone sources
+but exercises actual WebRTC audio/video transport in two rooms and verifies
+that Hami Core observes forwarded traffic in both. The observer's
+payload counters exclude network headers; CPU and heap are process-wide; write
+and queue-wait values are cumulative means, not latency distributions. It does
+not collect RSS, per-room CPU, network throughput, p50/p95/p99 latency, or
+sustained-overload/recovery evidence. Therefore it cannot establish a media
+capacity or noisy-neighbor bound.
+
+### Initial independent-router noisy-neighbor experiment (historical)
+
+An earlier version of the opt-in `TestMultiroomNoisyNeighborProof` used
+independent local Pion routers rather than routers acquired from the production
+room manager. It was run three times with:
+
+```sh
+HAMI_RUN_MULTIROOM_OVERLOAD=1 go test . \
+  -run '^TestMultiroomNoisyNeighborProof$' -count=3 -v
+```
+
+Each run compares a two-viewer baseline with concurrent local Pion routers:
+the stressed router has one publisher, four viewers, an 80 ms injected delay
+for one viewer, and 16-packet queues; the healthy router has one publisher and
+two viewers. Each media interval lasts about 2.2 seconds. The stressed router
+recorded 139, 125, and 33 queue drops; the healthy router recorded zero drops
+in all three runs, received 888–892 packets, and verified cleanup. Healthy-room
+write p95 was 121–129 μs at baseline and 103–128 μs during concurrent stress.
+No stable p95 increase was observed in this small local sample.
+
+This is not a production room-manager/HTTP signaling test, sustained load test,
+or WAN/device measurement. CPU and heap are process-wide; RSS, file descriptors,
+network wire throughput, and long-duration recovery were not measured. It does
+not establish a capacity limit or prove noisy-neighbor isolation under arbitrary
+production loads.
+
+### Room-manager-owned noisy-neighbor follow-up
+
+The harness was changed to acquire both routers from the production room
+manager. Its first race-detector run exposed a publication race: stats could
+read a track after it was inserted into the router map but before its egress
+shard slice was initialized. `registerTrack` now initializes that immutable
+slice before publishing the track and starts shard goroutines only after
+registration succeeds. The original failing log was preserved separately.
+
+The focused race run and three ordinary repetitions passed:
+
+```sh
+HAMI_RUN_MULTIROOM_OVERLOAD=1 go test -race . \
+  -run '^TestMultiroomNoisyNeighborProof$' -count=1 -v
+HAMI_RUN_MULTIROOM_OVERLOAD=1 go test . \
+  -run '^TestMultiroomNoisyNeighborProof$' -count=3 -v
+```
+
+In the three room-manager-owned repetitions, the stressed room reached its
+16-packet queue limit and dropped 34, 125, and 143 packets. The healthy room
+received 888 packets in each run, had zero queue drops, and completed cleanup.
+Its forwarding-write p95 values were 131875, 135375, and 132875 ns, versus
+baseline values of 123791, 124917, and 111833 ns. These short local runs show
+the healthy room remained active while this specific room-local queue
+overloaded; they do not establish that unrelated rooms are unaffected under
+arbitrary production workloads.
+
+For a longer interval, the opt-in harness accepts
+`HAMI_MULTIROOM_OVERLOAD_DURATION` from 2.2 seconds to 5 minutes. A 15-second
+setting ran a 15.12-second baseline, 15.12 seconds of concurrent overload, and
+then created a new room and forwarded media for another 15.12 seconds:
+
+```sh
+HAMI_RUN_MULTIROOM_OVERLOAD=1 HAMI_MULTIROOM_OVERLOAD_DURATION=15s \
+  go test . -run '^TestMultiroomNoisyNeighborProof$' -count=1 -v
+```
+
+In that trial, the stressed room reached queue depth 16 and dropped 150 packets.
+The concurrent healthy room received 6008 packets with zero drops; its write
+p95 was 122792 ns. The newly created post-overload room received 6012 packets
+with zero drops and a 131458 ns write p95. Process CPU time was 1.31 seconds
+for baseline, 1.94 seconds during concurrent load, and 1.48 seconds during
+post-overload forwarding. This post-overload phase proves the manager could
+create a new room and forward media after this short overload; it does not
+measure recovery of the original closed router or establish sustained capacity.
+
+After the shard fix, a fresh headless-Chrome E2E again exchanged real WebRTC
+audio and video across two rooms. Hami Core observed 2 rooms, 3 publishers,
+6 subscribers, 6 tracks, 6 subscriptions, 1658 ingress packets, 1153 forwarded
+packets, and zero queue drops at its observation. Both rooms received audio
+and video, including the same publisher ID in each room. This run appended one
+observation to a separate ledger copy; the prior 95-event prefix and recovered
+74-event source were preserved and the resulting 96-event ledger verified.
+
+The room-manager load tests still wire local Pion peers directly to the
+room-owned routers; they do not exercise HTTP signaling or production admission
+endpoints. Their media interval is about 2.32 seconds. CPU and heap are
+process-wide; RSS, file descriptors, network wire throughput, sustained load,
+and recovery after long-duration overload were not measured.
+
+## Safety
+
+Agent mode is bounded by:
+
+- A minimum 1-second interval and maximum 1-hour interval.
+- A maximum 24 cycles.
+- A two-minute benchmark timeout.
+- A ten-minute per-candidate benchmark authorization.
+- Sanitized Go environment variables.
+- No production default changes.
+- No public exposure or firewall changes.
+- No firmware or unrestricted hardware actions.
+
+The agent reports investigation and persistence errors to its caller. It stops
+safely when no unattempted discovered benchmark remains or an action fails
+validation.
+
+## LiveKit pinned setup
+
+LiveKit v1.13.11 was downloaded at the preregistered URL and verified with
+SHA-256 `1e9ee90ca301e1842b2887fc77cb122759756a9c8aeb4334ee91de3325ec43fb`.
+
+The setup is stored under `results/hami-livekit-v1.13.11/`. Execution remains
+blocked on this macOS/arm64 host because the pinned preregistered server is
+Linux/amd64. No LiveKit server or CLI was started.

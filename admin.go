@@ -90,6 +90,24 @@ func (s *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *adminServer) roomManagementOnly() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAdmin(w, r) {
+			return
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/admin/rooms":
+			s.handleCreateRoom(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/admin/rooms":
+			s.handleListRooms(w, r)
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/admin/rooms/"):
+			s.handleDeleteRoom(w, r)
+		default:
+			writeM7HJSONError(w, http.StatusNotFound, errors.New("unknown room management route"))
+		}
+	})
+}
+
 func decodeAdminJSON(r *http.Request, v any) error {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxSignalingJSONBytes))
 	if err != nil {
@@ -113,7 +131,11 @@ func (s *adminServer) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 		writeM7HJSONError(w, http.StatusBadRequest, err)
 		return
 	}
-	cfg, _ := loadProfileConfig("")
+	cfg, err := loadProfileConfig("")
+	if err != nil {
+		writeM7HJSONError(w, http.StatusInternalServerError, fmt.Errorf("load room profile: %w", err))
+		return
+	}
 	room, err := s.rooms.createRoom(req.Name, req.Codec, cfg)
 	if err != nil {
 		writeM7HJSONError(w, http.StatusBadRequest, err)

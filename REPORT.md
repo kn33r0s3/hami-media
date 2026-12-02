@@ -9,6 +9,11 @@ section 9. Where a result does not exist, this report says so instead
 of inventing one. Nothing here is committed or pushed; that is the maintainer's
 terminal action.
 
+**Historical snapshot:** this report predates the current multi-room
+implementation. Its one-room architecture statements and measurements
+describe the earlier tree and are not evidence of current multi-room
+capacity or behavior.
+
 **One-line summary:** hami-media is a self-hosted WebRTC video SFU
 (one room, H.264) with per-user HMAC auth, NACK lost-frame recovery,
 a standalone TURN relay, a host-health preflight and watchdog, and an

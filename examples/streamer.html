@@ -544,7 +544,7 @@ $('btn-live').onclick = async () => {
     let publishToken = $('token').value.trim() || sessionToken;
     if (!publishToken) {
       setStatus('Getting local publish token...');
-      publishToken = await window.requestBrowserToken('publish', streamerID, serverURI);
+      publishToken = await window.requestBrowserToken('publish', streamerID, serverURI, $('room').value);
     }
     const claims = window.inspectHamiToken(publishToken);
     if (claims && claims.sub && claims.sub !== streamerID) {

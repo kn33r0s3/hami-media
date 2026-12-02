@@ -153,6 +153,7 @@
     var offer = await this.publishPC.createOffer();
     await this.publishPC.setLocalDescription(offer);
     var ans = await this._post('/publisher', {
+      room_id: this.room,
       publisher_id: this.publisherID,
       offer: offer.sdp,
       token: this.token,
@@ -194,6 +195,7 @@
     var offer = await this.pc.createOffer();
     await this.pc.setLocalDescription(offer);
     var ans = await this._post('/viewer', {
+      room_id: this.room,
       viewer_id: this.viewerID,
       subscriber_id: this.subscriberID,
       key: { publisher_id: publisherID, track_id: trackID },
@@ -218,6 +220,7 @@
     var offer = await this.pc.createOffer();
     await this.pc.setLocalDescription(offer);
     var ans = await this._post('/viewer', {
+      room_id: this.room,
       viewer_id: this.viewerID || 'viewer-' + Date.now(),
       key: { publisher_id: 'default', track_id: 'video-0' },
       offer: offer.sdp,
@@ -282,6 +285,7 @@
   HamiClient.prototype.stopPublishing = async function () {
     if (!this.publishPC) return;
     await this._post('/publisher/leave', {
+      room_id: this.room,
       publisher_id: this.publisherID,
       token: this.token
     });
@@ -348,6 +352,7 @@
     var offer = await this.pc.createOffer();
     await this.pc.setLocalDescription(offer);
     var ans = await this._post('/viewer', {
+      room_id: this.room,
       viewer_id: this.viewerID,
       key: { publisher_id: 'default', track_id: 'video-0' },
       offer: offer.sdp,
@@ -370,6 +375,7 @@
     if (this.publishPC) {
       try {
         await this._post('/publisher/leave', {
+          room_id: this.room,
           publisher_id: this.publisherID,
           token: this.token
         });
@@ -381,6 +387,7 @@
       if (this.viewerLeavePath && this.subscriberID) {
         try {
           await this._post(this.viewerLeavePath, {
+            room_id: this.room,
             viewer_id: this.viewerID,
             subscriber_id: this.subscriberID,
             token: this.token

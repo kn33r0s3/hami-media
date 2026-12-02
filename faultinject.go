@@ -3,6 +3,7 @@ package main
 import (
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/pion/rtp"
 )
@@ -55,6 +56,9 @@ type faultInjector struct {
 	droppedByOrdinal atomic.Uint64
 	droppedByFrame   atomic.Uint64
 	allowed          atomic.Uint64
+	writeDelayNanos  atomic.Int64
+	delayedWrites    atomic.Uint64
+	delayTotalNanos  atomic.Uint64
 }
 
 func newFaultInjector() *faultInjector {
@@ -106,6 +110,30 @@ func (f *faultInjector) DropRetransmits() *faultInjector {
 	defer f.mu.Unlock()
 	f.dropRetransmits = true
 	return f
+}
+
+func (f *faultInjector) SetWriteDelay(delay time.Duration) {
+	if f == nil {
+		return
+	}
+	if delay < 0 {
+		delay = 0
+	}
+	f.writeDelayNanos.Store(int64(delay))
+}
+
+func (f *faultInjector) delayWrite() {
+	if f == nil {
+		return
+	}
+	delay := time.Duration(f.writeDelayNanos.Load())
+	if delay <= 0 {
+		return
+	}
+	startedAt := time.Now()
+	time.Sleep(delay)
+	f.delayedWrites.Add(1)
+	f.delayTotalNanos.Add(uint64(time.Since(startedAt)))
 }
 
 // shouldDrop reports whether this packet must be dropped. It is the
@@ -166,6 +194,8 @@ type faultInjectorStats struct {
 	Allowed          uint64
 	SeenPackets      uint64
 	SeenFrames       uint64
+	DelayedWrites    uint64
+	WriteDelayNanos  uint64
 }
 
 func (f *faultInjector) Stats() faultInjectorStats {
@@ -184,5 +214,7 @@ func (f *faultInjector) Stats() faultInjectorStats {
 		Allowed:          f.allowed.Load(),
 		SeenPackets:      seenPackets,
 		SeenFrames:       seenFrames,
+		DelayedWrites:    f.delayedWrites.Load(),
+		WriteDelayNanos:  f.delayTotalNanos.Load(),
 	}
 }

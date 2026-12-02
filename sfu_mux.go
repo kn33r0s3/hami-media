@@ -34,9 +34,14 @@ func newM7HSFUMux(server *m7hRemoteSFUServer, token string, overrides m7hSFURout
 	register("/shutdown", server.handleShutdown(token))
 	metrics := overrides.metrics
 	if metrics == nil {
-		metrics = server.router.metricsHandler()
+		metrics = server.metricsHandler()
 	}
 	mux.Handle("/metrics", metrics)
+	admin := http.NotFoundHandler()
+	if server != nil {
+		admin = server.roomAdminHandler()
+	}
+	mux.Handle("/admin/", admin)
 	if root := overrides.handlers["/"]; root != nil {
 		mux.Handle("/", root)
 	} else {

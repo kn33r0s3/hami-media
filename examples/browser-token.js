@@ -48,12 +48,12 @@ window.checkHamiServer = async function (serverURI, signal) {
   }
 };
 
-window.requestBrowserToken = async function (role, subject, serverURL) {
+window.requestBrowserToken = async function (role, subject, serverURL, room) {
   const serverURI = window.parseHamiServerURI(serverURL);
   const response = await fetch(new URL('/browser-token', serverURI), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ role, subject })
+    body: JSON.stringify({ role, subject, room_id: room || undefined })
   });
   let result;
   try {

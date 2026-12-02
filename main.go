@@ -1058,6 +1058,7 @@ func main() {
 	mintTokenSubject := flag.String("token-subject", "", "subject for -mode=mint-token")
 	mintTokenTTL := flag.Duration("token-ttl", time.Hour, "lifetime for -mode=mint-token")
 	// Browser token minting: publishes a short-lived token for one browser identity.
+	browserTokenRoom := flag.String("browser-token-room", os.Getenv("HAMI_SFU_ROOM"), "room for -mode=mint-browser-token (defaults to HAMI_SFU_ROOM or default)")
 	browserTokenSubject := flag.String("browser-token-subject", "", "identity for -mode=mint-browser-token")
 	browserTokenRole := flag.String("browser-token-role", "", "publish or subscribe role for -mode=mint-browser-token")
 	browserTokenTTL := flag.Duration("browser-token-ttl", 10*time.Minute, "browser token lifetime for -mode=mint-browser-token")
@@ -1070,12 +1071,14 @@ func main() {
 	// measured anchors; an explicit value overrides and is never
 	// silently lowered. 0 (the default) means "not set": auto fills
 	// it in, or the highest measured anchor when auto is off. An
-	// explicit 0 means unlimited for that limit. There is no
-	// -max-rooms: the m7h-sfu server serves one room per process
-	// (see authVerifier.room), so a room limit has nothing to cap.
+	// explicit 0 means unlimited for that limit. Room counts have a
+	// separate configurable process ceiling.
 	autoCapacity := flag.Bool("auto-capacity", true, "detect device capability at startup and use it for the default -max-publishers / -max-subscribers limits")
 	maxPublishers := flag.Int("max-publishers", 0, "maximum concurrent publishers for the m7h-sfu server; 0 means use the auto-detected limit (or the highest measured anchor when -auto-capacity=false); an explicit 0 means unlimited")
 	maxSubscribers := flag.Int("max-subscribers", 0, "maximum concurrent subscribers (viewers) for the m7h-sfu server; 0 means use the auto-detected limit (or the highest measured anchor when -auto-capacity=false); an explicit 0 means unlimited")
+	maxRooms := flag.Int("max-rooms", maxRoomsPerNode, "maximum concurrently managed rooms for the SFU process (1-1024)")
+	maxRoomPublishers := flag.Int("max-room-publishers", 0, "maximum publishers per room; 0 inherits the process publisher limit")
+	maxRoomSubscribers := flag.Int("max-room-subscribers", 0, "maximum subscribers per room; 0 inherits the process subscriber limit")
 	flag.Parse()
 	if err := validateMode(*mode, *dev); err != nil {
 		fail("%v", err)
@@ -1094,6 +1097,12 @@ func main() {
 	}
 	if sfuRetransmitWindow <= 0 {
 		fail("--nack-max-queue-age must be positive")
+	}
+	if *maxRooms < 1 || *maxRooms > maxRoomsPerNode {
+		fail("--max-rooms must be between 1 and %d", maxRoomsPerNode)
+	}
+	if *maxRoomPublishers < 0 || *maxRoomSubscribers < 0 {
+		fail("--max-room-publishers and --max-room-subscribers must not be negative")
 	}
 	if *sfuCells < 1 {
 		fail("--sfu-cells must be at least 1")
@@ -1236,7 +1245,15 @@ func main() {
 		for _, note := range capacityNotes {
 			fmt.Fprintf(os.Stderr, "capacity: %s\n", note)
 		}
-		if err := runM7HSFUServer(token, *maxHeapBytes, capacityLimitsResolved); err != nil {
+		roomPublishers := *maxRoomPublishers
+		if roomPublishers == 0 {
+			roomPublishers = capacityLimitsResolved.MaxPublishers
+		}
+		roomSubscribers := *maxRoomSubscribers
+		if roomSubscribers == 0 {
+			roomSubscribers = capacityLimitsResolved.MaxSubscribers
+		}
+		if err := runM7HSFUServer(token, *maxHeapBytes, capacityLimitsResolved, *maxRooms, roomPublishers, roomSubscribers); err != nil {
 			fail("run local M7-H SFU process: %v", err)
 		}
 		return
@@ -1251,7 +1268,7 @@ func main() {
 		return
 	}
 	if *mode == "mint-browser-token" {
-		if err := runMintBrowserToken(*browserTokenSubject, *browserTokenRole, *browserTokenTTL); err != nil {
+		if err := runMintBrowserToken(*browserTokenRoom, *browserTokenSubject, *browserTokenRole, *browserTokenTTL); err != nil {
 			fail("mint browser token: %v", err)
 		}
 		return
@@ -1273,7 +1290,22 @@ func main() {
 				fail("set public ICE IP: %v", err)
 			}
 		}
-		if err := runServeMode(*serveListen); err != nil {
+		serveLimits := capacityLimits{MaxPublishers: 100, MaxSubscribers: 500}
+		if maxPublishersExplicit {
+			serveLimits.MaxPublishers = *maxPublishers
+		}
+		if maxSubscribersExplicit {
+			serveLimits.MaxSubscribers = *maxSubscribers
+		}
+		roomPublishers := *maxRoomPublishers
+		if roomPublishers == 0 {
+			roomPublishers = serveLimits.MaxPublishers
+		}
+		roomSubscribers := *maxRoomSubscribers
+		if roomSubscribers == 0 {
+			roomSubscribers = serveLimits.MaxSubscribers
+		}
+		if err := runServeMode(*serveListen, *maxRooms, serveLimits, roomPublishers, roomSubscribers); err != nil {
 			fail("serve: %v", err)
 		}
 		return
@@ -4021,6 +4053,7 @@ func startM7HRuntimeProbe(
 }
 
 func startM7HPublisherReceiveSampler(server *m7hRemoteSFUServer) func() {
+	server = server.rootServer()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -4032,12 +4065,7 @@ func startM7HPublisherReceiveSampler(server *m7hRemoteSFUServer) func() {
 			select {
 			case <-ticker.C:
 				now := time.Now()
-				server.router.mu.RLock()
-				stats := make([]*m7hPublisherReceiveStats, 0, len(server.router.m7hPublisherReceiveStats))
-				for _, publisherStats := range server.router.m7hPublisherReceiveStats {
-					stats = append(stats, publisherStats)
-				}
-				server.router.mu.RUnlock()
+				stats := server.publisherReceiveStatsSnapshot()
 				var packets uint64
 				var stale int
 				var oldestPublisher string
@@ -4090,6 +4118,41 @@ func startM7HPublisherReceiveSampler(server *m7hRemoteSFUServer) func() {
 			<-done
 		})
 	}
+}
+
+func (server *m7hRemoteSFUServer) publisherReceiveStatsSnapshot() []*m7hPublisherReceiveStats {
+	root := server.rootServer()
+	if root.rooms == nil {
+		if root.router == nil {
+			return nil
+		}
+		root.router.mu.RLock()
+		stats := make([]*m7hPublisherReceiveStats, 0, len(root.router.m7hPublisherReceiveStats))
+		for _, publisherStats := range root.router.m7hPublisherReceiveStats {
+			stats = append(stats, publisherStats)
+		}
+		root.router.mu.RUnlock()
+		return stats
+	}
+
+	var stats []*m7hPublisherReceiveStats
+	for _, name := range root.rooms.listRooms() {
+		room, exists := root.rooms.getRoom(name)
+		if !exists {
+			continue
+		}
+		runtime, release, err := room.acquireRuntime()
+		if err != nil {
+			continue
+		}
+		runtime.router.mu.RLock()
+		for _, publisherStats := range runtime.router.m7hPublisherReceiveStats {
+			stats = append(stats, publisherStats)
+		}
+		runtime.router.mu.RUnlock()
+		release()
+	}
+	return stats
 }
 
 func sampleM7HPublisherSendStats(
@@ -5799,6 +5862,7 @@ type sfuSubscription struct {
 	rtpQueueDropped    atomic.Uint64
 	rtpIntentionalShed atomic.Uint64
 	rtpWriteSucceeded  atomic.Uint64
+	forwardingSample   func(time.Duration)
 }
 
 type sfuRouter struct {
@@ -5806,6 +5870,11 @@ type sfuRouter struct {
 	publishers map[string]*webrtc.PeerConnection
 	tracks     map[sfuTrackKey]*sfuPublishedTrack
 	viewers    map[string]*sfuViewer
+	// Non-zero queue capacities are used only by local proof experiments.
+	// Zero keeps the production constants below.
+	rtpQueueCapacity    int
+	egressQueueCapacity int
+	forwardingSample    func(string, time.Duration)
 	// Job 4.6: per-viewer fault injectors, keyed by viewer ID.
 	// subscribe() attaches the injector for a viewer when it
 	// subscribes; SetFaultInjector installs one. Nil map entries
@@ -5822,6 +5891,9 @@ type sfuRouter struct {
 	lastKeyframeRequestByPublisher map[string]time.Time
 	forwardingErrors               []string
 	rtpForwarded                   atomic.Uint64
+	rtpIngressPackets              atomic.Uint64
+	rtpIngressPayloadBytes         atomic.Uint64
+	rtpForwardPayloadBytes         atomic.Uint64
 	rtpQueueDropped                atomic.Uint64
 	rtpIntentionalShed             atomic.Uint64
 	rtpQueueDropShed               atomic.Uint64
@@ -5837,6 +5909,13 @@ type sfuRouter struct {
 	rtpQueueWaitBuckets            [rtpForwardLatencyBucketCount]atomic.Uint64
 	nackPending                    atomic.Uint64
 	nackProcessDropped             atomic.Uint64
+}
+
+func queueCapacityOrDefault(capacity, defaultCapacity int) int {
+	if capacity > 0 {
+		return capacity
+	}
+	return defaultCapacity
 }
 
 type queuedNACK struct {
@@ -6095,12 +6174,15 @@ type sfuProofConfig struct {
 	proofID            string
 	tracks             []sfuTrackSpec
 	viewerTrackIndexes []int
-	measureLatency     bool
-	exerciseRTCP       bool
-	scoringMode        string
-	maxP99             time.Duration
-	maxDissolved       float64
-	hostPreflight      *sfuHostSnapshot
+	// queueCapacity is a local-proof-only override for both direct and
+	// sharded RTP queues. Zero preserves the production queue capacities.
+	queueCapacity  int
+	measureLatency bool
+	exerciseRTCP   bool
+	scoringMode    string
+	maxP99         time.Duration
+	maxDissolved   float64
+	hostPreflight  *sfuHostSnapshot
 	// Small proofs use 1s; scale proofs give the RTP backlog 60s to drain.
 	feedbackSettleDelay time.Duration
 	videoInterval       time.Duration
@@ -6110,6 +6192,9 @@ type sfuProofConfig struct {
 	logRTPPath       bool
 	frameDiagnostics *sfuFrameDiagnosticRecorder
 	remoteSFU        *m7hRemoteSFUClient
+	// localRouter lets lifecycle tests drive a room-manager-owned router
+	// without replacing its per-room runtime.
+	localRouter *sfuRouter
 	// Job 4.6: deterministic fault injection for the proof, keyed by
 	// viewer ID ("hami-sfu-viewer-%d"). Installed on the router before
 	// viewers subscribe; a viewer's injector drops selected packets
@@ -6117,7 +6202,21 @@ type sfuProofConfig struct {
 	// keyframe recovery under loss. Nil (the default) means no
 	// injection — existing proofs are unaffected.
 	faultInjection map[string]*faultInjector
+	// These hooks are used only by local forwarding experiments.
+	observeSubscription func(*sfuSubscription)
+	forwardingSample    func(string, time.Duration)
+	routerAPIFactory    func(webrtc.SettingEngine, sfuRouterPeerRole) (*webrtc.API, error)
+	onMediaReady        func()
+	onCleanupStart      func()
+	onCleanupComplete   func()
 }
+
+type sfuRouterPeerRole uint8
+
+const (
+	sfuRouterPublisherPeerRole sfuRouterPeerRole = iota
+	sfuRouterViewerPeerRole
+)
 
 type sfuSendResult struct {
 	frames            uint64
@@ -6414,6 +6513,8 @@ func newSFURouter(api *webrtc.API) (*sfuRouter, error) {
 		faultInjectors:                 make(map[string]*faultInjector),
 		nackProfile:                    nackProfile,
 		egressShardCount:               egressShardCount,
+		rtpQueueCapacity:               sfuRTPQueueSize,
+		egressQueueCapacity:            sfuEgressShardQueueSize,
 		feedbackSenderSSRC:             senderSSRC,
 		lastKeyframeRequestByPublisher: make(map[string]time.Time),
 	}
@@ -6566,6 +6667,19 @@ func (r *sfuRouter) registerTrack(publisherID string, remote *webrtc.TrackRemote
 		upstreamQueue:   make(chan upstreamFeedback, 1024),
 		packetCache:     make(map[uint16]*rtp.Packet, sfuNACKHistoryPackets),
 	}
+	// Initialize the immutable shard slice before publishing the track in
+	// r.tracks; stats and forwarding readers may inspect it immediately.
+	track.egressShards = make([]*sfuEgressShard, r.egressShardCount)
+	for index := range track.egressShards {
+		track.egressShards[index] = &sfuEgressShard{
+			subscriptions: make(map[string]*sfuSubscription),
+			queue:         make(chan sfuEgressJob, queueCapacityOrDefault(r.egressQueueCapacity, sfuEgressShardQueueSize)),
+			nackQueue:     make(chan sfuEgressNACKJob, nackQueueSize*32),
+			router:        r,
+			source:        track,
+			closed:        make(chan struct{}),
+		}
+	}
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -6583,21 +6697,9 @@ func (r *sfuRouter) registerTrack(publisherID string, remote *webrtc.TrackRemote
 	r.tracks[key] = track
 	r.mu.Unlock()
 
-	// Job 2.10: egress shards start only AFTER the track is stored.
-	// They used to start before the closed / publisher / duplicate
-	// checks above, so every failed registration leaked one run
-	// goroutine per shard with nothing ever stopping it.
-	track.egressShards = make([]*sfuEgressShard, r.egressShardCount)
-	for index := range track.egressShards {
-		shard := &sfuEgressShard{
-			subscriptions: make(map[string]*sfuSubscription),
-			queue:         make(chan sfuEgressJob, sfuEgressShardQueueSize),
-			nackQueue:     make(chan sfuEgressNACKJob, nackQueueSize*32),
-			router:        r,
-			source:        track,
-			closed:        make(chan struct{}),
-		}
-		track.egressShards[index] = shard
+	// Start workers only after successful registration so rejected tracks do
+	// not leave egress goroutines behind.
+	for _, shard := range track.egressShards {
 		go shard.run()
 	}
 
@@ -6719,8 +6821,13 @@ func (r *sfuRouter) subscribe(viewerID string, key sfuTrackKey) error {
 		sender:          sender,
 		active:          true,
 		retransmittedAt: make(map[uint16]time.Time),
-		rtpQueue:        make(chan queuedRTP, sfuRTPQueueSize),
+		rtpQueue:        make(chan queuedRTP, queueCapacityOrDefault(r.rtpQueueCapacity, sfuRTPQueueSize)),
 		nackQueue:       make(chan queuedNACK, nackQueueSize),
+	}
+	if r.forwardingSample != nil {
+		subscription.forwardingSample = func(elapsed time.Duration) {
+			r.forwardingSample(viewerID, elapsed)
+		}
 	}
 	if len(source.egressShards) > 0 {
 		shardIndex := egressShardIndex(viewerID, len(source.egressShards))
@@ -6943,6 +7050,7 @@ type m7hRemoteSFUClient struct {
 }
 
 type m7hRemoteSDPRequest struct {
+	RoomID      string `json:"room_id,omitempty"`
 	PublisherID string `json:"publisher_id"`
 	Offer       string `json:"offer"`
 	// Part 3: HMAC token granting the publish role in the SFU room.
@@ -6950,6 +7058,7 @@ type m7hRemoteSDPRequest struct {
 }
 
 type m7hRemoteViewerRequest struct {
+	RoomID                  string      `json:"room_id,omitempty"`
 	ViewerID                string      `json:"viewer_id"`
 	SubscriberID            string      `json:"subscriber_id,omitempty"`
 	Key                     sfuTrackKey `json:"key"`
@@ -6972,7 +7081,8 @@ type m7hRemoteSDPResponse struct {
 }
 
 type m7hRemoteReadyRequest struct {
-	Key sfuTrackKey `json:"key"`
+	RoomID string      `json:"room_id,omitempty"`
+	Key    sfuTrackKey `json:"key"`
 }
 
 type m7hRemoteReadyResponse struct {
@@ -6980,6 +7090,7 @@ type m7hRemoteReadyResponse struct {
 }
 
 type m7hRemoteStatsRequest struct {
+	RoomID                   string   `json:"room_id,omitempty"`
 	ViewerIDs                []string `json:"viewer_ids"`
 	IncludeICECandidatePairs bool     `json:"include_ice_candidate_pairs,omitempty"`
 }
@@ -8106,6 +8217,7 @@ func (remote *m7hRemoteSFUClient) negotiatePublisher(
 	}
 	var response m7hRemoteSDPResponse
 	if err := remote.request(offerCtx, http.MethodPost, "/publisher", m7hRemoteSDPRequest{
+		RoomID:      remote.authRoom,
 		PublisherID: publisherID,
 		Offer:       offer,
 		Token:       publishToken,
@@ -8181,7 +8293,7 @@ func (remote *m7hRemoteSFUClient) waitForFirstFrame(
 	defer cancel()
 	var response m7hRemoteReadyResponse
 	if err := remote.request(requestCtx, http.MethodPost, "/publisher/ready",
-		m7hRemoteReadyRequest{Key: key}, &response); err != nil {
+		m7hRemoteReadyRequest{RoomID: remote.authRoom, Key: key}, &response); err != nil {
 		return 0, err
 	}
 	return response.LastSequence, nil
@@ -8222,6 +8334,7 @@ func (remote *m7hRemoteSFUClient) negotiateViewers(
 					subscribeToken, err = remote.mintToken(pair.viewerID, sfuTokenRoleSubscribe)
 					if err == nil {
 						err = remote.request(requestCtx, http.MethodPost, "/viewer", m7hRemoteViewerRequest{
+							RoomID:                  remote.authRoom,
 							ViewerID:                pair.viewerID,
 							Key:                     pair.key,
 							Offer:                   offer,
@@ -8362,6 +8475,7 @@ func (remote *m7hRemoteSFUClient) stats(
 ) (m7hRemoteSFUStats, error) {
 	var stats m7hRemoteSFUStats
 	err := remote.request(ctx, http.MethodPost, "/stats", m7hRemoteStatsRequest{
+		RoomID:                   remote.authRoom,
 		ViewerIDs:                viewerIDs,
 		IncludeICECandidatePairs: includeICECandidatePairs,
 	}, &stats)
@@ -8396,9 +8510,20 @@ type m7hRemoteSFUServer struct {
 	// Part 3: token verifier (nil only for zero-value servers in
 	// unit tests; runM7HSFUServer always sets it and refuses to
 	// start without a key).
-	auth        *sfuAuthVerifier
-	requireAuth bool
-	mu          sync.RWMutex
+	auth            *sfuAuthVerifier
+	requireAuth     bool
+	rooms           *roomManager
+	admin           *adminServer
+	defaultRoom     string
+	roomID          string
+	parent          *m7hRemoteSFUServer
+	admission       *sfuProcessAdmission
+	onRoomCreated   func(string)
+	onRoomClosed    func(string)
+	endpointLocksMu sync.Mutex
+	endpointLocks   map[string]*endpointOperationLock
+	stateOps        sync.RWMutex
+	mu              sync.RWMutex
 	// Last M7-H publisher receive sample (written by
 	// startM7HPublisherReceiveSampler, read by handleReceiveStats).
 	// Guarded by mu.
@@ -8411,12 +8536,19 @@ type m7hRemoteSFUServer struct {
 	// Capacity limits for this server (capacity.go). 0 = unlimited;
 	// that value only ever comes from an explicit operator override
 	// (-max-publishers=0 / -max-subscribers=0).
-	maxPublishers  int
-	maxSubscribers int
-	httpServer     *http.Server
+	maxPublishers      int
+	maxSubscribers     int
+	maxRoomPublishers  int
+	maxRoomSubscribers int
+	httpServer         *http.Server
 }
 
-func runM7HSFUServer(token string, heapBudgetBytes uint64, limits capacityLimits) (returnErr error) {
+func runM7HSFUServer(
+	token string,
+	heapBudgetBytes uint64,
+	limits capacityLimits,
+	maxRooms, maxRoomPublishers, maxRoomSubscribers int,
+) (returnErr error) {
 	listenerFile := os.NewFile(3, "m7h-sfu-listener")
 	if listenerFile == nil {
 		return errors.New("inherited M7-H loopback listener is missing")
@@ -8445,7 +8577,7 @@ func runM7HSFUServer(token string, heapBudgetBytes uint64, limits capacityLimits
 	}
 	// 14.7: validate the resolved server config at startup. A bad
 	// config fails here and names the field instead of serving
-	// with a broken limit. One room per process, so MaxRooms is 1.
+	// with a broken limit.
 	// The listener is inherited on fd 3, so its address is read
 	// back from the adopted listener. The key source is the key
 	// file when one is configured; when the key comes from the
@@ -8460,7 +8592,7 @@ func runM7HSFUServer(token string, heapBudgetBytes uint64, limits capacityLimits
 		ListenAddr:     listener.Addr().String(),
 		MaxPublishers:  limits.MaxPublishers,
 		MaxSubscribers: limits.MaxSubscribers,
-		MaxRooms:       1,
+		MaxRooms:       maxRooms,
 		TokenKeyFile:   keySource,
 		HeapLimitBytes: heapBudgetBytes,
 	}); err != nil {
@@ -8468,22 +8600,22 @@ func runM7HSFUServer(token string, heapBudgetBytes uint64, limits capacityLimits
 	}
 	shardCount := min(peerNegotiationConcurrency, 3000)
 	server := &m7hRemoteSFUServer{
-		auth:            authVerifier,
-		requireAuth:     true,
-		apis:            make([]*webrtc.API, shardCount),
-		muxes:           make([]ice.UDPMux, 0, shardCount),
-		muxByShard:      make([]ice.UDPMux, shardCount),
-		settingsByShard: make([]webrtc.SettingEngine, shardCount),
-		publishers:      make(map[string]m7hRemotePublisherState, 3000),
-		viewers:         make(map[string]viewerEndpoint, 3000),
-		maxPublishers:   limits.MaxPublishers,
-		maxSubscribers:  limits.MaxSubscribers,
+		auth:               authVerifier,
+		requireAuth:        true,
+		apis:               make([]*webrtc.API, shardCount),
+		muxes:              make([]ice.UDPMux, 0, shardCount),
+		muxByShard:         make([]ice.UDPMux, shardCount),
+		settingsByShard:    make([]webrtc.SettingEngine, shardCount),
+		publishers:         make(map[string]m7hRemotePublisherState, 3000),
+		viewers:            make(map[string]viewerEndpoint, 3000),
+		maxPublishers:      limits.MaxPublishers,
+		maxSubscribers:     limits.MaxSubscribers,
+		maxRoomPublishers:  maxRoomPublishers,
+		maxRoomSubscribers: maxRoomSubscribers,
 	}
 	defer func() {
-		if server.router != nil {
-			if closeErr := server.router.close(); closeErr != nil {
-				returnErr = errors.Join(returnErr, closeErr)
-			}
+		if closeErr := server.closeRooms(); closeErr != nil {
+			returnErr = errors.Join(returnErr, closeErr)
 		}
 		for _, mux := range server.muxes {
 			if closeErr := mux.Close(); closeErr != nil {
@@ -8513,8 +8645,11 @@ func runM7HSFUServer(token string, heapBudgetBytes uint64, limits capacityLimits
 			server.muxes = append(server.muxes, mux)
 		}
 	}
-	server.router, err = newSFURouter(server.apis[0])
+	profile, err := loadProfileConfig("")
 	if err != nil {
+		return fmt.Errorf("load default room profile: %w", err)
+	}
+	if err := server.initializeRooms(authVerifier.room, maxRooms, profile); err != nil {
 		return err
 	}
 	if err := heapBudgetContext.Err(); err != nil {
@@ -8533,8 +8668,8 @@ func runM7HSFUServer(token string, heapBudgetBytes uint64, limits capacityLimits
 	if err := heapBudgetContext.Err(); err != nil {
 		return fmt.Errorf("M7-H SFU startup canceled: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "m7h split process: role=sfu pid=%d address=%s muxShards=%d auth=on room=%s\n",
-		os.Getpid(), listener.Addr().String(), shardCount, authVerifier.room)
+	fmt.Fprintf(os.Stderr, "m7h split process: role=sfu pid=%d address=%s muxShards=%d auth=on defaultRoom=%s maxRooms=%d\n",
+		os.Getpid(), listener.Addr().String(), shardCount, authVerifier.room, maxRooms)
 	serveDone := make(chan struct{})
 	shutdownDone := make(chan error, 1)
 	go func() {
@@ -8621,7 +8756,9 @@ func (server *m7hRemoteSFUServer) subscriberLimitReached() bool {
 }
 
 func (server *m7hRemoteSFUServer) handlePublisher(token string) http.HandlerFunc {
+	root := server
 	return func(w http.ResponseWriter, r *http.Request) {
+		server := root
 		if !server.authorized(w, r, token) {
 			return
 		}
@@ -8636,9 +8773,19 @@ func (server *m7hRemoteSFUServer) handlePublisher(token string) http.HandlerFunc
 		}
 		// Part 3: a publish token is required; without a valid one
 		// this is a 401 and no publisher is registered.
-		if !server.authorizeToken(w, request.Token, sfuTokenRolePublish, request.PublisherID) {
+		scoped, _, releaseRoom, err := server.acquireRoomForToken(
+			request.Token, sfuTokenRolePublish, request.PublisherID, request.RoomID,
+		)
+		if err != nil {
+			writeRoomScopeError(w, err)
 			return
 		}
+		defer releaseRoom()
+		server = scoped
+		server.stateOps.RLock()
+		defer server.stateOps.RUnlock()
+		unlockEndpoint := server.lockEndpoint("publisher", request.PublisherID)
+		defer unlockEndpoint()
 		server.mu.Lock()
 		if _, exists := server.publishers[request.PublisherID]; exists {
 			server.mu.Unlock()
@@ -8651,6 +8798,11 @@ func (server *m7hRemoteSFUServer) handlePublisher(token string) http.HandlerFunc
 		if server.publisherLimitReached() {
 			server.mu.Unlock()
 			writeM7HJSONError(w, http.StatusServiceUnavailable, fmt.Errorf("publisher limit reached: max %d publishers", server.maxPublishers))
+			return
+		}
+		if !server.admission.reservePublisher() {
+			server.mu.Unlock()
+			writeM7HJSONError(w, http.StatusServiceUnavailable, errors.New("process publisher limit reached"))
 			return
 		}
 		shard := server.nextPublisherShard % len(server.apis)
@@ -8698,8 +8850,12 @@ func (server *m7hRemoteSFUServer) handlePublisher(token string) http.HandlerFunc
 // the same ID must start clean.
 func (server *m7hRemoteSFUServer) discardFailedPublisher(publisherID string) {
 	server.mu.Lock()
+	_, existed := server.publishers[publisherID]
 	delete(server.publishers, publisherID)
 	server.mu.Unlock()
+	if existed {
+		server.admission.releasePublisher()
+	}
 	if server.router == nil {
 		return
 	}
@@ -8741,7 +8897,9 @@ func answerM7HRemoteOffer(
 }
 
 func (server *m7hRemoteSFUServer) handlePublisherReady(token string) http.HandlerFunc {
+	root := server
 	return func(w http.ResponseWriter, r *http.Request) {
+		server := root
 		if !server.authorized(w, r, token) {
 			return
 		}
@@ -8755,6 +8913,13 @@ func (server *m7hRemoteSFUServer) handlePublisherReady(token string) http.Handle
 			writeM7HJSONError(w, http.StatusBadRequest, errors.New("publisher and track identity are required"))
 			return
 		}
+		scoped, releaseRoom, err := server.acquireRoom(request.RoomID)
+		if err != nil {
+			writeRoomScopeError(w, err)
+			return
+		}
+		defer releaseRoom()
+		server = scoped
 		if err := server.router.waitForTracks(r.Context(), []sfuMediaSource{{key: key}}); err != nil {
 			writeM7HJSONError(w, http.StatusRequestTimeout, err)
 			return
@@ -8769,7 +8934,9 @@ func (server *m7hRemoteSFUServer) handlePublisherReady(token string) http.Handle
 }
 
 func (server *m7hRemoteSFUServer) handleViewer(token string) http.HandlerFunc {
+	root := server
 	return func(w http.ResponseWriter, r *http.Request) {
+		server := root
 		requestStarted := time.Now()
 		viewerID := ""
 		phase := "authorize"
@@ -8818,9 +8985,19 @@ func (server *m7hRemoteSFUServer) handleViewer(token string) http.HandlerFunc {
 		}
 		// Part 3: a subscribe token is required; without a valid one
 		// this is a 401 and no viewer is registered or authorized.
-		if !server.authorizeToken(w, request.Token, sfuTokenRoleSubscribe, request.ViewerID) {
+		scoped, _, releaseRoom, err := server.acquireRoomForToken(
+			request.Token, sfuTokenRoleSubscribe, request.ViewerID, request.RoomID,
+		)
+		if err != nil {
+			writeRoomScopeError(w, err)
 			return
 		}
+		defer releaseRoom()
+		server = scoped
+		server.stateOps.RLock()
+		defer server.stateOps.RUnlock()
+		unlockEndpoint := server.lockEndpoint("viewer", subscriberID)
+		defer unlockEndpoint()
 		setPhase("wait-tracks")
 		if err := server.router.waitForTracks(r.Context(), []sfuMediaSource{{key: request.Key}}); err != nil {
 			writeM7HJSONError(w, http.StatusRequestTimeout, err)
@@ -8927,6 +9104,13 @@ func (server *m7hRemoteSFUServer) handleViewer(token string) http.HandlerFunc {
 			writeM7HJSONError(w, http.StatusServiceUnavailable, fmt.Errorf("subscriber limit reached: max %d subscribers", server.maxSubscribers))
 			return
 		}
+		if !server.admission.reserveSubscriber() {
+			server.mu.Unlock()
+			_ = server.router.unsubscribe(subscriberID, request.Key)
+			_ = server.router.removeViewer(subscriberID)
+			writeM7HJSONError(w, http.StatusServiceUnavailable, errors.New("process subscriber limit reached"))
+			return
+		}
 		server.viewers[subscriberID] = viewerEndpoint{
 			id:               subscriberID,
 			key:              request.Key,
@@ -8947,7 +9131,9 @@ func clientSocketReadBufferBytesValue() int {
 }
 
 func (server *m7hRemoteSFUServer) handleStats(token string) http.HandlerFunc {
+	root := server
 	return func(w http.ResponseWriter, r *http.Request) {
+		server := root
 		if !server.authorized(w, r, token) {
 			return
 		}
@@ -8959,6 +9145,13 @@ func (server *m7hRemoteSFUServer) handleStats(token string) http.HandlerFunc {
 			writeM7HJSONError(w, http.StatusBadRequest, err)
 			return
 		}
+		scoped, releaseRoom, err := server.acquireRoom(request.RoomID)
+		if err != nil {
+			writeRoomScopeError(w, err)
+			return
+		}
+		defer releaseRoom()
+		server = scoped
 		if r.Context().Err() != nil {
 			return
 		}
@@ -9194,59 +9387,42 @@ func (server *m7hRemoteSFUServer) handleCPUProfile(token string) http.HandlerFun
 }
 
 func (server *m7hRemoteSFUServer) handleCleanup(token string) http.HandlerFunc {
+	root := server
 	return func(w http.ResponseWriter, r *http.Request) {
+		server := root
 		if !server.authorized(w, r, token) {
 			return
 		}
-		server.mu.RLock()
-		viewers := make([]viewerEndpoint, 0, len(server.viewers))
-		for _, viewer := range server.viewers {
-			viewers = append(viewers, viewer)
+		var names []string
+		if server.rootServer().rooms == nil {
+			names = []string{""}
+		} else {
+			names = server.rootServer().rooms.listRooms()
 		}
-		server.mu.RUnlock()
-		for _, viewer := range viewers {
-			if err := server.router.unsubscribe(viewer.id, viewer.key); err != nil {
-				writeM7HJSONError(w, http.StatusInternalServerError, err)
-				return
+		total := m7hRemoteCleanupResponse{CleanupVerified: true}
+		var cleanupErrs []error
+		for _, name := range names {
+			scoped, releaseRoom, err := server.acquireRoom(name)
+			if err != nil {
+				cleanupErrs = append(cleanupErrs, err)
+				continue
 			}
-		}
-		// Job 2.4: cleanup uses the track keys the router stored
-		// at registration. It used to rebuild the track ID from
-		// the publisher name (stream-%04d from
-		// hami-m7h-publisher-%04d), which missed every publisher
-		// whose name does not match that pattern and left its
-		// track behind.
-		var keys []sfuTrackKey
-		server.mu.RLock()
-		publisherIDs := make([]string, 0, len(server.publishers))
-		for publisherID := range server.publishers {
-			publisherIDs = append(publisherIDs, publisherID)
-		}
-		server.mu.RUnlock()
-		for _, publisherID := range publisherIDs {
-			keys = append(keys, server.router.trackKeysForPublisher(publisherID)...)
-		}
-		for _, key := range keys {
-			if err := server.router.unregisterTrack(key); err != nil {
-				writeM7HJSONError(w, http.StatusInternalServerError, err)
-				return
+			result, err := scoped.cleanupRoomState()
+			releaseRoom()
+			if err != nil {
+				cleanupErrs = append(cleanupErrs, fmt.Errorf("clean room %q: %w", name, err))
 			}
+			total.TracksRemaining += result.TracksRemaining
+			total.ViewersRemaining += result.ViewersRemaining
+			total.SubscriptionsRemaining += result.SubscriptionsRemaining
+			total.AuthorizationsRemaining += result.AuthorizationsRemaining
+			total.CleanupVerified = total.CleanupVerified && result.CleanupVerified
 		}
-		for _, viewer := range viewers {
-			if err := server.router.removeViewer(viewer.id); err != nil {
-				writeM7HJSONError(w, http.StatusInternalServerError, err)
-				return
-			}
+		if err := errors.Join(cleanupErrs...); err != nil {
+			writeM7HJSONError(w, http.StatusInternalServerError, err)
+			return
 		}
-		tracks, viewerCount, subscriptions, authorizations := server.router.counts()
-		writeM7HJSON(w, http.StatusOK, m7hRemoteCleanupResponse{
-			TracksRemaining:         tracks,
-			ViewersRemaining:        viewerCount,
-			SubscriptionsRemaining:  subscriptions,
-			AuthorizationsRemaining: authorizations,
-			CleanupVerified: tracks == 0 && viewerCount == 0 &&
-				subscriptions == 0 && authorizations == 0,
-		})
+		writeM7HJSON(w, http.StatusOK, total)
 	}
 }
 
@@ -9745,6 +9921,8 @@ func (r *sfuRouter) forwardTrack(source *sfuPublishedTrack) {
 			}
 		}
 		source.rtpPacketsRead.Add(1)
+		r.rtpIngressPackets.Add(1)
+		r.rtpIngressPayloadBytes.Add(uint64(len(packet.Payload)))
 		l := layerClassifier.classify(codec, packet)
 		source.rememberPacket(packet, l)
 		if packet.Marker {
@@ -10035,6 +10213,9 @@ func (s *sfuSubscription) writeRTP(packet *rtp.Packet) (bool, error) {
 	// unsent with no error, exactly as a network loss would.
 	if s.faultInjector != nil && s.faultInjector.shouldDrop(packet) {
 		return false, nil
+	}
+	if s.faultInjector != nil {
+		s.faultInjector.delayWrite()
 	}
 	if err := s.downTrack.WriteRTP(packet); err != nil {
 		return false, err
@@ -10761,9 +10942,13 @@ func (r *sfuRouter) forwardQueuedRTP(subscription *sfuSubscription, queued queue
 	}
 	started := time.Now()
 	sent, err := subscription.writeRTP(packet)
+	if subscription.forwardingSample != nil {
+		subscription.forwardingSample(time.Since(queued.enqueuedAt))
+	}
 	if sent {
 		elapsed := time.Since(started)
 		r.rtpForwarded.Add(1)
+		r.rtpForwardPayloadBytes.Add(uint64(len(packet.Payload)))
 		r.rtpForwardNanos.Add(uint64(elapsed))
 		r.rtpForwardSamples.Add(1)
 		bucket := len(rtpForwardLatencyBuckets)
@@ -13073,6 +13258,19 @@ func runLocalSFUProofWithConfig(
 	if len(config.tracks) == 0 || len(config.viewerTrackIndexes) == 0 {
 		return sfuProofResult{}, errors.New("SFU proof requires tracks and viewers")
 	}
+	if config.queueCapacity < 0 ||
+		config.queueCapacity > min(sfuRTPQueueSize, sfuEgressShardQueueSize) {
+		return sfuProofResult{}, fmt.Errorf(
+			"local proof queue capacity must be between 0 and %d",
+			min(sfuRTPQueueSize, sfuEgressShardQueueSize),
+		)
+	}
+	if config.remoteSFU != nil && config.queueCapacity > 0 {
+		return sfuProofResult{}, errors.New("local proof queue capacity cannot override a remote SFU")
+	}
+	if config.remoteSFU != nil && config.localRouter != nil {
+		return sfuProofResult{}, errors.New("local router override cannot be combined with a remote SFU")
+	}
 	seenTrackIDs := make(map[string]struct{}, len(config.tracks))
 	publishers := make([]string, 0, len(config.tracks))
 	publisherSet := make(map[string]struct{}, len(config.tracks))
@@ -13294,11 +13492,25 @@ func runLocalSFUProofWithConfig(
 				}
 				routerMuxByShard[shard] = udpMux
 				routerSettingsByShard[shard] = routerSettings
-				routerAPIs[shard], err = newLocalSFUPublisherPeerAPI(routerSettings)
+				if config.routerAPIFactory != nil {
+					routerAPIs[shard], err = config.routerAPIFactory(
+						routerSettings,
+						sfuRouterPublisherPeerRole,
+					)
+				} else {
+					routerAPIs[shard], err = newLocalSFUPublisherPeerAPI(routerSettings)
+				}
 				if err != nil {
 					return sfuProofResult{}, err
 				}
-				routerViewerAPIs[shard], err = newLocalSFUNoResponderAPI(routerSettings)
+				if config.routerAPIFactory != nil {
+					routerViewerAPIs[shard], err = config.routerAPIFactory(
+						routerSettings,
+						sfuRouterViewerPeerRole,
+					)
+				} else {
+					routerViewerAPIs[shard], err = newLocalSFUNoResponderAPI(routerSettings)
+				}
 				if err != nil {
 					return sfuProofResult{}, err
 				}
@@ -13319,10 +13531,19 @@ func runLocalSFUProofWithConfig(
 				return sfuProofResult{}, err
 			}
 		}
-		router, err = newSFURouter(routerAPIs[0])
-		if err != nil {
-			return sfuProofResult{}, err
+		if config.localRouter != nil {
+			router = config.localRouter
+		} else {
+			router, err = newSFURouter(routerAPIs[0])
+			if err != nil {
+				return sfuProofResult{}, err
+			}
 		}
+		if config.queueCapacity > 0 {
+			router.rtpQueueCapacity = config.queueCapacity
+			router.egressQueueCapacity = config.queueCapacity
+		}
+		router.forwardingSample = config.forwardingSample
 		// Job 4.6: install the proof's per-viewer fault injectors
 		// before any viewer subscribes, so subscribe() attaches
 		// them. Viewers without an entry get no injection.
@@ -13386,6 +13607,9 @@ func runLocalSFUProofWithConfig(
 			if closeErr := router.close(); closeErr != nil {
 				returnErr = errors.Join(returnErr, closeErr)
 			}
+		}
+		if config.onCleanupComplete != nil {
+			config.onCleanupComplete()
 		}
 	}()
 	defer func() {
@@ -13758,6 +13982,12 @@ func runLocalSFUProofWithConfig(
 		if err := router.subscribe(viewerID, source.key); err != nil {
 			return sfuProofResult{}, fmt.Errorf("subscribe viewer %s: %w", viewerID, err)
 		}
+		if config.observeSubscription != nil {
+			router.mu.RLock()
+			subscription := router.viewers[viewerID].subscriptions[source.key]
+			router.mu.RUnlock()
+			config.observeSubscription(subscription)
+		}
 		candidatePairs := &candidatePairSnapshot{}
 		viewers = append(viewers, viewerEndpoint{
 			id:               viewerID,
@@ -13786,6 +14016,9 @@ func runLocalSFUProofWithConfig(
 		unauthorizedSubscriptionDenied = unauthorizedDenied[remoteViewerPairs[0].viewerID]
 	} else if err := negotiateLoopbackPairsBounded(ctx, viewerPairs, peerNegotiationConcurrency); err != nil {
 		return sfuProofResult{}, fmt.Errorf("negotiate viewer pairs: %w", err)
+	}
+	if config.onMediaReady != nil {
+		config.onMediaReady()
 	}
 	if config.proofID == "m7h" && config.remoteSFU != nil && *m7hHeapProfilePath != "" {
 		if err := captureM7HHeapProfiles(ctx, config.remoteSFU, *m7hHeapProfilePath, "connected"); err != nil {
@@ -14645,6 +14878,9 @@ func runLocalSFUProofWithConfig(
 		}
 	}
 
+	if config.onCleanupStart != nil {
+		config.onCleanupStart()
+	}
 	if router == nil {
 		cleanup, cleanupErr := config.remoteSFU.cleanup(ctx)
 		if cleanupErr != nil {

@@ -67,9 +67,21 @@ func (b *sseBroker) subscribe() chan sseEvent {
 
 func (b *sseBroker) unsubscribe(ch chan sseEvent) {
 	b.mu.Lock()
-	delete(b.clients, ch)
+	_, exists := b.clients[ch]
+	if exists {
+		delete(b.clients, ch)
+		close(ch)
+	}
 	b.mu.Unlock()
-	close(ch)
+}
+
+func (b *sseBroker) close() {
+	b.mu.Lock()
+	for ch := range b.clients {
+		delete(b.clients, ch)
+		close(ch)
+	}
+	b.mu.Unlock()
 }
 
 func (b *sseBroker) publish(ev sseEvent) {
@@ -86,10 +98,16 @@ func (b *sseBroker) publish(ev sseEvent) {
 // serveState holds per-room state for the browser-facing server.
 type serveState struct {
 	mu          sync.Mutex
-	members     map[string]*serveMember       // publisherID -> member
+	members     map[serveMemberKey]*serveMember
 	brokers     map[string]*sseBroker         // room -> broker
 	chat        map[string][]serveChatMessage // room -> last 50 messages
+	closedRooms map[string]bool
 	chatLimiter *rateLimiter
+}
+
+type serveMemberKey struct {
+	room string
+	id   string
 }
 
 type serveMember struct {
@@ -140,9 +158,10 @@ type serveChatMessage struct {
 
 func newServeState() *serveState {
 	return &serveState{
-		members:     make(map[string]*serveMember),
+		members:     make(map[serveMemberKey]*serveMember),
 		brokers:     make(map[string]*sseBroker),
 		chat:        make(map[string][]serveChatMessage),
+		closedRooms: make(map[string]bool),
 		chatLimiter: newRateLimiter(joinLimitPerIPPerMin, time.Minute),
 	}
 }
@@ -150,6 +169,9 @@ func newServeState() *serveState {
 func (s *serveState) broker(room string) *sseBroker {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closedRooms[room] {
+		return nil
+	}
 	b, ok := s.brokers[room]
 	if !ok {
 		b = newSSEBroker()
@@ -158,22 +180,70 @@ func (s *serveState) broker(room string) *sseBroker {
 	return b
 }
 
-func (s *serveState) addMember(m *serveMember) {
+func (s *serveState) subscribeRoom(room string) (*sseBroker, chan sseEvent, bool) {
 	s.mu.Lock()
-	s.members[m.ID] = m
-	s.mu.Unlock()
-	s.broker(m.Room).publish(sseEvent{Type: "publisher-joined", Data: m})
+	defer s.mu.Unlock()
+	if s.closedRooms[room] {
+		return nil, nil, false
+	}
+	broker := s.brokers[room]
+	if broker == nil {
+		broker = newSSEBroker()
+		s.brokers[room] = broker
+	}
+	return broker, broker.subscribe(), true
 }
 
-func (s *serveState) removeMember(id string) {
+func (s *serveState) openRoom(room string) {
 	s.mu.Lock()
-	m, ok := s.members[id]
+	delete(s.closedRooms, room)
+	delete(s.chat, room)
+	for key := range s.members {
+		if key.room == room {
+			delete(s.members, key)
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *serveState) closeRoom(room string) {
+	s.mu.Lock()
+	s.closedRooms[room] = true
+	delete(s.chat, room)
+	for key := range s.members {
+		if key.room == room {
+			delete(s.members, key)
+		}
+	}
+	broker := s.brokers[room]
+	delete(s.brokers, room)
+	s.mu.Unlock()
+	if broker != nil {
+		broker.close()
+	}
+}
+
+func (s *serveState) addMember(m *serveMember) {
+	s.mu.Lock()
+	s.members[serveMemberKey{room: m.Room, id: m.ID}] = m
+	s.mu.Unlock()
+	if broker := s.broker(m.Room); broker != nil {
+		broker.publish(sseEvent{Type: "publisher-joined", Data: m})
+	}
+}
+
+func (s *serveState) removeMember(room, id string) {
+	s.mu.Lock()
+	key := serveMemberKey{room: room, id: id}
+	m, ok := s.members[key]
 	if ok {
-		delete(s.members, id)
+		delete(s.members, key)
 	}
 	s.mu.Unlock()
 	if ok {
-		s.broker(m.Room).publish(sseEvent{Type: "publisher-left", Data: map[string]string{"id": id}})
+		if broker := s.broker(m.Room); broker != nil {
+			broker.publish(sseEvent{Type: "publisher-left", Data: map[string]string{"id": id}})
+		}
 	}
 }
 
@@ -181,8 +251,8 @@ func (s *serveState) listMembers(room string) []*serveMember {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []*serveMember
-	for _, m := range s.members {
-		if m.Room == room {
+	for key, m := range s.members {
+		if key.room == room {
 			out = append(out, m)
 		}
 	}
@@ -197,7 +267,9 @@ func (s *serveState) addChat(room string, msg serveChatMessage) {
 	}
 	s.chat[room] = msgs
 	s.mu.Unlock()
-	s.broker(room).publish(sseEvent{Type: "chat", Data: msg})
+	if broker := s.broker(room); broker != nil {
+		broker.publish(sseEvent{Type: "chat", Data: msg})
+	}
 }
 
 func (s *serveState) recentChat(room string) []serveChatMessage {
@@ -305,7 +377,12 @@ func serveICEPeerSettings(config serveICEConfig) (webrtc.SettingEngine, ice.UDPM
 }
 
 // runServeMode starts the browser-facing SFU on listenAddr.
-func runServeMode(listenAddr string) error {
+func runServeMode(
+	listenAddr string,
+	maxRooms int,
+	limits capacityLimits,
+	maxRoomPublishers, maxRoomSubscribers int,
+) error {
 	authVerifier, err := loadSFUAuthVerifier()
 	if err != nil {
 		return fmt.Errorf("load token auth: %w", err)
@@ -313,16 +390,18 @@ func runServeMode(listenAddr string) error {
 
 	shardCount := 1
 	server := &m7hRemoteSFUServer{
-		auth:            authVerifier,
-		requireAuth:     true,
-		apis:            make([]*webrtc.API, shardCount),
-		muxes:           make([]ice.UDPMux, 0, shardCount),
-		muxByShard:      make([]ice.UDPMux, shardCount),
-		settingsByShard: make([]webrtc.SettingEngine, shardCount),
-		publishers:      make(map[string]m7hRemotePublisherState, 64),
-		viewers:         make(map[string]viewerEndpoint, 64),
-		maxPublishers:   100,
-		maxSubscribers:  500,
+		auth:               authVerifier,
+		requireAuth:        true,
+		apis:               make([]*webrtc.API, shardCount),
+		muxes:              make([]ice.UDPMux, 0, shardCount),
+		muxByShard:         make([]ice.UDPMux, shardCount),
+		settingsByShard:    make([]webrtc.SettingEngine, shardCount),
+		publishers:         make(map[string]m7hRemotePublisherState, 64),
+		viewers:            make(map[string]viewerEndpoint, 64),
+		maxPublishers:      limits.MaxPublishers,
+		maxSubscribers:     limits.MaxSubscribers,
+		maxRoomPublishers:  maxRoomPublishers,
+		maxRoomSubscribers: maxRoomSubscribers,
 	}
 
 	iceConfig, err := loadServeICEConfig()
@@ -340,15 +419,15 @@ func runServeMode(listenAddr string) error {
 		server.muxes = append(server.muxes, mux)
 	}
 
-	server.router, err = newSFURouter(server.apis[0])
+	profile, err := loadProfileConfig("")
 	if err != nil {
-		return fmt.Errorf("create router: %w", err)
+		return fmt.Errorf("load default room profile: %w", err)
 	}
-	server.router.m7hPublisherReceiveStats = make(map[string]*m7hPublisherReceiveStats, 64)
+	if err := server.initializeRooms(authVerifier.room, maxRooms, profile); err != nil {
+		return fmt.Errorf("initialize room manager: %w", err)
+	}
 	defer func() {
-		if server.router != nil {
-			_ = server.router.close()
-		}
+		_ = server.closeRooms()
 		for _, m := range server.muxes {
 			_ = m.Close()
 		}
@@ -361,6 +440,8 @@ func runServeMode(listenAddr string) error {
 	defer listener.Close()
 
 	state := newServeState()
+	server.onRoomCreated = state.openRoom
+	server.onRoomClosed = state.closeRoom
 	httpMux := newBrowserServeMux(server, state, authVerifier, isLoopbackListener(listener.Addr()))
 
 	// Add CORS middleware
@@ -382,7 +463,8 @@ func runServeMode(listenAddr string) error {
 		_ = httpServer.Shutdown(ctx)
 	}()
 
-	fmt.Fprintf(os.Stderr, "serve: listening on %s, room=%s, auth=on\n", listener.Addr().String(), authVerifier.room)
+	fmt.Fprintf(os.Stderr, "serve: listening on %s, defaultRoom=%s maxRooms=%d auth=on\n",
+		listener.Addr().String(), authVerifier.room, maxRooms)
 	if err := httpServer.Serve(listener); err != nil && err != http.ErrServerClosed {
 		return err
 	}
@@ -409,18 +491,13 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 			"/publisher/leave": serveHandlePublisherLeave(server, state),
 			"/viewer":          serveHandleViewer(server, state),
 			"/viewer/leave":    serveHandleViewerLeave(server),
-			"/stats": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				server.mu.RLock()
-				pubs, viewers := len(server.publishers), len(server.viewers)
-				server.mu.RUnlock()
-				writeM7HJSON(w, http.StatusOK, map[string]any{"publishers": pubs, "viewers": viewers})
-			}),
+			"/stats":           browserStatsHandler(server),
 		},
-		metrics: server.router.metricsHandler(),
+		metrics: server.metricsHandler(),
 		register: func(mux *http.ServeMux) {
 			mux.Handle("/publisher/leave", serveHandlePublisherLeave(server, state))
 			mux.Handle("/viewer/leave", serveHandleViewerLeave(server))
-			mux.Handle("/browser-token", browserTokenMintHandler(authVerifier, allowLoopbackBrowserTokens))
+			mux.Handle("/browser-token", browserTokenMintHandlerForServer(server, authVerifier, allowLoopbackBrowserTokens))
 			mux.HandleFunc("/rooms/", func(w http.ResponseWriter, r *http.Request) {
 				path := strings.TrimPrefix(r.URL.Path, "/rooms/")
 				parts := strings.SplitN(path, "/", 2)
@@ -432,27 +509,31 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 				switch {
 				case action == "members" && r.Method == http.MethodGet:
 					token := r.URL.Query().Get("token")
-					if _, err := authVerifier.verify(token, sfuTokenRoleSubscribe); err != nil {
+					runtime, _, release, err := server.acquireRoomForBrowserToken(token, sfuTokenRoleSubscribe, "", room)
+					if err != nil {
 						writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired token"))
 						return
 					}
+					defer release()
 					present := state.listMembers(room)
 					members := make([]*serveMember, 0, len(present))
 					for _, member := range present {
 						withTracks := *member
-						withTracks.Tracks = publisherMediaTracks(server.router, member.ID)
+						withTracks.Tracks = publisherMediaTracks(runtime.router, member.ID)
 						members = append(members, &withTracks)
 					}
 					writeM7HJSON(w, http.StatusOK, map[string]any{"members": members})
 				case action == "events" && r.Method == http.MethodGet:
 					token := r.URL.Query().Get("token")
-					if _, err := authVerifier.verify(token, sfuTokenRoleSubscribe); err != nil {
+					_, _, release, err := server.acquireRoomForBrowserToken(token, sfuTokenRoleSubscribe, "", room)
+					if err != nil {
 						writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired token"))
 						return
 					}
+					release()
 					serveSSE(w, r, state, room)
 				case action == "chat" && r.Method == http.MethodPost:
-					serveHandleChat(w, r, authVerifier, state, room)
+					serveHandleChat(w, r, server, state, room)
 				default:
 					writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("unknown route"))
 				}
@@ -476,6 +557,10 @@ func isLoopbackListener(addr net.Addr) bool {
 }
 
 func browserTokenMintHandler(verifier *sfuAuthVerifier, allowLoopback bool) http.HandlerFunc {
+	return browserTokenMintHandlerForServer(nil, verifier, allowLoopback)
+}
+
+func browserTokenMintHandlerForServer(server *m7hRemoteSFUServer, verifier *sfuAuthVerifier, allowLoopback bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeM7HJSONError(w, http.StatusMethodNotAllowed, fmt.Errorf("POST required"))
@@ -485,8 +570,13 @@ func browserTokenMintHandler(verifier *sfuAuthVerifier, allowLoopback bool) http
 			writeM7HJSONError(w, http.StatusForbidden, fmt.Errorf("browser tokens can only be minted from this loopback server"))
 			return
 		}
+		if verifier == nil {
+			writeM7HJSONError(w, http.StatusServiceUnavailable, errSFUAuthNoKey)
+			return
+		}
 
 		var request struct {
+			RoomID  string `json:"room_id,omitempty"`
 			Role    string `json:"role"`
 			Subject string `json:"subject"`
 		}
@@ -503,7 +593,21 @@ func browserTokenMintHandler(verifier *sfuAuthVerifier, allowLoopback bool) http
 			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("role must be publish or subscribe"))
 			return
 		}
-		token, err := mintBrowserSFUToken(verifier, request.Subject, request.Role, browserTokenDefaultTTL)
+		if request.RoomID == "" {
+			request.RoomID = verifier.room
+		}
+		if server != nil {
+			_, releaseRoom, err := server.acquireRoom(request.RoomID)
+			if err != nil {
+				writeRoomScopeError(w, err)
+				return
+			}
+			releaseRoom()
+		} else if request.RoomID != verifier.room {
+			writeM7HJSONError(w, http.StatusNotFound, errSFURoomNotFound)
+			return
+		}
+		token, err := mintBrowserSFUTokenForRoom(verifier, request.RoomID, request.Subject, request.Role, browserTokenDefaultTTL)
 		if err != nil {
 			writeM7HJSONError(w, http.StatusInternalServerError, fmt.Errorf("mint browser token: %w", err))
 			return
@@ -542,6 +646,22 @@ func isLoopbackSameOriginRequest(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+func browserStatsHandler(server *m7hRemoteSFUServer) http.HandlerFunc {
+	root := server.rootServer()
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			writeM7HJSONError(w, http.StatusMethodNotAllowed, errors.New("GET required"))
+			return
+		}
+		stats := root.statsSnapshot()
+		if root.admin == nil || !root.admin.adminAuth(r) {
+			stats.Rooms = nil
+		}
+		writeM7HJSON(w, http.StatusOK, stats)
+	}
+}
+
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -558,12 +678,14 @@ func corsMiddleware(next http.Handler) http.Handler {
 // serveHandlePublisher handles POST /publisher for browser clients.
 // Auth is via HMAC token in the JSON body (not bearer header).
 func serveHandlePublisher(server *m7hRemoteSFUServer, state *serveState) http.HandlerFunc {
+	root := server
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeM7HJSONError(w, http.StatusMethodNotAllowed, fmt.Errorf("POST required"))
 			return
 		}
 		var request struct {
+			RoomID      string `json:"room_id,omitempty"`
 			PublisherID string `json:"publisher_id"`
 			Offer       string `json:"offer"`
 			Token       string `json:"token"`
@@ -577,10 +699,19 @@ func serveHandlePublisher(server *m7hRemoteSFUServer, state *serveState) http.Ha
 			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("publisher_id and offer are required"))
 			return
 		}
-		if _, err := verifyBrowserSFUToken(server.auth, request.Token, sfuTokenRolePublish, request.PublisherID); err != nil {
-			writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired browser token"))
+		scoped, roomID, releaseRoom, err := root.acquireRoomForBrowserToken(
+			request.Token, sfuTokenRolePublish, request.PublisherID, request.RoomID,
+		)
+		if err != nil {
+			writeRoomScopeError(w, err)
 			return
 		}
+		defer releaseRoom()
+		server := scoped
+		server.stateOps.RLock()
+		defer server.stateOps.RUnlock()
+		unlockEndpoint := server.lockEndpoint("publisher", request.PublisherID)
+		defer unlockEndpoint()
 		server.mu.Lock()
 		if _, exists := server.publishers[request.PublisherID]; exists {
 			server.mu.Unlock()
@@ -590,6 +721,11 @@ func serveHandlePublisher(server *m7hRemoteSFUServer, state *serveState) http.Ha
 		if server.publisherLimitReached() {
 			server.mu.Unlock()
 			writeM7HJSONError(w, http.StatusServiceUnavailable, fmt.Errorf("publisher limit reached"))
+			return
+		}
+		if !server.admission.reservePublisher() {
+			server.mu.Unlock()
+			writeM7HJSONError(w, http.StatusServiceUnavailable, fmt.Errorf("process publisher limit reached"))
 			return
 		}
 		shard := server.nextPublisherShard % len(server.apis)
@@ -622,15 +758,10 @@ func serveHandlePublisher(server *m7hRemoteSFUServer, state *serveState) http.Ha
 		if name == "" {
 			name = request.PublisherID
 		}
-		claims, _ := server.auth.verify(request.Token, sfuTokenRolePublish)
-		room := ""
-		if claims != nil {
-			room = claims.Room
-		}
 		state.addMember(&serveMember{
 			ID:       request.PublisherID,
 			Name:     name,
-			Room:     room,
+			Room:     roomID,
 			JoinedAt: time.Now(),
 			Tracks:   []serveMediaTrack{},
 		})
@@ -640,12 +771,14 @@ func serveHandlePublisher(server *m7hRemoteSFUServer, state *serveState) http.Ha
 
 // serveHandlePublisherLeave handles POST /publisher/leave for browser clients (S7).
 func serveHandlePublisherLeave(server *m7hRemoteSFUServer, state *serveState) http.HandlerFunc {
+	root := server
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeM7HJSONError(w, http.StatusMethodNotAllowed, fmt.Errorf("POST required"))
 			return
 		}
 		var request struct {
+			RoomID      string `json:"room_id,omitempty"`
 			PublisherID string `json:"publisher_id"`
 			Token       string `json:"token"`
 		}
@@ -657,10 +790,19 @@ func serveHandlePublisherLeave(server *m7hRemoteSFUServer, state *serveState) ht
 			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("publisher_id is required"))
 			return
 		}
-		if _, err := verifyBrowserSFUToken(server.auth, request.Token, sfuTokenRolePublish, request.PublisherID); err != nil {
-			writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired browser token"))
+		scoped, roomID, releaseRoom, err := root.acquireRoomForBrowserToken(
+			request.Token, sfuTokenRolePublish, request.PublisherID, request.RoomID,
+		)
+		if err != nil {
+			writeRoomScopeError(w, err)
 			return
 		}
+		defer releaseRoom()
+		server := scoped
+		server.stateOps.RLock()
+		defer server.stateOps.RUnlock()
+		unlockEndpoint := server.lockEndpoint("publisher", request.PublisherID)
+		defer unlockEndpoint()
 		// Remove publisher tracks from all viewers.
 		for _, key := range server.router.trackKeysForPublisher(request.PublisherID) {
 			_ = server.router.unregisterTrack(key)
@@ -678,13 +820,17 @@ func serveHandlePublisherLeave(server *m7hRemoteSFUServer, state *serveState) ht
 		delete(server.router.m7hPublisherReceiveStats, request.PublisherID)
 		server.router.mu.Unlock()
 		server.mu.Unlock()
-		state.removeMember(request.PublisherID)
+		if exists {
+			server.admission.releasePublisher()
+		}
+		state.removeMember(roomID, request.PublisherID)
 		writeM7HJSON(w, http.StatusOK, map[string]string{"left": request.PublisherID})
 	}
 }
 
 // serveHandleViewer handles POST /viewer for browser clients.
 func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.HandlerFunc {
+	root := server
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeM7HJSONError(w, http.StatusMethodNotAllowed, fmt.Errorf("POST required"))
@@ -701,10 +847,19 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("viewer_id, key (publisher_id, track_id), and offer are required"))
 			return
 		}
-		if _, err := verifyBrowserSFUToken(server.auth, request.Token, sfuTokenRoleSubscribe, request.ViewerID); err != nil {
-			writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired browser token"))
+		scoped, _, releaseRoom, err := root.acquireRoomForBrowserToken(
+			request.Token, sfuTokenRoleSubscribe, request.ViewerID, request.RoomID,
+		)
+		if err != nil {
+			writeRoomScopeError(w, err)
 			return
 		}
+		defer releaseRoom()
+		server := scoped
+		server.stateOps.RLock()
+		defer server.stateOps.RUnlock()
+		unlockEndpoint := server.lockEndpoint("viewer", subscriberID)
+		defer unlockEndpoint()
 		if err := server.router.waitForTracks(r.Context(), []sfuMediaSource{{key: request.Key}}); err != nil {
 			writeM7HJSONError(w, http.StatusRequestTimeout, err)
 			return
@@ -759,6 +914,13 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			writeM7HJSONError(w, http.StatusServiceUnavailable, fmt.Errorf("subscriber limit reached"))
 			return
 		}
+		if !server.admission.reserveSubscriber() {
+			server.mu.Unlock()
+			_ = server.router.unsubscribe(subscriberID, request.Key)
+			_ = server.router.removeViewer(subscriberID)
+			writeM7HJSONError(w, http.StatusServiceUnavailable, fmt.Errorf("process subscriber limit reached"))
+			return
+		}
 		server.viewers[subscriberID] = viewerEndpoint{
 			id:       subscriberID,
 			viewerID: request.ViewerID,
@@ -770,12 +932,14 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 }
 
 type serveViewerLeaveRequest struct {
+	RoomID       string `json:"room_id,omitempty"`
 	ViewerID     string `json:"viewer_id"`
 	SubscriberID string `json:"subscriber_id"`
 	Token        string `json:"token"`
 }
 
 func serveHandleViewerLeave(server *m7hRemoteSFUServer) http.HandlerFunc {
+	root := server
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeM7HJSONError(w, http.StatusMethodNotAllowed, fmt.Errorf("POST required"))
@@ -795,10 +959,19 @@ func serveHandleViewerLeave(server *m7hRemoteSFUServer) http.HandlerFunc {
 			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("viewer_id and subscriber_id are required"))
 			return
 		}
-		if _, err := verifyBrowserSFUToken(server.auth, request.Token, sfuTokenRoleSubscribe, request.ViewerID); err != nil {
-			writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired browser token"))
+		scoped, _, releaseRoom, err := root.acquireRoomForBrowserToken(
+			request.Token, sfuTokenRoleSubscribe, request.ViewerID, request.RoomID,
+		)
+		if err != nil {
+			writeRoomScopeError(w, err)
 			return
 		}
+		defer releaseRoom()
+		server := scoped
+		server.stateOps.RLock()
+		defer server.stateOps.RUnlock()
+		unlockEndpoint := server.lockEndpoint("viewer", request.SubscriberID)
+		defer unlockEndpoint()
 
 		server.mu.RLock()
 		viewer, exists := server.viewers[request.SubscriberID]
@@ -816,10 +989,15 @@ func serveHandleViewerLeave(server *m7hRemoteSFUServer) http.HandlerFunc {
 			return
 		}
 		server.mu.Lock()
+		removed := false
 		if current, exists := server.viewers[request.SubscriberID]; exists && current.viewerID == request.ViewerID {
 			delete(server.viewers, request.SubscriberID)
+			removed = true
 		}
 		server.mu.Unlock()
+		if removed {
+			server.admission.releaseSubscriber()
+		}
 		writeM7HJSON(w, http.StatusOK, map[string]bool{"left": true})
 	}
 }
@@ -831,6 +1009,12 @@ func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room st
 		writeM7HJSONError(w, http.StatusInternalServerError, fmt.Errorf("streaming unsupported"))
 		return
 	}
+	broker, ch, ok := state.subscribeRoom(room)
+	if !ok {
+		writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("room %q does not exist", room))
+		return
+	}
+	defer broker.unsubscribe(ch)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -843,9 +1027,6 @@ func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room st
 		fmt.Fprintf(w, "event: chat\ndata: %s\n\n", data)
 	}
 	flusher.Flush()
-
-	ch := state.broker(room).subscribe()
-	defer state.broker(room).unsubscribe(ch)
 
 	for {
 		select {
@@ -863,7 +1044,11 @@ func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room st
 }
 
 // serveHandleChat handles POST /rooms/{room}/chat.
-func serveHandleChat(w http.ResponseWriter, r *http.Request, auth *sfuAuthVerifier, state *serveState, room string) {
+func serveHandleChat(w http.ResponseWriter, r *http.Request, server *m7hRemoteSFUServer, state *serveState, room string) {
+	if r.Method != http.MethodPost {
+		writeM7HJSONError(w, http.StatusMethodNotAllowed, fmt.Errorf("POST required"))
+		return
+	}
 	var request struct {
 		Token string `json:"token"`
 		Text  string `json:"text"`
@@ -874,13 +1059,20 @@ func serveHandleChat(w http.ResponseWriter, r *http.Request, auth *sfuAuthVerifi
 		return
 	}
 
-	// Either publish or subscribe token is acceptable for chat.
-	_, pubErr := auth.verify(request.Token, sfuTokenRolePublish)
-	_, subErr := auth.verify(request.Token, sfuTokenRoleSubscribe)
-	if pubErr != nil && subErr != nil {
-		writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired token"))
-		return
+	// Either publish or subscribe token is acceptable for chat. The sender
+	// label is display text, not the token identity.
+	_, _, release, err := server.acquireRoomForBrowserToken(request.Token, sfuTokenRolePublish, "", room)
+	allowedRole := sfuTokenRolePublish
+	if err != nil {
+		var subscribeErr error
+		_, _, release, subscribeErr = server.acquireRoomForBrowserToken(request.Token, sfuTokenRoleSubscribe, "", room)
+		if subscribeErr != nil {
+			writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired token"))
+			return
+		}
+		allowedRole = sfuTokenRoleSubscribe
 	}
+	defer release()
 
 	if len(request.Text) > 300 {
 		writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("text exceeds 300 characters"))
@@ -902,10 +1094,21 @@ func serveHandleChat(w http.ResponseWriter, r *http.Request, auth *sfuAuthVerifi
 	}
 
 	from := request.From
+	if from == "" && server.auth != nil {
+		expectedRoom := server.auth.room
+		if server.rootServer().rooms != nil {
+			expectedRoom = ""
+		}
+		claims, err := verifyBrowserSFUTokenForRoom(server.auth, request.Token, allowedRole, "", expectedRoom)
+		if err != nil {
+			writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired token"))
+			return
+		}
+		from = claims.Subject
+	}
 	if from == "" {
 		from = "anonymous"
 	}
-
 	msg := serveChatMessage{
 		From: from,
 		Text: request.Text,

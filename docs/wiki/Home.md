@@ -65,7 +65,7 @@ Treat `serve` as a development path until a viewer on another network is verifie
 
 ### Understanding
 - [Architecture overview](Architecture.md)
-- [Why one room per process](One-Room-Per-Process.md)
+- [Historical one-room baseline](../livekit-comparison-19.1.md) — not a measurement of the current multi-room implementation.
 - [Why no Redis](Why-No-Redis.md)
 - [What the browser SDK does today](Browser-SDK.md)
 
@@ -88,7 +88,7 @@ Pages will be added when there is verified content to say, not merely to fill th
 
 - **Not a full LiveKit replacement.** It does not provide LiveKit’s broader SDK and product surface; see the [LiveKit OSS comparison draft](../livekit-comparison-oss.md), which remains preregistered and unbenchmarked side by side.
 - **Not a hosted cloud service.** You operate the server and its network capacity.
-- **Not a multi-room cluster.** A server process serves one room; adding nodes adds separate rooms, not capacity to one room.
+- **Multi-room verification is in progress.** One process now has independent room runtimes, but concurrent real-media, noisy-neighbor, and scale evidence is still required.
 - **Not yet verified for remote public viewers.** G2 remains open until remote media receipt and the corresponding TURN relay allocation are observed.
 
 The project is investigating the single-host, one-broadcast-room workload. Its comparative capacity claims remain subject to the documented benchmark protocol and verification gates.

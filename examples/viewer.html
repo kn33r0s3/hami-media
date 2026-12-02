@@ -191,9 +191,7 @@ function removeParticipantTile(id) {
   if (m.tileEl && m.tileEl.parentNode) {
     m.tileEl.parentNode.removeChild(m.tileEl);
   }
-  if (m.subClient) {
-    m.subClient.leave();
-  }
+  (m.subClients || []).forEach(subClient => subClient.leave());
   members.delete(id);
 }
 
@@ -204,63 +202,72 @@ async function subscribeToMember(pubId, videoEl) {
     if (!member || !roomClient) return;
     member.statusEl.textContent = `${member.name || pubId} (waiting for video...)`;
 
-    let trackID = '';
+    let mediaTracks = [];
     for (let attempt = 0; attempt < 20; attempt++) {
       if (!members.has(pubId) || client !== roomClient) return;
       const response = await roomClient.getMembers($('room').value);
       const current = response.members?.find(item => item.id === pubId);
       const videoTrack = current?.tracks?.find(track => track.kind === 'video');
+      const audioTrack = current?.tracks?.find(track => track.kind === 'audio');
       if (videoTrack) {
-        trackID = videoTrack.id;
-        break;
+        mediaTracks = [videoTrack, audioTrack].filter(Boolean);
+        if (audioTrack) break;
       }
       await new Promise(resolve => setTimeout(resolve, 250));
     }
-    if (!trackID) throw new Error(`No video track was published by ${pubId}`);
+    if (!mediaTracks.some(track => track.kind === 'video')) {
+      throw new Error(`No video track was published by ${pubId}`);
+    }
     if (!members.has(pubId) || client !== roomClient) return;
 
-    const subClient = new HamiClient({
-      serverUrl: window.parseHamiServerURI($('server').value),
-      token: roomClient.token,
-      room: $('room').value,
-      viewerID: $('viewer-id').value,
-      subscriberID: `${$('viewer-id').value}-${pubId}`,
-      viewerLeavePath: '/viewer/leave',
-      onConnectionState: state => {
-        if (state === 'failed') {
-          member.statusEl.textContent = `${member.name || pubId} (media path failed)`;
-          member.statusEl.title = 'Signalling succeeded, but ICE could not connect. The client needs a route to the advertised ICE address and UDP port range, or a reachable TURN relay.';
-        } else if (state === 'disconnected') {
-          member.statusEl.textContent = `${member.name || pubId} (media disconnected)`;
-          member.statusEl.title = 'The media path is temporarily disconnected. Check network connectivity and UDP access.';
-        } else if (state === 'connected') {
-          member.statusEl.textContent = member.name || pubId;
-          member.statusEl.title = 'Media path connected.';
+    const subClients = mediaTracks.map(track => {
+      const subClient = new HamiClient({
+        serverUrl: window.parseHamiServerURI($('server').value),
+        token: roomClient.token,
+        room: $('room').value,
+        viewerID: $('viewer-id').value,
+        subscriberID: track.kind === 'video'
+          ? `${$('viewer-id').value}-${pubId}`
+          : `${$('viewer-id').value}-${pubId}-${track.kind}`,
+        viewerLeavePath: '/viewer/leave',
+        onConnectionState: state => {
+          if (state === 'failed') {
+            member.statusEl.textContent = `${member.name || pubId} (media path failed)`;
+            member.statusEl.title = 'Signalling succeeded, but ICE could not connect. The client needs a route to the advertised ICE address and UDP port range, or a reachable TURN relay.';
+          } else if (state === 'disconnected') {
+            member.statusEl.textContent = `${member.name || pubId} (media disconnected)`;
+            member.statusEl.title = 'The media path is temporarily disconnected. Check network connectivity and UDP access.';
+          } else if (state === 'connected') {
+            member.statusEl.textContent = member.name || pubId;
+            member.statusEl.title = 'Media path connected.';
+          }
+        },
+        onTrack: (track, streams) => {
+          const stream = videoEl.srcObject instanceof MediaStream
+            ? videoEl.srcObject
+            : (streams && streams[0]) || new MediaStream();
+          if (!stream.getTracks().includes(track)) stream.addTrack(track);
+          if (videoEl.srcObject !== stream) videoEl.srcObject = stream;
+          if (stream.getVideoTracks().length && videoEl.paused) {
+            videoEl.play().catch(err => {
+              member.statusEl.title = `Video playback failed: ${err.message}`;
+            });
+          }
         }
-      },
-      onTrack: (track, streams) => {
-        const stream = videoEl.srcObject instanceof MediaStream
-          ? videoEl.srcObject
-          : (streams && streams[0]) || new MediaStream();
-        if (!stream.getTracks().includes(track)) stream.addTrack(track);
-        if (videoEl.srcObject !== stream) videoEl.srcObject = stream;
-        if (stream.getVideoTracks().length && videoEl.paused) {
-          videoEl.play().catch(err => {
-            member.statusEl.title = `Video playback failed: ${err.message}`;
-          });
-        }
-      }
+      });
+      return { client: subClient, track };
     });
-    member.subClient = subClient;
-    await subClient.subscribe(pubId, trackID);
-    if (members.has(pubId) &&
-        subClient.pc.iceConnectionState !== 'failed' &&
-        subClient.pc.iceConnectionState !== 'disconnected') {
+    member.subClients = subClients.map(item => item.client);
+    await Promise.all(subClients.map(item => item.client.subscribe(pubId, item.track.id)));
+    if (members.has(pubId) && member.subClients.every(subClient =>
+      subClient.pc.iceConnectionState !== 'failed' &&
+      subClient.pc.iceConnectionState !== 'disconnected')) {
       member.statusEl.textContent = member.name || pubId;
     }
   } catch (err) {
     const member = members.get(pubId);
     if (member) {
+      (member.subClients || []).forEach(subClient => subClient.leave());
       member.statusEl.textContent = `${member.name || pubId} (stream unavailable)`;
       member.statusEl.title = err && err.message ? err.message : String(err);
     }
@@ -270,24 +277,25 @@ async function subscribeToMember(pubId, videoEl) {
 
 window.addEventListener('pagehide', () => {
   for (const member of members.values()) {
-    const subClient = member.subClient;
-    if (!subClient || !subClient.pc || !subClient.viewerLeavePath) continue;
-    const body = JSON.stringify({
-      viewer_id: subClient.viewerID,
-      subscriber_id: subClient.subscriberID,
-      token: subClient.token
-    });
-    const endpoint = subClient.serverUrl + subClient.viewerLeavePath;
-    const payload = new Blob([body], { type: 'application/json' });
-    if (!navigator.sendBeacon(endpoint, payload)) {
-      fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body,
-        keepalive: true
-      }).catch(err => console.warn('Viewer leave request failed:', err.message));
+    for (const subClient of member.subClients || []) {
+      if (!subClient.pc || !subClient.viewerLeavePath) continue;
+      const body = JSON.stringify({
+        viewer_id: subClient.viewerID,
+        subscriber_id: subClient.subscriberID,
+        token: subClient.token
+      });
+      const endpoint = subClient.serverUrl + subClient.viewerLeavePath;
+      const payload = new Blob([body], { type: 'application/json' });
+      if (!navigator.sendBeacon(endpoint, payload)) {
+        fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+          keepalive: true
+        }).catch(err => console.warn('Viewer leave request failed:', err.message));
+      }
+      try { subClient.pc.close(); } catch (e) { /* already closed */ }
     }
-    try { subClient.pc.close(); } catch (e) { /* already closed */ }
   }
 });
 
@@ -325,7 +333,7 @@ $('btn-watch').onclick = async () => {
     const viewerID = $('viewer-id').value.trim();
     if (!viewerID) throw new Error('Enter a Viewer ID.');
     setStatus('Connecting to room...');
-    const token = $('token').value.trim() || await window.requestBrowserToken('subscribe', viewerID, serverURI);
+    const token = $('token').value.trim() || await window.requestBrowserToken('subscribe', viewerID, serverURI, $('room').value);
     const claims = window.inspectHamiToken(token);
     if (claims && claims.sub && claims.sub !== viewerID) {
       throw new Error(`Token is for Viewer ID "${claims.sub}", but this page is "${viewerID}". Open the matching invite link or change Viewer ID.`);

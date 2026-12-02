@@ -106,17 +106,33 @@ type browserSFUTokenClaims struct {
 }
 
 func mintBrowserSFUToken(verifier *sfuAuthVerifier, subject, role string, ttl time.Duration) (string, error) {
-	roles := []string{role}
-	if role == sfuTokenRolePublish {
-		// Browser publishers also subscribe to room events and chat.
-		roles = append(roles, sfuTokenRoleSubscribe)
+	if verifier == nil {
+		return "", errSFUAuthNoKey
 	}
-	return mintBrowserSFUTokenWithRoles(verifier, subject, roles, ttl)
+	return mintBrowserSFUTokenForRoom(verifier, verifier.room, subject, role, ttl)
 }
 
 func mintBrowserSFUTokenWithRoles(verifier *sfuAuthVerifier, subject string, roles []string, ttl time.Duration) (string, error) {
+	if verifier == nil {
+		return "", errSFUAuthNoKey
+	}
+	return mintBrowserSFUTokenWithRolesForRoom(verifier, verifier.room, subject, roles, ttl)
+}
+
+func mintBrowserSFUTokenForRoom(verifier *sfuAuthVerifier, room, subject, role string, ttl time.Duration) (string, error) {
+	roles := []string{role}
+	if role == sfuTokenRolePublish {
+		roles = append(roles, sfuTokenRoleSubscribe)
+	}
+	return mintBrowserSFUTokenWithRolesForRoom(verifier, room, subject, roles, ttl)
+}
+
+func mintBrowserSFUTokenWithRolesForRoom(verifier *sfuAuthVerifier, room, subject string, roles []string, ttl time.Duration) (string, error) {
 	if verifier == nil || len(verifier.key) == 0 {
 		return "", errSFUAuthNoKey
+	}
+	if strings.TrimSpace(room) == "" {
+		return "", errors.New("browser token room is required")
 	}
 	if len(roles) == 0 {
 		return "", errors.New("browser token requires at least one role")
@@ -141,7 +157,7 @@ func mintBrowserSFUTokenWithRoles(verifier *sfuAuthVerifier, subject string, rol
 	if verifier.turnSecret != "" {
 		effectiveTTL = min(ttl, sfuTURNRESTCredentialTTL)
 	}
-	claims := browserSFUTokenClaims{Room: verifier.room, Roles: append([]string(nil), roles...), Subject: subject, Exp: time.Now().Add(effectiveTTL).Unix(), Iat: time.Now().Unix()}
+	claims := browserSFUTokenClaims{Room: room, Roles: append([]string(nil), roles...), Subject: subject, Exp: time.Now().Add(effectiveTTL).Unix(), Iat: time.Now().Unix()}
 	if verifier.turnSecret != "" {
 		claims.TURNURL = verifier.turnURL
 		username, credential, err := generateSFUTURNRESTCredentials(verifier.turnSecret, subject, effectiveTTL)
@@ -158,6 +174,13 @@ func mintBrowserSFUTokenWithRoles(verifier *sfuAuthVerifier, subject string, rol
 }
 
 func verifyBrowserSFUToken(verifier *sfuAuthVerifier, token, requiredRole, identity string) (*browserSFUTokenClaims, error) {
+	if verifier == nil {
+		return nil, errSFUAuthNoKey
+	}
+	return verifyBrowserSFUTokenForRoom(verifier, token, requiredRole, identity, verifier.room)
+}
+
+func verifyBrowserSFUTokenForRoom(verifier *sfuAuthVerifier, token, requiredRole, identity, expectedRoom string) (*browserSFUTokenClaims, error) {
 	if verifier == nil || len(verifier.key) == 0 {
 		return nil, errSFUAuthNoKey
 	}
@@ -194,10 +217,10 @@ func verifyBrowserSFUToken(verifier *sfuAuthVerifier, token, requiredRole, ident
 	if claims.Iat != 0 && (claims.Iat > now.Unix() || claims.Exp-claims.Iat > int64(sfuTokenMaxTTL.Seconds())) {
 		return nil, errSFUAuthExpired
 	}
-	if claims.Room != verifier.room {
+	if strings.TrimSpace(claims.Room) == "" || (expectedRoom != "" && claims.Room != expectedRoom) {
 		return nil, errSFUAuthWrongRoom
 	}
-	if strings.TrimSpace(identity) == "" || claims.Subject != identity {
+	if strings.TrimSpace(identity) != "" && claims.Subject != identity {
 		return nil, errSFUAuthWrongSubject
 	}
 	if (claims.TURNURL == "") != (claims.TURNUsername == "" && claims.TURNCredential == "") || (claims.TURNURL != "" && (claims.TURNUsername == "" || claims.TURNCredential == "")) {
@@ -378,6 +401,13 @@ func (v *sfuAuthVerifier) mintSFUToken(room, subject string, roles []string, ttl
 // time), claim JSON, expiry, room, and role. It returns the claims on success.
 // The caller must still check the subject; authorizeToken does that.
 func (v *sfuAuthVerifier) verify(token, role string) (*sfuTokenClaims, error) {
+	if v == nil {
+		return nil, errSFUAuthNoKey
+	}
+	return v.verifyForRoom(token, role, v.room)
+}
+
+func (v *sfuAuthVerifier) verifyForRoom(token, role, expectedRoom string) (*sfuTokenClaims, error) {
 	if v == nil || len(v.key) == 0 {
 		return nil, errSFUAuthNoKey
 	}
@@ -414,7 +444,7 @@ func (v *sfuAuthVerifier) verify(token, role string) (*sfuTokenClaims, error) {
 	if !time.Now().Before(time.Unix(claims.Exp, 0)) {
 		return nil, errSFUAuthExpired
 	}
-	if claims.Room != v.room {
+	if strings.TrimSpace(claims.Room) == "" || (expectedRoom != "" && claims.Room != expectedRoom) {
 		return nil, errSFUAuthWrongRoom
 	}
 	if !validSFURole(role) {
@@ -428,12 +458,15 @@ func (v *sfuAuthVerifier) verify(token, role string) (*sfuTokenClaims, error) {
 	return nil, errSFUAuthWrongRole
 }
 
-func runMintBrowserToken(subject, role string, ttl time.Duration) error {
+func runMintBrowserToken(room, subject, role string, ttl time.Duration) error {
 	verifier, err := loadSFUAuthVerifier()
 	if err != nil {
 		return err
 	}
-	token, err := mintBrowserSFUToken(verifier, subject, role, ttl)
+	if strings.TrimSpace(room) == "" {
+		room = verifier.room
+	}
+	token, err := mintBrowserSFUTokenForRoom(verifier, room, subject, role, ttl)
 	if err != nil {
 		return err
 	}
@@ -442,7 +475,7 @@ func runMintBrowserToken(subject, role string, ttl time.Duration) error {
 }
 
 // runMintToken implements -mode=mint-token. It prints one token to stdout and
-// never prints the key. The room must be this SFU's room.
+// never prints the key. The operator is responsible for selecting an active room.
 func runMintToken(room, rolesFlag, subject string, ttl time.Duration) error {
 	verifier, err := loadSFUAuthVerifier()
 	if err != nil {
@@ -450,9 +483,6 @@ func runMintToken(room, rolesFlag, subject string, ttl time.Duration) error {
 	}
 	if room == "" {
 		room = verifier.room
-	}
-	if room != verifier.room {
-		return fmt.Errorf("room %q is not this SFU's room %q", room, verifier.room)
 	}
 	if strings.TrimSpace(subject) == "" {
 		return errors.New("-token-subject is required (the publisher or viewer ID)")

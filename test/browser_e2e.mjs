@@ -1,52 +1,172 @@
-import { spawn } from 'node:child_process';
-import http from 'node:http';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 
-const chromePath = '/Users/nirojpaudyal/Library/Caches/ms-playwright/chromium-1243/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing';
+const binaryPath = process.env.HAMI_E2E_BINARY || './hami-media';
+const coreBinaryPath = process.env.HAMI_E2E_CORE_BINARY || '';
+const coreStorePath = process.env.HAMI_E2E_CORE_STORE || '';
+const productionLoadDurationMS = Number(process.env.HAMI_E2E_PRODUCTION_LOAD_MS || 0);
+const productionStressRepeats = Number(process.env.HAMI_E2E_PRODUCTION_STRESS_REPEATS || 3);
+const productionOnly = process.env.HAMI_E2E_PRODUCTION_ONLY === '1';
+const browserScaleRooms = Number(process.env.HAMI_E2E_BROWSER_SCALE_ROOMS || 0);
+const chromePath = process.env.HAMI_E2E_CHROME ||
+  '/Users/nirojpaudyal/Library/Caches/ms-playwright/chromium-1243/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing';
+const testRunID = new Date().toISOString().replace(/[:.]/g, '-');
+const resultsPath = process.env.HAMI_E2E_RESULTS || `test/multiroom_browser_results-${testRunID}.json`;
 const SERVER_PORT = 8095;
 const CDP_PORT = 9225;
+const HMAC_KEY = 'hami-local-browser-e2e-key-32-bytes-minimum';
+const ADMIN_KEY = 'hami-local-browser-e2e-admin-key-32-bytes';
+const children = new Set();
+const sessions = new Set();
+const testResults = {};
+let resultsFileReserved = false;
+
+function spawnTracked(command, args, options) {
+  const child = spawn(command, args, options);
+  children.add(child);
+  child.once('close', () => children.delete(child));
+  return child;
+}
+
+function cleanup() {
+  for (const session of sessions) session.close();
+  for (const child of children) {
+    if (!child.killed) child.kill();
+  }
+}
+
+process.once('SIGINT', () => {
+  cleanup();
+  process.exitCode = 130;
+});
+process.once('SIGTERM', () => {
+  cleanup();
+  process.exitCode = 143;
+});
 
 // Let's create an orchestrated browser test runner that evaluates
 // Streamer and Viewer interactions inside Headless Chrome.
 async function main() {
-  console.log("Starting E2E tests for S4 - S12...");
+  console.log("Starting E2E tests for S4 - S14...");
+  if (!Number.isInteger(productionLoadDurationMS) ||
+      productionLoadDurationMS < 0 || productionLoadDurationMS > 60000 ||
+      !Number.isInteger(productionStressRepeats) ||
+      productionStressRepeats < 1 || productionStressRepeats > 3) {
+    throw new Error('Production load duration must be 0-60000ms and stress repeats must be 1-3');
+  }
+  for (const [label, path] of [['Hami binary', binaryPath], ['Chrome binary', chromePath]]) {
+    try {
+      fs.accessSync(path, fs.constants.X_OK);
+    } catch (err) {
+      throw new Error(`${label} is not executable at ${path}: ${err.message}`);
+    }
+  }
+  if (Boolean(coreBinaryPath) !== Boolean(coreStorePath)) {
+    throw new Error('HAMI_E2E_CORE_BINARY and HAMI_E2E_CORE_STORE must be set together');
+  }
+  if (coreBinaryPath) {
+    try {
+      fs.accessSync(coreBinaryPath, fs.constants.X_OK);
+    } catch (err) {
+      throw new Error(`Hami Core binary is not executable at ${coreBinaryPath}: ${err.message}`);
+    }
+  }
+  if (fs.existsSync(resultsPath)) {
+    throw new Error(`Refusing to overwrite existing browser results: ${resultsPath}`);
+  }
+  resultsFileReserved = true;
   
-  // 1. Mint tokens for streamer and viewer
-  const hmacKeyFile = '/tmp/hami-hmac.key';
-  const mintToken = (roles, sub) => {
-    const out = spawn('bash', ['-c', `HAMI_SFU_HMAC_KEY_FILE=${hmacKeyFile} HAMI_SFU_ROOM=demo ./hami-media -mode mint-token -token-roles ${roles} -token-room demo -token-subject ${sub} -token-ttl 1h`]);
+  // 1. Mint tokens for both rooms.
+  const mintToken = (room, roles, sub) => {
+    const out = spawnTracked(binaryPath, [
+      '-mode', 'mint-token',
+      '-token-roles', roles,
+      '-token-room', room,
+      '-token-subject', sub,
+      '-token-ttl', '1h'
+    ], {
+      env: testEnv
+    });
     return new Promise((resolve, reject) => {
       let data = '';
       out.stdout.on('data', d => data += d);
       out.on('close', code => {
-        if (code !== 0) reject(new Error('mint token failed'));
+        if (code !== 0) {
+          reject(new Error(`mint token failed for ${room}/${sub} (exit ${code})`));
+          return;
+        }
         const lines = data.trim().split('\n');
-        resolve(lines[lines.length - 1]);
+        const token = lines[lines.length - 1];
+        if (!token) reject(new Error(`mint token produced no output for ${room}/${sub}`));
+        else resolve(token);
       });
+      out.once('error', reject);
     });
   };
 
-  const streamer1Token = await mintToken('publish', 'streamer-1');
-  const streamer2Token = await mintToken('publish', 'streamer-2');
-  const viewerToken = await mintToken('subscribe', 'viewer-1');
+  const testEnv = {
+    ...process.env,
+    HAMI_SFU_HMAC_KEY: HMAC_KEY,
+    HAMI_SFU_HMAC_KEY_FILE: '',
+    HAMI_SFU_ROOM: 'demo',
+    HAMI_SFU_TURN_REST_SECRET: '',
+    HAMI_SFU_TURN_REST_SECRET_FILE: '',
+    HAMI_SFU_TURN_PASSWORD: '',
+    HAMI_SFU_TURN_PASSWORD_FILE: '',
+    HAMI_ADMIN_KEY: ADMIN_KEY
+  };
+
+  const streamer1Token = await mintToken('demo', 'publish', 'streamer-1');
+  const streamer2Token = await mintToken('demo', 'publish', 'streamer-2');
+  const viewerToken = await mintToken('demo', 'subscribe', 'viewer-1');
+  const overloadToken = await mintToken('demo', 'publish', 'streamer-overload');
+  const overloadFourthToken = await mintToken('demo', 'publish', 'streamer-overload-2');
+  const isolatedStreamerToken = await mintToken('isolated', 'publish', 'streamer-1');
+  const isolatedViewerToken = await mintToken('isolated', 'subscribe', 'viewer-isolated');
 
   console.log("Tokens minted.");
 
   // 2. Start server
-  const serverProc = spawn('./hami-media', ['-mode', 'serve', '-serve-listen', `127.0.0.1:${SERVER_PORT}`], {
-    env: { ...process.env, HAMI_SFU_HMAC_KEY_FILE: hmacKeyFile, HAMI_SFU_ROOM: 'demo' }
-  });
+  const serverProc = spawnTracked(binaryPath, [
+    '-mode', 'serve',
+    '-serve-listen', `127.0.0.1:${SERVER_PORT}`,
+    '-max-rooms', '10',
+    '-max-publishers', '12',
+    '-max-subscribers', '48',
+    '-max-room-publishers', '3',
+    '-max-room-subscribers', '24'
+  ], { env: testEnv });
   serverProc.stderr.on('data', d => process.stderr.write(`[server] ${d}`));
 
-  await new Promise(r => setTimeout(r, 1000));
-
+  const serverURI = `http://127.0.0.1:${SERVER_PORT}`;
+  async function getServerStats() {
+    const response = await fetch(`${serverURI}/stats`, {
+      headers: { 'Authorization': `Bearer ${ADMIN_KEY}` }
+    });
+    if (!response.ok) throw new Error(`stats request failed: ${response.status}`);
+    return response.json();
+  }
+  let serverReady = false;
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {
+      const response = await fetch(`${serverURI}/health`);
+      if (response.ok) {
+        serverReady = true;
+        break;
+      }
+    } catch {}
+    await new Promise(r => setTimeout(r, 100));
+  }
+  if (!serverReady) throw new Error('serve mode did not become ready on loopback');
   // 3. Launch Chrome with CDP
-  const chromeProc = spawn(chromePath, [
+  spawnTracked(chromePath, [
     '--headless=new',
     '--no-sandbox',
     '--disable-gpu',
     '--use-fake-device-for-media-stream',
     '--use-fake-ui-for-media-stream',
+    '--remote-debugging-address=127.0.0.1',
     `--remote-debugging-port=${CDP_PORT}`,
     'about:blank'
   ]);
@@ -64,7 +184,7 @@ async function main() {
 
   // Helper for CDP session over WebSocket
   function createCDPSession(wsUrl) {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const ws = new WebSocket(wsUrl);
       let idCounter = 1;
       const callbacks = new Map();
@@ -81,7 +201,13 @@ async function main() {
       const send = (method, params = {}) => {
         return new Promise((res, rej) => {
           const id = idCounter++;
+          const timeout = setTimeout(() => {
+            if (!callbacks.has(id)) return;
+            callbacks.delete(id);
+            rej(new Error(`CDP ${method} timed out after 15 seconds`));
+          }, 15000);
           callbacks.set(id, (result, err) => {
+            clearTimeout(timeout);
             if (err) rej(err);
             else res(result);
           });
@@ -98,26 +224,372 @@ async function main() {
       };
 
       ws.onopen = () => {
-        resolve({ send, evalScript, close: () => ws.close() });
+        const session = {
+          send,
+          evalScript,
+          close: () => {
+            sessions.delete(session);
+            ws.close();
+          }
+        };
+        sessions.add(session);
+        resolve(session);
       };
+      ws.onerror = () => reject(new Error('CDP websocket connection failed'));
     });
   }
 
   // Open Tab 1: Streamer 1
-  const t1 = await cdpFetch('/json/new?http://127.0.0.1:' + SERVER_PORT + '/examples/streamer.html');
+  const t1 = await cdpFetch('/json/new?http://127.0.0.1:' + SERVER_PORT + '/examples/streamer.html', 'PUT');
   const cdp1 = await createCDPSession(t1.webSocketDebuggerUrl);
 
   // Open Tab 2: Viewer
-  const t2 = await cdpFetch('/json/new?http://127.0.0.1:' + SERVER_PORT + '/examples/viewer.html');
+  const t2 = await cdpFetch('/json/new?http://127.0.0.1:' + SERVER_PORT + '/examples/viewer.html', 'PUT');
   const cdp2 = await createCDPSession(t2.webSocketDebuggerUrl);
 
   // Open Tab 3: Streamer 2
-  const t3 = await cdpFetch('/json/new?http://127.0.0.1:' + SERVER_PORT + '/examples/streamer.html');
+  const t3 = await cdpFetch('/json/new?http://127.0.0.1:' + SERVER_PORT + '/examples/streamer.html', 'PUT');
   const cdp3 = await createCDPSession(t3.webSocketDebuggerUrl);
+  const t4 = await cdpFetch('/json/new?http://127.0.0.1:' + SERVER_PORT + '/examples/streamer.html', 'PUT');
+  const cdp4 = await createCDPSession(t4.webSocketDebuggerUrl);
+  const t5 = await cdpFetch('/json/new?http://127.0.0.1:' + SERVER_PORT + '/examples/viewer.html', 'PUT');
+  const cdp5 = await createCDPSession(t5.webSocketDebuggerUrl);
+  const t6 = await cdpFetch('/json/new?http://127.0.0.1:' + SERVER_PORT + '/examples/streamer.html', 'PUT');
+  const cdp6 = await createCDPSession(t6.webSocketDebuggerUrl);
 
   console.log("Tabs opened. Running test scenarios...");
+  const productionViewers = [{ room: 'demo', participantID: 'viewer-1', cdp: cdp2 }];
 
-  const testResults = {};
+  const waitUntil = async (check, description, timeoutMs = 15000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await check()) return true;
+      await new Promise(r => setTimeout(r, 200));
+    }
+    console.warn(`Timed out waiting for ${description}`);
+    return false;
+  };
+  const openExample = async name => {
+    const target = await cdpFetch(`/json/new?${serverURI}/examples/${name}.html`, 'PUT');
+    const cdp = await createCDPSession(target.webSocketDebuggerUrl);
+    const ready = await waitUntil(
+      async () => cdp.evalScript(`
+        document.readyState === 'complete' &&
+        typeof $ === 'function' &&
+        typeof document.getElementById('status-bar') !== 'undefined'
+      `),
+      `browser example ${name}.html initialization`,
+      30000
+    );
+    if (!ready) {
+      cdp.close();
+      throw new Error(`browser example ${name}.html did not initialize`);
+    }
+    return { target, cdp };
+  };
+  const createRoom = async room => {
+    const response = await fetch(`${serverURI}/admin/rooms`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${ADMIN_KEY}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ name: room, codec: 'H264' })
+    });
+    if (response.status !== 201) {
+      throw new Error(`create room ${room} failed: ${response.status} ${await response.text()}`);
+    }
+  };
+  const startPublisher = async (room, publisherID) => {
+    const page = await openExample('streamer');
+    const token = await mintToken(room, 'publish', publisherID);
+    await page.cdp.evalScript(`
+      $('room').value = ${JSON.stringify(room)};
+      $('token').value = ${JSON.stringify(token)};
+      $('streamer-id').value = ${JSON.stringify(publisherID)};
+      $('display-name').value = ${JSON.stringify(publisherID)};
+      $('btn-live').click();
+    `);
+    const ready = await waitUntil(
+      async () => (await page.cdp.evalScript(`client && client.getState() === 'live'`)) &&
+        (await page.cdp.evalScript(`client.publishPC && ['connected','completed'].includes(client.publishPC.iceConnectionState)`)),
+      `${room}/${publisherID} production publisher media connection`,
+      30000
+    );
+    if (!ready) {
+      throw new Error(`${room}/${publisherID} publisher failed: ${await page.cdp.evalScript(`$('status-bar').textContent`)}`);
+    }
+    return { ...page, room, participantID: publisherID };
+  };
+  const startViewer = async (room, viewerID, expectedPublishers) => {
+    const page = await openExample('viewer');
+    const token = await mintToken(room, 'subscribe', viewerID);
+    await page.cdp.evalScript(`
+      $('room').value = ${JSON.stringify(room)};
+      $('token').value = ${JSON.stringify(token)};
+      $('viewer-id').value = ${JSON.stringify(viewerID)};
+      $('display-name').value = ${JSON.stringify(viewerID)};
+      $('btn-watch').click();
+    `);
+    const ready = await waitUntil(
+      async () => page.cdp.evalScript(`
+        members.size === ${expectedPublishers} &&
+        Array.from(members.values()).every(member =>
+          member.videoEl.readyState >= 2 &&
+          member.videoEl.videoWidth > 0 &&
+          member.videoEl.srcObject instanceof MediaStream &&
+          member.videoEl.srcObject.getAudioTracks().length > 0
+        )
+      `),
+      `${room}/${viewerID} receiving audio and video from ${expectedPublishers} publisher(s)`,
+      45000
+    );
+    if (!ready) {
+      throw new Error(`${room}/${viewerID} viewer failed: ${await page.cdp.evalScript(`$('status-bar').textContent`)}`);
+    }
+    return { ...page, room, participantID: viewerID };
+  };
+  const leavePage = async page => {
+    await page.cdp.evalScript(`$('btn-leave').click()`);
+    await new Promise(resolve => setTimeout(resolve, 500));
+  };
+  const closePage = async page => {
+    page.cdp.close();
+    const response = await fetch(`http://127.0.0.1:${CDP_PORT}/json/close/${page.target.id}`);
+    if (!response.ok) throw new Error(`close Chrome target failed: HTTP ${response.status}`);
+    await response.text();
+  };
+  const attemptPublisher = async (room, publisherID, expectedError) => {
+    const page = await openExample('streamer');
+    const token = await mintToken(room, 'publish', publisherID);
+    await page.cdp.evalScript(`
+      $('room').value = ${JSON.stringify(room)};
+      $('token').value = ${JSON.stringify(token)};
+      $('streamer-id').value = ${JSON.stringify(publisherID)};
+      $('display-name').value = ${JSON.stringify(publisherID)};
+      $('btn-live').click();
+    `);
+    const rejected = await waitUntil(
+      async () => (await page.cdp.evalScript(`$('status-bar').textContent`)).includes(expectedError),
+      `${room}/${publisherID} rejected with ${expectedError}`
+    );
+    const status = await page.cdp.evalScript(`$('status-bar').textContent`);
+    return { ...page, rejected, status };
+  };
+  const attemptViewer = async (room, viewerID, expectedError) => {
+    const page = await openExample('viewer');
+    const token = await mintToken(room, 'subscribe', viewerID);
+    await page.cdp.evalScript(`
+      $('room').value = ${JSON.stringify(room)};
+      $('token').value = ${JSON.stringify(token)};
+      $('viewer-id').value = ${JSON.stringify(viewerID)};
+      $('display-name').value = ${JSON.stringify(viewerID)};
+      $('btn-watch').click();
+    `);
+    const rejected = await waitUntil(
+      async () => page.cdp.evalScript(`
+        Array.from(document.querySelectorAll('.tile-header')).some(tile =>
+          tile.textContent.includes('stream unavailable') &&
+          tile.title.includes(${JSON.stringify(expectedError)})
+        )
+      `),
+      `${room}/${viewerID} rejected with ${expectedError}`
+    );
+    const failure = await page.cdp.evalScript(`
+      Array.from(document.querySelectorAll('.tile-header'))
+        .map(tile => ({status: tile.textContent, reason: tile.title}))
+        .find(tile => tile.status.includes('stream unavailable')) || null
+    `);
+    return { ...page, rejected, failure };
+  };
+  const browserMediaSnapshot = async viewers => Promise.all(viewers.map(async viewer => ({
+    room: viewer.room,
+    viewer: viewer.participantID,
+    members: await viewer.cdp.evalScript(`
+      Array.from(members.values()).map(member => ({
+        id: member.id,
+        videoTime: member.videoEl.currentTime,
+        videoWidth: member.videoEl.videoWidth,
+        readyState: member.videoEl.readyState,
+        audioTracks: member.videoEl.srcObject instanceof MediaStream
+          ? member.videoEl.srcObject.getAudioTracks().length : 0
+      }))
+    `)
+  })));
+  const readHostSnapshot = () => {
+    const pid = String(serverProc.pid);
+    const processLine = execFileSync('ps', ['-o', '%cpu=,rss=', '-p', pid], { encoding: 'utf8' }).trim();
+    const [cpuPercent, rssKB] = processLine.split(/\s+/).map(Number);
+    const fdLines = execFileSync('lsof', ['-nP', '-p', pid], { encoding: 'utf8' }).trim().split('\n');
+    const pressure = execFileSync('memory_pressure', ['-Q'], { encoding: 'utf8' });
+    const swap = execFileSync('sysctl', ['vm.swapusage'], { encoding: 'utf8' });
+    const chromeProcesses = execFileSync('ps', ['-axo', 'rss=,comm='], { encoding: 'utf8' })
+      .split('\n')
+      .map(line => line.match(/^\s*(\d+)\s+(.*)$/))
+      .filter(match => match && /Google Chrome/.test(match[2]));
+    const chromeRSSBytes = chromeProcesses.reduce((total, match) => total + Number(match[1]) * 1024, 0);
+    return {
+      server_cpu_percent: cpuPercent,
+      server_rss_bytes: rssKB * 1024,
+      server_file_descriptors: Math.max(0, fdLines.length - 1),
+      chrome_process_count: chromeProcesses.length,
+      chrome_rss_bytes: chromeProcesses.length ? chromeRSSBytes : null,
+      memory_free_percent: Number(pressure.match(/free percentage:\s*(\d+)/i)?.[1] ?? NaN),
+      swap_used_mb: Number(swap.match(/used = ([\d.]+)M/i)?.[1] ?? NaN)
+    };
+  };
+  const readLoopbackCounters = () => execFileSync('netstat', ['-ib'], { encoding: 'utf8' });
+  let initialSwapUsedMB = null;
+  const observeHamiCore = () => {
+    if (!coreBinaryPath) return null;
+    return JSON.parse(execFileSync(coreBinaryPath, [
+      'observe-sfu',
+      '-store', coreStorePath,
+      '-url', `${serverURI}/stats`
+    ], { env: testEnv, encoding: 'utf8' }));
+  };
+  const recordLoadPhase = async (name, expectedRooms, viewers) => {
+    if (productionLoadDurationMS === 0) return null;
+    const phase = {
+      name,
+      expected_rooms: expectedRooms,
+      duration_ms: productionLoadDurationMS,
+      started_at: new Date().toISOString(),
+      samples: [],
+      loopback_counters_before: readLoopbackCounters()
+    };
+    testResults.productionLoad.current_phase = phase;
+    const deadline = Date.now() + productionLoadDurationMS;
+    let previousSample = null;
+    let highCPUIntervals = 0;
+    while (true) {
+      const observedAt = Date.now();
+      const stats = await getServerStats();
+      const host = readHostSnapshot();
+      const media = await browserMediaSnapshot(viewers);
+      if (stats.active_rooms !== expectedRooms) {
+        throw new Error(`${name}: expected ${expectedRooms} rooms, observed ${stats.active_rooms}`);
+      }
+      if (initialSwapUsedMB === null) initialSwapUsedMB = host.swap_used_mb;
+      if (host.memory_free_percent < 40 ||
+          host.swap_used_mb - initialSwapUsedMB > 256 ||
+          host.server_rss_bytes > 1536 * 1024 * 1024 ||
+          (host.chrome_rss_bytes !== null &&
+           host.chrome_rss_bytes > 6 * 1024 * 1024 * 1024)) {
+        throw new Error(`${name}: stopping for host resource safety: ${JSON.stringify(host)}`);
+      }
+      let cpuCores = null;
+      let hostCPUPercent = null;
+      let mediaContinuity = null;
+      if (previousSample) {
+        const elapsedSeconds = (observedAt - previousSample.observedAt) / 1000;
+        const cpuDelta = Math.max(0, stats.process_cpu_seconds - previousSample.stats.process_cpu_seconds);
+        cpuCores = cpuDelta / elapsedSeconds;
+        hostCPUPercent = cpuCores / os.cpus().length * 100;
+        highCPUIntervals = hostCPUPercent > 95 ? highCPUIntervals + 1 : 0;
+        if (highCPUIntervals >= 3) {
+          throw new Error(`${name}: stopping after sustained process CPU >95% of host capacity`);
+        }
+        mediaContinuity = media.map((viewer, index) => {
+          const priorViewer = previousSample.media[index];
+          const tracks = viewer.members.map((member, trackIndex) => {
+            const priorTrack = priorViewer.members[trackIndex];
+            const deltaSeconds = priorTrack ? member.videoTime - priorTrack.videoTime : 0;
+            return {
+              publisher: member.id,
+              frame_advanced: deltaSeconds > elapsedSeconds * 0.5,
+              video_time_delta_seconds: deltaSeconds,
+              video_ready: member.readyState >= 2 && member.videoWidth > 0,
+              audio_track_present: member.audioTracks > 0
+            };
+          });
+          return { room: viewer.room, viewer: viewer.viewer, tracks };
+        });
+      }
+      phase.samples.push({
+        observed_at: new Date(observedAt).toISOString(),
+        elapsed_since_previous_seconds: previousSample ? (observedAt - previousSample.observedAt) / 1000 : null,
+        process_cpu_cores: cpuCores,
+        process_cpu_percent_of_host: hostCPUPercent,
+        host,
+        sfu: stats,
+        browser_media: media,
+        continuity_since_previous_sample: mediaContinuity
+      });
+      previousSample = { observedAt, stats, media };
+      if (Date.now() >= deadline) break;
+      await new Promise(resolve => setTimeout(resolve, Math.min(5000, deadline - Date.now())));
+    }
+    phase.finished_at = new Date().toISOString();
+    phase.loopback_counters_after = readLoopbackCounters();
+    phase.hami_core_observation = observeHamiCore();
+    const continuity = phase.samples.flatMap(sample => sample.continuity_since_previous_sample || []);
+    const tracks = continuity.flatMap(viewer => viewer.tracks);
+    const mediaSamples = phase.samples.flatMap(sample =>
+      sample.browser_media.flatMap(viewer => viewer.members)
+    );
+    const forwardedBytes = phase.samples.length > 1
+      ? phase.samples.at(-1).sfu.rtp_forwarded_payload_bytes - phase.samples[0].sfu.rtp_forwarded_payload_bytes
+      : 0;
+    const hostCPU = phase.samples.map(sample => sample.process_cpu_percent_of_host).filter(Number.isFinite);
+    const rss = phase.samples.map(sample => sample.host.server_rss_bytes).filter(Number.isFinite);
+    const heap = phase.samples.map(sample => sample.sfu.process_heap_alloc_bytes).filter(Number.isFinite);
+    const percentile = (values, fraction) => {
+      if (values.length === 0) return null;
+      const sorted = [...values].sort((a, b) => a - b);
+      return sorted[Math.min(sorted.length - 1, Math.ceil(fraction * sorted.length) - 1)];
+    };
+    const frameAdvanced = tracks.filter(track => track.frame_advanced).length;
+    const videoReady = mediaSamples.filter(member => member.readyState >= 2 && member.videoWidth > 0).length;
+    const audioPresent = mediaSamples.filter(member => member.audioTracks > 0).length;
+    phase.summary = {
+      samples: phase.samples.length,
+      expected_rooms: expectedRooms,
+      final_participants: phase.samples.at(-1).sfu.publishers + phase.samples.at(-1).sfu.subscribers,
+      final_publishers: phase.samples.at(-1).sfu.publishers,
+      final_subscribers: phase.samples.at(-1).sfu.subscribers,
+      final_tracks: phase.samples.at(-1).sfu.tracks,
+      final_subscriptions: phase.samples.at(-1).sfu.subscriptions,
+      forwarded_rtp_payload_bytes_delta: forwardedBytes,
+      forwarded_rtp_payload_bytes_per_second: forwardedBytes / (productionLoadDurationMS / 1000),
+      queue_drops_delta: phase.samples.at(-1).sfu.rtp_queue_drops - phase.samples[0].sfu.rtp_queue_drops,
+      queue_depth_max: Math.max(...phase.samples.map(sample => sample.sfu.rtp_queue_depth)),
+      process_cpu_percent_of_host: {
+        p50: percentile(hostCPU, 0.50),
+        p95: percentile(hostCPU, 0.95),
+        p99: percentile(hostCPU, 0.99)
+      },
+      process_rss_bytes: {
+        p50: percentile(rss, 0.50),
+        p95: percentile(rss, 0.95),
+        p99: percentile(rss, 0.99)
+      },
+      go_heap_alloc_bytes: {
+        p50: percentile(heap, 0.50),
+        p95: percentile(heap, 0.95),
+        p99: percentile(heap, 0.99)
+      },
+      video_frame_continuity_ratio: tracks.length ? frameAdvanced / tracks.length : 0,
+      video_ready_ratio: mediaSamples.length ? videoReady / mediaSamples.length : 0,
+      audio_track_presence_ratio: mediaSamples.length ? audioPresent / mediaSamples.length : 0
+    };
+    phase.pass = phase.summary.forwarded_rtp_payload_bytes_delta > 0 &&
+      phase.summary.video_frame_continuity_ratio >= 0.95 &&
+      phase.summary.video_ready_ratio >= 0.95 &&
+      phase.summary.audio_track_presence_ratio >= 0.95 &&
+      (!phase.hami_core_observation ||
+        phase.hami_core_observation.observation.active_rooms === expectedRooms);
+    phase.latency_quantiles = {
+      status: 'unavailable',
+      reason: 'No synchronized encoded source timestamp or receiver playout-delay distribution is collected by this harness.'
+    };
+    phase.wire_throughput = {
+      status: 'unavailable',
+      reason: 'RTP payload counters are server-internal; netstat loopback counters are host-wide and not process-attributed.'
+    };
+    delete testResults.productionLoad.current_phase;
+    return phase;
+  };
 
   // Scenario S4: Go Live
   console.log("--- Testing S4: Streamer Go Live ---");
@@ -130,7 +602,7 @@ async function main() {
   `);
   await new Promise(r => setTimeout(r, 2000));
   const s1Status = await cdp1.evalScript(`$('status-bar').textContent`);
-  const s4Stats = await (await fetch(`http://127.0.0.1:${SERVER_PORT}/stats`)).json();
+  const s4Stats = await getServerStats();
   console.log("Streamer 1 status:", s1Status, "Server stats:", s4Stats);
 
   // Start viewer
@@ -143,10 +615,33 @@ async function main() {
   const s4Pass = s4Stats.publishers >= 1 && s1Status.includes('LIVE') && v1MemberCount === 1;
   testResults['S4'] = { pass: s4Pass, publishers: s4Stats.publishers, viewerMemberTiles: v1MemberCount };
   console.log("S4 result:", s4Pass ? "PASS" : "FAIL");
+  if (productionLoadDurationMS > 0) {
+    testResults.productionLoad = {
+      pass: true,
+      room_counts_attempted: [1, 2, 5, 10],
+      stress_repeats_requested: productionStressRepeats,
+      host_logical_cpus: os.cpus().length,
+      host_total_memory_bytes: os.totalmem(),
+      host_baseline: readHostSnapshot(),
+      safety_limits: {
+        minimum_free_memory_percent: 40,
+        maximum_swap_growth_mb: 256,
+        maximum_server_rss_bytes: 1536 * 1024 * 1024,
+        maximum_chrome_rss_bytes: 6 * 1024 * 1024 * 1024,
+        maximum_sustained_server_cpu_percent_of_host: 95,
+        consecutive_samples_required: 3
+      },
+      phases: []
+    };
+    testResults.productionLoad.phases.push(
+      await recordLoadPhase('active-rooms-1', 1, productionViewers)
+    );
+  }
 
   // Scenario S5: Mute/Unmute 10 toggles over 3 seconds
+  if (!productionOnly) {
   console.log("--- Testing S5: Mute and Unmute without renegotiation ---");
-  const s5LogsBefore = await (await fetch(`http://127.0.0.1:${SERVER_PORT}/stats`)).json();
+  const s5LogsBefore = await getServerStats();
   let toggleLog = [];
   for (let i = 0; i < 10; i++) {
     const micRes = await cdp1.evalScript(`$('btn-mic').click(); $('btn-mic').textContent;`);
@@ -154,13 +649,15 @@ async function main() {
     toggleLog.push({ toggle: i + 1, mic: micRes, cam: camRes });
     await new Promise(r => setTimeout(r, 150));
   }
-  const s5StatsAfter = await (await fetch(`http://127.0.0.1:${SERVER_PORT}/stats`)).json();
+  const s5StatsAfter = await getServerStats();
   // S5 passes if video continues and no new publishers are created
   const s5Pass = s5StatsAfter.publishers === s4Stats.publishers;
   testResults['S5'] = { pass: s5Pass, toggleCount: 10, statsBefore: s4Stats, statsAfter: s5StatsAfter };
   console.log("S5 result:", s5Pass ? "PASS" : "FAIL");
+  }
 
   // Scenario S6: Screen share with replaceTrack
+  if (!productionOnly) {
   console.log("--- Testing S6: Screen Share with replaceTrack ---");
   await cdp1.evalScript(`$('btn-screen').click();`);
   await new Promise(r => setTimeout(r, 1000));
@@ -172,8 +669,10 @@ async function main() {
   const s6Pass = s6StreamerStatus.includes('Screen sharing active') && s6ReturnStatus.includes('Returned to camera');
   testResults['S6'] = { pass: s6Pass, shareStatus: s6StreamerStatus, returnStatus: s6ReturnStatus };
   console.log("S6 result:", s6Pass ? "PASS" : "FAIL");
+  }
 
   // Scenario S8 & S9: Presence list, events, viewer grid, focus view with 2 streamers
+  if (!productionOnly) {
   console.log("--- Testing S8 & S9: Multi-streamer Presence, Grid, and Focus ---");
   // Streamer 2 goes live
   await cdp3.evalScript(`
@@ -198,8 +697,244 @@ async function main() {
   testResults['S8'] = { pass: viewerTileCount === 2, livePublishersSeen: viewerTileCount };
   testResults['S9'] = { pass: s8_s9Pass, tileCount: viewerTileCount, focusWorked: focusDisplay === 'block', unfocusWorked: unfocusDisplay === 'none' };
   console.log("S8 & S9 result:", s8_s9Pass ? "PASS" : "FAIL");
+  }
+
+  // Scenario S13: independent rooms exchange real media concurrently.
+  console.log("--- Testing S13: Concurrent media and isolation across two rooms ---");
+  await createRoom('isolated');
+  await cdp4.evalScript(`
+    $('room').value = "isolated";
+    $('token').value = "${isolatedStreamerToken}";
+    $('streamer-id').value = "streamer-1";
+    $('display-name').value = "Isolated Streamer";
+    $('btn-live').click();
+  `);
+  const isolatedLive = await waitUntil(
+    async () => (await cdp4.evalScript(`client && client.getState() === 'live'`)) &&
+      (await cdp4.evalScript(`client.publishPC && ['connected','completed'].includes(client.publishPC.iceConnectionState)`)),
+    'isolated room publisher media connection'
+  );
+  await cdp5.evalScript(`
+    $('room').value = "isolated";
+    $('token').value = "${isolatedViewerToken}";
+    $('viewer-id').value = "viewer-isolated";
+    $('display-name').value = "Isolated Viewer";
+    $('btn-watch').click();
+  `);
+  const isolatedViewerReady = await waitUntil(
+    async () => (await cdp5.evalScript(`members.size === 1`)) &&
+      (await cdp5.evalScript(`Array.from($('participant-grid').querySelectorAll('video')).some(v => v.readyState >= 2 && v.videoWidth > 0)`)),
+    'isolated room viewer receiving video'
+  );
+  const concurrentAudioReady = await waitUntil(
+    async () => (await cdp2.evalScript(`Array.from(members.values()).some(m => m.videoEl.srcObject instanceof MediaStream && m.videoEl.srcObject.getAudioTracks().length > 0)`)) &&
+      (await cdp5.evalScript(`Array.from(members.values()).some(m => m.videoEl.srcObject instanceof MediaStream && m.videoEl.srcObject.getAudioTracks().length > 0)`)),
+    'audio tracks received in both rooms'
+  );
+  const roomAIDs = await cdp2.evalScript(`Array.from(members.keys())`);
+  const roomBIDs = await cdp5.evalScript(`Array.from(members.keys())`);
+  const roomAFrame = await cdp2.evalScript(`Array.from($('participant-grid').querySelectorAll('video')).some(v => v.readyState >= 2 && v.videoWidth > 0)`);
+  const roomBFrame = await cdp5.evalScript(`Array.from($('participant-grid').querySelectorAll('video')).some(v => v.readyState >= 2 && v.videoWidth > 0)`);
+  const roomAAudio = await cdp2.evalScript(`Array.from(members.values()).some(m => m.videoEl.srcObject instanceof MediaStream && m.videoEl.srcObject.getAudioTracks().length > 0)`);
+  const roomBAudio = await cdp5.evalScript(`Array.from(members.values()).some(m => m.videoEl.srcObject instanceof MediaStream && m.videoEl.srcObject.getAudioTracks().length > 0)`);
+  productionViewers.push({ room: 'isolated', participantID: 'viewer-isolated', cdp: cdp5 });
+  const crossRoomPublisherAuth = await fetch(`${serverURI}/publisher`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      room_id: 'isolated',
+      publisher_id: 'cross-room-publisher-probe',
+      offer: 'invalid',
+      token: streamer1Token
+    })
+  });
+  const crossRoomViewerAuth = await fetch(`${serverURI}/viewer`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      room_id: 'isolated',
+      viewer_id: 'cross-room-viewer-probe',
+      key: { publisher_id: 'streamer-1', track_id: 'video-0' },
+      offer: 'invalid',
+      token: viewerToken
+    })
+  });
+  const crossRoomAuthRejected = crossRoomPublisherAuth.status === 401 &&
+    crossRoomViewerAuth.status === 401;
+  let hamiCoreObservation = null;
+  let hamiCoreObservationPass = true;
+  if (coreBinaryPath) {
+    const output = execFileSync(coreBinaryPath, [
+      'observe-sfu',
+      '-store', coreStorePath,
+      '-url', `${serverURI}/stats`
+    ], { env: testEnv, encoding: 'utf8' });
+    hamiCoreObservation = JSON.parse(output);
+    const observed = hamiCoreObservation.observation;
+    const observedRooms = new Set((observed?.rooms || []).map(room => room.room_id));
+    hamiCoreObservationPass = observed?.active_rooms === 2 &&
+      observed?.publishers === (productionOnly ? 2 : 3) &&
+      observed?.subscribers === (productionOnly ? 4 : 6) &&
+      observed?.rtp_ingress_packets > 0 && observed?.rtp_forwarded_packets > 0 &&
+      observed?.process_heap_alloc_bytes > 0 && observed?.process_goroutines > 0 &&
+      observedRooms.has('demo') && observedRooms.has('isolated');
+  }
+  const multiRoomStats = await getServerStats();
+  const roomAStats = multiRoomStats.rooms.find(room => room.room_id === 'demo');
+  const roomBStats = multiRoomStats.rooms.find(room => room.room_id === 'isolated');
+  const samePublisherIDAcrossRooms = roomAIDs.includes('streamer-1') &&
+    roomBIDs.length === 1 && roomBIDs[0] === 'streamer-1';
+  const s13Pass = isolatedLive && isolatedViewerReady && concurrentAudioReady &&
+    roomAIDs.includes('streamer-1') &&
+    (productionOnly || roomAIDs.includes('streamer-2')) &&
+    samePublisherIDAcrossRooms &&
+    crossRoomAuthRejected &&
+    roomAFrame && roomBFrame && roomAAudio && roomBAudio &&
+    roomAStats?.publishers === (productionOnly ? 1 : 2) && roomBStats?.publishers === 1 &&
+    roomAStats?.rtp_ingress_packets > 0 && roomAStats?.rtp_forwarded_packets > 0 &&
+    roomBStats?.rtp_ingress_packets > 0 && roomBStats?.rtp_forwarded_packets > 0 &&
+    hamiCoreObservationPass;
+  testResults['S13'] = {
+    pass: s13Pass,
+    samePublisherIDAcrossRooms,
+    crossRoomAuthRejected,
+    crossRoomPublisherStatus: crossRoomPublisherAuth.status,
+    crossRoomViewerStatus: crossRoomViewerAuth.status,
+    hamiCoreObservation,
+    roomA: { members: roomAIDs, audioReceived: roomAAudio, videoReceived: roomAFrame, stats: roomAStats },
+    roomB: { members: roomBIDs, audioReceived: roomBAudio, videoReceived: roomBFrame, publisherConnected: isolatedLive, stats: roomBStats }
+  };
+  console.log("S13 result:", s13Pass ? "PASS" : "FAIL");
+  if (productionLoadDurationMS > 0) {
+    testResults.productionLoad.phases.push(
+      await recordLoadPhase('active-rooms-2', 2, productionViewers)
+    );
+  }
+  if (browserScaleRooms > 0) {
+    if (!Number.isInteger(browserScaleRooms) || browserScaleRooms < 2 || browserScaleRooms > 10) {
+      throw new Error('HAMI_E2E_BROWSER_SCALE_ROOMS must be 2-10');
+    }
+    testResults.browserScale = {
+      pass: true,
+      requested_rooms: browserScaleRooms,
+      rooms: []
+    };
+    const scalePages = [];
+    for (let roomNumber = 1; roomNumber <= browserScaleRooms - 2; roomNumber++) {
+      const room = `browser-scale-${roomNumber}`;
+      const createStarted = Date.now();
+      await createRoom(room);
+      const roomCreateMS = Date.now() - createStarted;
+      const publisherStarted = Date.now();
+      const publisher = await startPublisher(room, 'publisher-1');
+      const publisherConnectMS = Date.now() - publisherStarted;
+      const viewerStarted = Date.now();
+      const viewer = await startViewer(room, 'viewer-1', 1);
+      const viewerConnectMS = Date.now() - viewerStarted;
+      scalePages.push(publisher, viewer);
+      testResults.browserScale.rooms.push({
+        room,
+        room_create_ms: roomCreateMS,
+        publisher_connect_ms: publisherConnectMS,
+        viewer_connect_ms: viewerConnectMS,
+        pass: true
+      });
+    }
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    for (const entry of testResults.browserScale.rooms) {
+      const page = scalePages.find(item => item.room === entry.room && item.participantID === 'viewer-1');
+      entry.media = await browserMediaSnapshot([page]);
+      entry.pass = entry.media[0].members.length === 1 &&
+        entry.media[0].members[0].readyState >= 2 &&
+        entry.media[0].members[0].videoWidth > 0 &&
+        entry.media[0].members[0].audioTracks > 0;
+      testResults.browserScale.pass = testResults.browserScale.pass && entry.pass;
+    }
+    testResults.browserScale.crossRoomIsolation = crossRoomAuthRejected;
+    testResults.browserScale.pass = testResults.browserScale.pass &&
+      testResults.browserScale.rooms.length === browserScaleRooms - 2 &&
+      crossRoomAuthRejected;
+    console.log(`Browser scale result (${browserScaleRooms} rooms):`, testResults.browserScale.pass ? 'PASS' : 'FAIL');
+  }
+
+  // Scenario S14: room admission rejection does not affect a healthy room.
+  console.log("--- Testing S14: Room-local publisher admission isolation ---");
+  if (productionOnly) {
+    await cdp3.evalScript(`
+      $('room').value = "demo";
+      $('token').value = "${streamer2Token}";
+      $('streamer-id').value = "streamer-2";
+      $('display-name').value = "Bob";
+      $('btn-live').click();
+    `);
+    await waitUntil(
+      async () => cdp3.evalScript(`client && client.getState() === 'live'`),
+      'second demo-room publisher admitted for production-only admission setup'
+    );
+  }
+  await cdp6.evalScript(`
+    $('room').value = "demo";
+    $('token').value = "${overloadToken}";
+    $('streamer-id').value = "streamer-overload";
+    $('display-name').value = "Overload Attempt";
+    $('btn-live').click();
+  `);
+  const overloadAccepted = await waitUntil(
+    async () => {
+      return cdp6.evalScript(`client && client.getState() === 'live'`);
+    },
+    'third demo-room publisher admitted up to the configured room limit'
+  );
+  const rejectedPublisherResponse = await fetch(`${serverURI}/publisher`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      room_id: 'demo',
+      publisher_id: 'streamer-overload-2',
+      offer: 'invalid',
+      token: overloadFourthToken,
+      display_name: 'Overload Attempt 2'
+    })
+  });
+  const rejectedPublisherBody = await rejectedPublisherResponse.text();
+  const overloadRejected = rejectedPublisherResponse.status === 503 &&
+    rejectedPublisherBody.includes('publisher limit reached');
+  const overloadRejectedStatus = `HTTP ${rejectedPublisherResponse.status}: ${rejectedPublisherBody}`;
+  const statsAfterOverload = await getServerStats();
+  const demoAfterOverload = statsAfterOverload.rooms.find(room => room.room_id === 'demo');
+  const isolatedAfterOverload = statsAfterOverload.rooms.find(room => room.room_id === 'isolated');
+  const isolatedAudioAfterOverload = await cdp5.evalScript(`Array.from(members.values()).some(m => m.videoEl.srcObject instanceof MediaStream && m.videoEl.srcObject.getAudioTracks().length > 0)`);
+  const isolatedVideoAfterOverload = await cdp5.evalScript(`Array.from($('participant-grid').querySelectorAll('video')).some(v => v.readyState >= 2 && v.videoWidth > 0)`);
+  const expectedDemoPublishers = 3;
+  const s14Pass = overloadAccepted && overloadRejected &&
+    demoAfterOverload?.publishers === expectedDemoPublishers &&
+    isolatedAfterOverload?.publishers === 1 &&
+    isolatedAudioAfterOverload && isolatedVideoAfterOverload;
+  testResults['S14'] = {
+    pass: s14Pass,
+    thirdPublisherAdmitted: overloadAccepted,
+    publisherRejected: overloadRejected,
+    rejectedStatus: overloadRejectedStatus,
+    demoRoomPublishers: demoAfterOverload?.publishers,
+    isolatedRoomPublishers: isolatedAfterOverload?.publishers,
+    isolatedRoomAudioHealthy: isolatedAudioAfterOverload,
+    isolatedRoomVideoHealthy: isolatedVideoAfterOverload
+  };
+  console.log("S14 result:", s14Pass ? "PASS" : "FAIL");
+  await cdp6.evalScript(`$('btn-leave').click()`);
+  const overloadPublisherCleanedUp = await waitUntil(
+    async () => {
+      const stats = await getServerStats();
+      return stats.rooms.find(room => room.room_id === 'demo')?.publishers ===
+        2;
+    },
+    'admitted overload-test publisher cleanup'
+  );
+  testResults['S14'].cleanupPass = overloadPublisherCleanedUp;
+  testResults['S14'].pass = s14Pass && overloadPublisherCleanedUp;
 
   // Scenario S10: Chat
+  if (!productionOnly) {
   console.log("--- Testing S10: Chat delivery, length limit, rate limit ---");
   // Test 1: Send valid chat from Alice
   await cdp1.evalScript(`$('chat-text').value = "Hello from Alice"; $('btn-chat-send').click();`);
@@ -231,48 +966,335 @@ async function main() {
   const s10Pass = viewerChatCount >= 1 && rejectStatus === 400 && rateLimitHit;
   testResults['S10'] = { pass: s10Pass, chatDelivered: viewerChatCount >= 1, longTextRejected400: rejectStatus === 400, rateLimit429: rateLimitHit };
   console.log("S10 result:", s10Pass ? "PASS" : "FAIL");
+  }
 
   // Scenario S7 & S11: Stop going live without leaving, and State Machine
+  if (!productionOnly) {
   console.log("--- Testing S7 & S11: Stop live without leaving & State Machine transitions ---");
   // Alice stops going live
   await cdp1.evalScript(`$('btn-stop-live').click();`);
   await new Promise(r => setTimeout(r, 2000));
-  const statsAfterS7 = await (await fetch(`http://127.0.0.1:${SERVER_PORT}/stats`)).json();
+  const statsAfterS7 = await getServerStats();
   const viewerTilesAfterS7 = await cdp2.evalScript(`$('participant-grid').children.length`);
   const aliceState = await cdp1.evalScript(`client.getState()`);
+  const demoAfterS7 = statsAfterS7.rooms.find(room => room.room_id === 'demo');
 
   // Alice leaves room
   await cdp1.evalScript(`$('btn-leave').click();`);
   const aliceLeftState = await cdp1.evalScript(`client.getState()`);
 
-  const s7Pass = statsAfterS7.publishers === 1 && viewerTilesAfterS7 === 1;
-  testResults['S7'] = { pass: s7Pass, remainingPublishers: statsAfterS7.publishers, viewerTiles: viewerTilesAfterS7 };
+  const s7Pass = demoAfterS7?.publishers === 1 && viewerTilesAfterS7 === 1;
+  testResults['S7'] = { pass: s7Pass, demoPublishers: demoAfterS7?.publishers, processPublishers: statsAfterS7.publishers, viewerTiles: viewerTilesAfterS7 };
   testResults['S11'] = { pass: s7Pass && aliceLeftState === 'left', stopLiveState: aliceState, finalState: aliceLeftState };
   console.log("S7 result:", s7Pass ? "PASS" : "FAIL");
   console.log("S11 result:", testResults['S11'].pass ? "PASS" : "FAIL");
+  }
+
+  if (productionLoadDurationMS > 0) {
+    const setup = [];
+    const addScaleRoom = async roomNumber => {
+      const room = `scale-${String(roomNumber).padStart(2, '0')}`;
+      const createStarted = Date.now();
+      await createRoom(room);
+      const roomCreateMS = Date.now() - createStarted;
+      const publisherStarted = Date.now();
+      const publisher = await startPublisher(room, 'streamer-1');
+      const publisherConnectMS = Date.now() - publisherStarted;
+      const viewerStarted = Date.now();
+      const viewer = await startViewer(room, 'viewer-1', 1);
+      const viewerConnectMS = Date.now() - viewerStarted;
+      productionViewers.push(viewer);
+      setup.push({ room, room_create_ms: roomCreateMS, publisher_connect_ms: publisherConnectMS, viewer_connect_ms: viewerConnectMS });
+      return { publisher, viewer };
+    };
+    for (let roomNumber = 3; roomNumber <= 5; roomNumber++) await addScaleRoom(roomNumber);
+    testResults.productionLoad.phases.push(
+      await recordLoadPhase('active-rooms-5', 5, productionViewers)
+    );
+    for (let roomNumber = 6; roomNumber <= 10; roomNumber++) await addScaleRoom(roomNumber);
+    testResults.productionLoad.phases.push(
+      await recordLoadPhase('active-rooms-10', 10, productionViewers)
+    );
+    testResults.productionLoad.room_setup = setup;
+    const extraRoomResponse = await fetch(`${serverURI}/admin/rooms`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${ADMIN_KEY}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ name: 'scale-11', codec: 'H264' })
+    });
+    const extraRoomBody = await extraRoomResponse.text();
+    testResults.productionLoad.room_limit = {
+      extra_room_http_status: extraRoomResponse.status,
+      extra_room_rejected: extraRoomResponse.status === 400,
+      error: extraRoomBody
+    };
+    testResults.productionLoad.stress_trials = [];
+    for (let trial = 1; trial <= productionStressRepeats; trial++) {
+      const trialStartedAt = new Date().toISOString();
+      const stressPublishers = [
+        await startPublisher('demo', `stress-${trial}-publisher-1`),
+        await startPublisher('demo', `stress-${trial}-publisher-2`)
+      ];
+      const stressViewers = [];
+      for (let viewerNumber = 1; viewerNumber <= 3; viewerNumber++) {
+        stressViewers.push(await startViewer('demo', `stress-${trial}-viewer-${viewerNumber}`, 3));
+      }
+      const fullRoomReady = await waitUntil(async () => {
+        const stats = await getServerStats();
+        return stats.rooms.find(room => room.room_id === 'demo')?.subscribers === 24;
+      }, `stress trial ${trial} reaches the explicit room subscriber limit`);
+
+      const localPublisherAttempt = await attemptPublisher(
+        'demo', `stress-${trial}-room-publisher-over-limit`, 'publisher limit reached'
+      );
+      const processPublisherAttempt = await attemptPublisher(
+        'isolated', `stress-${trial}-process-publisher-over-limit`, 'process publisher limit reached'
+      );
+      const localViewerAttempt = await attemptViewer(
+        'demo', `stress-${trial}-room-viewer-over-limit`, 'subscriber limit reached'
+      );
+      const localViewerReason = localViewerAttempt.failure?.reason || '';
+
+      const processLimitViewers = [];
+      for (const room of ['scale-02', 'scale-03', 'scale-04']) {
+        processLimitViewers.push(await startViewer(
+          room, `stress-${trial}-process-viewer-${room}`, 1
+        ));
+      }
+      const processLimitReached = await waitUntil(async () => {
+        const stats = await getServerStats();
+        return stats.subscribers === 48;
+      }, `stress trial ${trial} reaches the explicit process subscriber limit`);
+      const processViewerAttempt = await attemptViewer(
+        'scale-05', `stress-${trial}-process-viewer-over-limit`, 'process subscriber limit reached'
+      );
+      const processViewerReason = processViewerAttempt.failure?.reason || '';
+
+      const overloadedStats = await getServerStats();
+      const demoOverloaded = overloadedStats.rooms.find(room => room.room_id === 'demo');
+      const isolatedBefore = await cdp5.evalScript(`
+        Array.from(members.values()).map(member => ({
+          id: member.id,
+          videoTime: member.videoEl.currentTime,
+          audioTracks: member.videoEl.srcObject instanceof MediaStream
+            ? member.videoEl.srcObject.getAudioTracks().length : 0
+        }))
+      `);
+      const stressPhase = await recordLoadPhase(
+        `noisy-neighbor-trial-${trial}`,
+        10,
+        [...productionViewers, ...stressViewers, ...processLimitViewers]
+      );
+      const isolatedAfter = await cdp5.evalScript(`
+        Array.from(members.values()).map(member => ({
+          id: member.id,
+          videoTime: member.videoEl.currentTime,
+          audioTracks: member.videoEl.srcObject instanceof MediaStream
+            ? member.videoEl.srcObject.getAudioTracks().length : 0
+        }))
+      `);
+      const isolatedHealthy = isolatedBefore.length === 1 && isolatedAfter.length === 1 &&
+        isolatedBefore[0].id === isolatedAfter[0].id &&
+        isolatedAfter[0].videoTime > isolatedBefore[0].videoTime &&
+        isolatedAfter[0].audioTracks > 0;
+      const trialResult = {
+        trial,
+        started_at: trialStartedAt,
+        room_a_publishers: demoOverloaded?.publishers,
+        room_a_subscriber_endpoints: demoOverloaded?.subscribers,
+        process_publishers: overloadedStats.publishers,
+        process_subscriber_endpoints: overloadedStats.subscribers,
+        room_admission_rejected: localPublisherAttempt.rejected &&
+          !localPublisherAttempt.status.includes('process publisher limit'),
+        process_admission_rejected: processPublisherAttempt.rejected,
+        room_subscriber_admission_rejected: localViewerAttempt.rejected &&
+          localViewerReason.includes('subscriber limit reached') &&
+          !localViewerReason.includes('process subscriber limit'),
+        process_subscriber_admission_rejected: processViewerAttempt.rejected &&
+          processViewerReason.includes('process subscriber limit reached'),
+        room_subscriber_limit_reached: fullRoomReady,
+        process_subscriber_limit_reached: processLimitReached,
+        healthy_room_media_continued: isolatedHealthy,
+        stress_phase: stressPhase,
+        pass: fullRoomReady &&
+          overloadedStats.publishers === 12 &&
+          overloadedStats.subscribers === 42 &&
+          localPublisherAttempt.rejected &&
+          !localPublisherAttempt.status.includes('process publisher limit') &&
+          processPublisherAttempt.rejected &&
+          localViewerAttempt.rejected &&
+          localViewerReason.includes('subscriber limit reached') &&
+          !localViewerReason.includes('process subscriber limit') &&
+          processLimitReached &&
+          processViewerAttempt.rejected &&
+          processViewerReason.includes('process subscriber limit reached') &&
+          isolatedHealthy &&
+          stressPhase.pass
+      };
+      testResults.productionLoad.stress_trials.push(trialResult);
+
+      await closePage(localPublisherAttempt);
+      await closePage(processPublisherAttempt);
+      await closePage(localViewerAttempt);
+      await closePage(processViewerAttempt);
+      for (const viewer of [...stressViewers, ...processLimitViewers]) {
+        await leavePage(viewer);
+        await closePage(viewer);
+      }
+      for (const publisher of stressPublishers) {
+        await leavePage(publisher);
+        await closePage(publisher);
+      }
+      const cleanupPassed = await waitUntil(async () => {
+        const stats = await getServerStats();
+        return stats.publishers === 10 && stats.subscribers === 20 &&
+          stats.rooms.find(room => room.room_id === 'demo')?.publishers === 1;
+      }, `stress trial ${trial} returns to baseline occupancy`);
+      trialResult.cleanup_pass = cleanupPassed;
+      trialResult.pass = trialResult.pass && cleanupPassed;
+      const recoveryPhase = await recordLoadPhase(
+        `existing-room-recovery-trial-${trial}`, 10, productionViewers
+      );
+      testResults.productionLoad.phases.push(recoveryPhase);
+      trialResult.existing_room_recovery_pass = recoveryPhase.pass;
+      trialResult.pass = trialResult.pass && recoveryPhase.pass;
+    }
+
+    testResults.productionLoad.room_churn = [];
+    await leavePage({ cdp: cdp2 });
+    await leavePage({ cdp: cdp3 });
+    productionViewers.splice(
+      productionViewers.findIndex(viewer => viewer.cdp === cdp2),
+      1
+    );
+    const demoPublisherCleanup = await waitUntil(async () => {
+      const stats = await getServerStats();
+      const room = stats.rooms.find(item => item.room_id === 'demo');
+      return room && room.publishers === 0 && room.subscribers === 0 &&
+        room.tracks === 0 && room.subscriptions === 0;
+    }, 'demo room resources released before room destruction');
+    for (let cycle = 1; cycle <= 3; cycle++) {
+      const controlBefore = await cdp5.evalScript(`
+        Array.from(members.values()).map(member => member.videoEl.currentTime)
+      `);
+      const deleteStarted = Date.now();
+      const deleted = await fetch(`${serverURI}/admin/rooms/demo`, {
+        method: 'DELETE',
+        headers: { 'Authorization': `Bearer ${ADMIN_KEY}` }
+      });
+      const deleteStatus = deleted.status;
+      if (!deleted.ok) throw new Error(`delete room demo failed: HTTP ${deleteStatus} ${await deleted.text()}`);
+      const removed = await waitUntil(async () => {
+        const stats = await getServerStats();
+        return stats.active_rooms === 9 && !stats.rooms.some(room => room.room_id === 'demo');
+      }, `room churn ${cycle} removes demo without affecting the other rooms`);
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      const controlAfter = await cdp5.evalScript(`
+        Array.from(members.values()).map(member => ({
+          videoTime: member.videoEl.currentTime,
+          audioTracks: member.videoEl.srcObject instanceof MediaStream
+            ? member.videoEl.srcObject.getAudioTracks().length : 0
+        }))
+      `);
+      const healthyRoomSurvived = controlBefore.length === 1 && controlAfter.length === 1 &&
+        controlAfter[0].videoTime > controlBefore[0] && controlAfter[0].audioTracks > 0;
+      const deleteMS = Date.now() - deleteStarted;
+      const createStarted = Date.now();
+      await createRoom('demo');
+      const createMS = Date.now() - createStarted;
+      const publisherStarted = Date.now();
+      const recreatedPublisher = await startPublisher('demo', 'streamer-1');
+      const publisherConnectMS = Date.now() - publisherStarted;
+      const viewerStarted = Date.now();
+      const recreatedViewer = await startViewer('demo', 'viewer-1', 1);
+      const viewerConnectMS = Date.now() - viewerStarted;
+      const recreatedStats = await getServerStats();
+      const recreatedRoom = recreatedStats.rooms.find(room => room.room_id === 'demo');
+      const recreationPassed = removed && healthyRoomSurvived &&
+        recreatedStats.active_rooms === 10 &&
+        recreatedRoom?.publishers === 1 &&
+        recreatedRoom?.tracks === 2 &&
+        recreatedRoom?.subscriptions === 2;
+      const churnResult = {
+        cycle,
+        delete_http_status: deleteStatus,
+        delete_ms: deleteMS,
+        create_ms: createMS,
+        publisher_connect_ms: publisherConnectMS,
+        viewer_connect_ms: viewerConnectMS,
+        room_removed: removed,
+        room_recreated: recreationPassed,
+        demo_publisher_cleanup_before_delete: demoPublisherCleanup,
+        other_room_media_healthy: healthyRoomSurvived,
+        active_rooms_after_recreation: recreatedStats.active_rooms,
+        room_stats_after_recreation: recreatedRoom,
+        hami_core_observation: observeHamiCore(),
+        pass: recreationPassed && demoPublisherCleanup
+      };
+      testResults.productionLoad.room_churn.push(churnResult);
+      await leavePage(recreatedViewer);
+      await leavePage(recreatedPublisher);
+      await closePage(recreatedViewer);
+      await closePage(recreatedPublisher);
+      const emptyRoomCleaned = await waitUntil(async () => {
+        const stats = await getServerStats();
+        const room = stats.rooms.find(item => item.room_id === 'demo');
+        return room && room.publishers === 0 && room.tracks === 0 && room.subscriptions === 0;
+      }, `room churn ${cycle} releases recreated room tracks and subscriptions`);
+      churnResult.cleanup_pass = emptyRoomCleaned;
+      churnResult.pass = churnResult.pass && emptyRoomCleaned;
+    }
+    testResults.productionLoad.measurement_scope = {
+      media: 'Synthetic browser audio/video over real WebRTC through the production HTTP signaling routes.',
+      rtp_bytes: 'Server RTP payload bytes; excludes IP/UDP/TCP and is not wire throughput.',
+      loopback: 'Raw host-wide netstat -ib output; not process-attributed.',
+      latency: 'End-to-end one-way latency percentiles unavailable; see each phase.',
+      cpu: 'Go runtime process CPU seconds normalized by wall time and host logical CPU count, plus ps sample.',
+      memory: 'Server RSS from ps, Go heap from /stats, and host memory pressure/swap snapshots.',
+      subscriptions: 'Server subscriber count represents track-level subscriber endpoints, not unique viewer participants.'
+    };
+    testResults.productionLoad.pass =
+      testResults.productionLoad.phases.every(phase => phase.pass) &&
+      testResults.productionLoad.room_limit.extra_room_rejected &&
+      testResults.productionLoad.stress_trials.length === productionStressRepeats &&
+      testResults.productionLoad.stress_trials.every(trial => trial.pass) &&
+      testResults.productionLoad.room_churn.length === 3 &&
+      testResults.productionLoad.room_churn.every(cycle => cycle.pass);
+  }
 
   // Scenario S12: Summary
   testResults['S12'] = {
     pass: Object.values(testResults).every(r => r.pass),
-    binaryCommit: "28069f7def19a3b4a0c993f31ad6ec2037501938",
-    chromeVersion: "Google Chrome for Testing 153.0.8010.12",
+    baseCommit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+    binaryPath,
+    sourceWorkingTree: 'includes current uncommitted changes',
+    chromePath,
+    resultsPath,
     completedAt: new Date().toISOString()
   };
 
-  fs.writeFileSync('test/s4_s12_results.json', JSON.stringify(testResults, null, 2));
+  fs.writeFileSync(resultsPath, JSON.stringify(testResults, null, 2));
+  console.log("Saved browser results to:", resultsPath);
   console.log("=== ALL TEST RESULTS ===");
   console.log(JSON.stringify(testResults, null, 2));
 
   // Teardown
-  cdp1.close();
-  cdp2.close();
-  cdp3.close();
-  chromeProc.kill();
-  serverProc.kill();
-  process.exit(testResults['S12'].pass ? 0 : 1);
+  cleanup();
+  process.exitCode = testResults['S12'].pass ? 0 : 1;
 }
 
 main().catch(err => {
   console.error("Test error:", err);
-  process.exit(1);
+  if (resultsFileReserved && !fs.existsSync(resultsPath)) {
+    fs.writeFileSync(resultsPath, JSON.stringify({
+      status: 'failed',
+      error: err && err.message ? err.message : String(err),
+      partial_results: testResults,
+      failed_at: new Date().toISOString()
+    }, null, 2));
+  }
+  cleanup();
+  process.exitCode = 1;
 });

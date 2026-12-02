@@ -61,9 +61,9 @@ func TestClusterCSignalingSpec(t *testing.T) {
 	t.Logf("9.1: spec v1 — 7 valid messages pass, 10 invalid forms rejected, oversize rejected")
 }
 
-// 9.2: room model — rooms hold participants, publish/subscribe tracks,
-// each room has its own profile. Implemented behind the existing
-// single-room behaviour; the live router migration is owed (see results doc).
+// 9.2: room domain model — participant and track relationships are
+// maintained independently per room. Live SFU routing is exercised by
+// the room-runtime tests.
 func TestClusterCRoomModel(t *testing.T) {
 	mgr := newRoomManager()
 	cfg, _ := loadProfileConfig("")
@@ -131,7 +131,7 @@ func TestClusterCRoomModel(t *testing.T) {
 	if _, ok := mgr.getRoom("room-2"); ok {
 		t.Fatal("deleted room still listed")
 	}
-	t.Logf("9.2 PARTIAL: room model implemented + tested behind existing single-room behaviour; live-router migration owed (does not touch main.go hot path in this session)")
+	t.Logf("9.2: per-room domain model verified")
 }
 
 // 9.4: admin API — create/list/delete/kick/mute/permission-change.

@@ -98,6 +98,7 @@ assert.equal(subscribed.room, 'room-sdk-test');
 assert.equal(peerConnections[0].remoteDescription.type, 'answer');
 assert.deepEqual(peerConfigs[0], { iceServers: [] });
 assert.equal(calls[0].url, 'http://127.0.0.1:9000/viewer');
+assert.equal(calls[0].body.room_id, 'room-sdk-test');
 assert.equal(calls[0].body.viewer_id, 'viewer-1');
 assert.equal(calls[0].body.subscriber_id, 'subscriber-1');
 assert.deepEqual(calls[0].body.key, { publisher_id: 'publisher-1', track_id: 'video-0' });
@@ -109,6 +110,7 @@ const stream = new FakeStream();
 const published = await client.publish(stream);
 assert.equal(published.published, 2);
 assert.equal(calls[1].url, 'http://127.0.0.1:9000/publisher');
+assert.equal(calls[1].body.room_id, 'room-sdk-test');
 assert.equal(calls[1].body.publisher_id, 'publisher-1');
 assert.equal(peerConnections[1].remoteDescription.type, 'answer');
 assert.deepEqual(peerConfigs[1], { iceServers: [] });
@@ -127,6 +129,7 @@ assert.equal(peerConnections[1].getSenders().find((sender) => sender.track.kind 
 // Current leave contract removes publication, closes both peer connections, and clears state.
 await client.stopPublishing();
 assert.equal(calls[2].url, 'http://127.0.0.1:9000/publisher/leave');
+assert.equal(calls[2].body.room_id, 'room-sdk-test');
 assert.equal(peerConnections[1].closed, true);
 assert.equal(client.getState(), 'watching');
 await client.leave();

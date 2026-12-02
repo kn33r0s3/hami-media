@@ -52,19 +52,32 @@ The server process is started by the harness, not by hand. It inherits its liste
 | `-auto-capacity` | true | Detect the device at startup and use it for the default limits. If CPU/RAM detection fails, use a 1-publisher / 1-viewer starter cap rather than assuming a high-end machine. `false` uses the highest measured anchor instead. |
 | `-max-publishers` | 0 | Maximum concurrent publishers. 0 means use the auto-detected limit. An explicit number is never lowered. An explicit 0 means unlimited. |
 | `-max-subscribers` | 0 | Maximum concurrent viewers. Same rules as `-max-publishers`. |
+| `-max-rooms` | 1024 | Maximum concurrently managed rooms (software ceiling, not a measured scale guarantee). |
+| `-max-room-publishers` | 0 | Per-room publisher limit; 0 inherits the process limit. |
+| `-max-room-subscribers` | 0 | Per-room subscriber limit; 0 inherits the process limit. |
 | `-max-heap-bytes` | derived | M7-H service mode derives a heap guard from its viewer limit. An explicit value overrides it; 0 disables the heap guard. |
 
 Check the detector's answer without starting a server: `go run . capacity`. It prints the device, the recommended limits, the scale factor, and the anchors. It takes no arguments.
+
+The default room is created at startup. In `serve` mode, set
+`HAMI_ADMIN_KEY` to a secret of at least 32 bytes to enable authenticated
+`POST /admin/rooms`, `GET /admin/rooms`, and `DELETE /admin/rooms/{room}`.
+These controls do not imply that the room ceiling has been benchmarked;
+consult the current multi-room verification status before production sizing.
 
 ## Browser token flags (`-mode mint-browser-token`)
 
 | Flag | Default | Meaning |
 |---|---|---|
+| `-browser-token-room` | `HAMI_SFU_ROOM` or `default` | Room for the short-lived browser token. |
 | `-browser-token-subject` | — | Identity for the browser token. Required. |
 | `-browser-token-role` | — | `publish` or `subscribe`. Required. |
 | `-browser-token-ttl` | 10 min | Requested token lifetime; TURN REST mode caps it at the TURN credential lifetime. |
 
-The command also uses `HAMI_SFU_ROOM` (default `default`) and the configured HMAC key. Run it on a trusted host and protect its stdout: the token contains short-lived TURN credentials when TURN REST mode is enabled.
+The command uses the selected room and configured HMAC key. Run it on a
+trusted host and protect its stdout: the token contains short-lived TURN
+credentials when TURN REST mode is enabled. `-token-room` and
+`-browser-token-room` can name any active room hosted by the process.
 
 Browser publisher tokens include both `publish` and `subscribe` roles so the
 streamer page can use room events and chat. Viewer tokens grant `subscribe`
@@ -100,7 +113,8 @@ only.
 |---|---|
 | `HAMI_SFU_HMAC_KEY_FILE` | Path to a file holding the HMAC key. Preferred. File should be `0600`. |
 | `HAMI_SFU_HMAC_KEY` | The HMAC key itself. Set only one of this and the file. |
-| `HAMI_SFU_ROOM` | The room this server process serves. Default `default`. |
+| `HAMI_SFU_ROOM` | Default room created at startup. Default `default`. |
+| `HAMI_ADMIN_KEY` | Optional bearer secret for room-management APIs; minimum 32 bytes. |
 | `HAMI_SFU_TURN_URL` | TURN URL clients use. Default `turn:127.0.0.1:3478`. |
 | `HAMI_SFU_TURN_USERNAME` | TURN username. |
 | `HAMI_SFU_TURN_PASSWORD` | TURN password. |

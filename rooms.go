@@ -1,15 +1,8 @@
-// Cluster C §9.2, §9.6, §9.7, §9.8 + §8.3 layer-switch gate.
+// The room manager owns the live room registry and per-room media runtimes.
+// The participant/profile model below remains a separate domain model; the
+// signaling runtime owns the active Pion peers and router state.
 //
-// 9.2 Room model: rooms hold participants; participants publish and
-// subscribe to tracks; each room has its own profile (6.1 ladder).
-// This is implemented as a NEW room model BEHIND the existing
-// single-room behaviour: the existing global router in main.go is
-// untouched (the 117-test suite must not break), and RoomManager is
-// the model the new signaling/admin/webhook paths use. What remains
-// (recorded in docs/cluster-c-results.md §9.2): migrating the live
-// router's publish/subscribe paths onto RoomManager — a refactor that
-// touches main.go's hot path and is owed as a follow-up, not smuggled
-// in here.
+// Cluster C §9.6, §9.7, §9.8 + §8.3 layer-switch gate:
 //
 // 9.6 Session resume: a dropped client rejoins with its state inside
 // the agreed window (60 s, matching audioReconnectWindow = 1 min in
@@ -86,16 +79,46 @@ type room struct {
 	tracks       map[string]*roomTrack
 	subscribers  map[string]map[string]bool // trackID -> participantID set
 	createdAt    time.Time
+
+	runtime       *m7hRemoteSFUServer
+	lifecycleMu   sync.Mutex
+	activeOps     int
+	closing       bool
+	drained       chan struct{}
+	drainOnce     sync.Once
+	shutdownOnce  sync.Once
+	shutdownError error
 }
 
 // roomManager holds all rooms on a node (bounded by maxRoomsPerNode, §8.4).
 type roomManager struct {
-	mu    sync.Mutex
-	rooms map[string]*room
+	mu       sync.RWMutex
+	rooms    map[string]*room
+	creating map[string]struct{}
+	deleting map[string]struct{}
+	maxRooms int
+	factory  func(string) (*m7hRemoteSFUServer, error)
+	closing  bool
+	created  *sync.Cond
 }
 
 func newRoomManager() *roomManager {
-	return &roomManager{rooms: map[string]*room{}}
+	return newRoomManagerWithRuntime(nil, maxRoomsPerNode)
+}
+
+func newRoomManagerWithRuntime(factory func(string) (*m7hRemoteSFUServer, error), maxRooms int) *roomManager {
+	if maxRooms <= 0 || maxRooms > maxRoomsPerNode {
+		maxRooms = maxRoomsPerNode
+	}
+	manager := &roomManager{
+		rooms:    map[string]*room{},
+		creating: map[string]struct{}{},
+		deleting: map[string]struct{}{},
+		maxRooms: maxRooms,
+		factory:  factory,
+	}
+	manager.created = sync.NewCond(&manager.mu)
+	return manager
 }
 
 // createRoom creates a room with its own profile. The codec is
@@ -104,6 +127,10 @@ func (m *roomManager) createRoom(name, codec string, cfg profileConfig) (*room, 
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("room name is required")
 	}
+	if name != strings.TrimSpace(name) || name == "." || name == ".." ||
+		strings.ContainsAny(name, "/\\") || len(name) > 128 {
+		return nil, errors.New("room name must be a single path segment of at most 128 characters")
+	}
 	if _, err := codecForRoom(name, codec); err != nil {
 		return nil, err
 	}
@@ -111,13 +138,42 @@ func (m *roomManager) createRoom(name, codec string, cfg profileConfig) (*room, 
 		return nil, fmt.Errorf("room %q profile invalid: %w", name, err)
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if err := validateRoomsPerNode(len(m.rooms)); err != nil {
-		return nil, err
+	if m.closing {
+		m.mu.Unlock()
+		return nil, errors.New("room manager is closing")
 	}
 	if _, exists := m.rooms[name]; exists {
+		m.mu.Unlock()
 		return nil, fmt.Errorf("room %q already exists", name)
 	}
+	if _, exists := m.creating[name]; exists {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("room %q is already being created", name)
+	}
+	if _, exists := m.deleting[name]; exists {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("room %q is being deleted", name)
+	}
+	if len(m.rooms)+len(m.creating)+len(m.deleting) >= m.maxRooms {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("room limit reached: max %d rooms", m.maxRooms)
+	}
+	m.creating[name] = struct{}{}
+	m.mu.Unlock()
+
+	var runtime *m7hRemoteSFUServer
+	if m.factory != nil {
+		var err error
+		runtime, err = m.factory(name)
+		if err != nil {
+			m.mu.Lock()
+			delete(m.creating, name)
+			m.created.Broadcast()
+			m.mu.Unlock()
+			return nil, fmt.Errorf("create room %q media runtime: %w", name, err)
+		}
+	}
+
 	r := &room{
 		Name:         name,
 		Profile:      cfg,
@@ -125,15 +181,40 @@ func (m *roomManager) createRoom(name, codec string, cfg profileConfig) (*room, 
 		tracks:       map[string]*roomTrack{},
 		subscribers:  map[string]map[string]bool{},
 		createdAt:    time.Now(),
+		runtime:      runtime,
+		drained:      make(chan struct{}),
+	}
+	if runtime != nil && runtime.parent != nil && runtime.parent.onRoomCreated != nil {
+		runtime.parent.onRoomCreated(name)
+	}
+	m.mu.Lock()
+	delete(m.creating, name)
+	m.created.Broadcast()
+	if m.closing {
+		m.mu.Unlock()
+		var closeErr error
+		if runtime != nil {
+			closeErr = runtime.closeRoom()
+		}
+		return nil, errors.Join(errors.New("room manager is closing"), closeErr)
+	}
+	if _, exists := m.rooms[name]; exists {
+		m.mu.Unlock()
+		duplicateErr := fmt.Errorf("room %q already exists", name)
+		if runtime != nil {
+			duplicateErr = errors.Join(duplicateErr, runtime.closeRoom())
+		}
+		return nil, duplicateErr
 	}
 	m.rooms[name] = r
+	m.mu.Unlock()
 	return r, nil
 }
 
 // getRoom returns a room by name.
 func (m *roomManager) getRoom(name string) (*room, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	r, ok := m.rooms[name]
 	return r, ok
 }
@@ -141,8 +222,8 @@ func (m *roomManager) getRoom(name string) (*room, bool) {
 // listRooms returns room names in creation order (map order is not
 // stable; callers sort if they need determinism).
 func (m *roomManager) listRooms() []string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	out := make([]string, 0, len(m.rooms))
 	for name := range m.rooms {
 		out = append(out, name)
@@ -153,12 +234,91 @@ func (m *roomManager) listRooms() []string {
 // deleteRoom removes a room and all its participants/tracks.
 func (m *roomManager) deleteRoom(name string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.rooms[name]; !ok {
+	r, ok := m.rooms[name]
+	if !ok {
+		m.mu.Unlock()
 		return fmt.Errorf("room %q does not exist", name)
 	}
+	r.beginClose()
 	delete(m.rooms, name)
-	return nil
+	m.deleting[name] = struct{}{}
+	m.mu.Unlock()
+	err := r.shutdown()
+	m.mu.Lock()
+	delete(m.deleting, name)
+	m.created.Broadcast()
+	m.mu.Unlock()
+	return err
+}
+
+func (m *roomManager) closeAll() error {
+	m.mu.Lock()
+	m.closing = true
+	for len(m.creating) != 0 || len(m.deleting) != 0 {
+		m.created.Wait()
+	}
+	rooms := make([]*room, 0, len(m.rooms))
+	for _, r := range m.rooms {
+		r.beginClose()
+		rooms = append(rooms, r)
+	}
+	m.rooms = make(map[string]*room)
+	m.mu.Unlock()
+
+	var errs []error
+	for _, r := range rooms {
+		if err := r.shutdown(); err != nil {
+			errs = append(errs, fmt.Errorf("close room %q: %w", r.Name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (r *room) acquireRuntime() (*m7hRemoteSFUServer, func(), error) {
+	r.lifecycleMu.Lock()
+	if r.closing {
+		r.lifecycleMu.Unlock()
+		return nil, nil, fmt.Errorf("room %q is closing", r.Name)
+	}
+	if r.runtime == nil {
+		r.lifecycleMu.Unlock()
+		return nil, nil, fmt.Errorf("room %q has no SFU runtime", r.Name)
+	}
+	r.activeOps++
+	r.lifecycleMu.Unlock()
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			r.lifecycleMu.Lock()
+			r.activeOps--
+			if r.closing && r.activeOps == 0 {
+				r.drainOnce.Do(func() { close(r.drained) })
+			}
+			r.lifecycleMu.Unlock()
+		})
+	}
+	return r.runtime, release, nil
+}
+
+func (r *room) beginClose() {
+	r.lifecycleMu.Lock()
+	r.closing = true
+	if r.activeOps == 0 {
+		r.drainOnce.Do(func() { close(r.drained) })
+	}
+	r.lifecycleMu.Unlock()
+}
+
+func (r *room) shutdown() error {
+	r.beginClose()
+	<-r.drained
+	r.shutdownOnce.Do(func() {
+		if r.runtime != nil {
+			r.shutdownError = r.runtime.closeRoom()
+		}
+	})
+	return r.shutdownError
 }
 
 // join adds a participant to a room.

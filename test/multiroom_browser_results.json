@@ -1,0 +1,128 @@
+{
+  "S4": {
+    "pass": true,
+    "publishers": 1,
+    "viewerMemberTiles": 1
+  },
+  "S5": {
+    "pass": true,
+    "toggleCount": 10,
+    "statsBefore": {
+      "active_rooms": 2,
+      "publishers": 1,
+      "subscribers": 0,
+      "tracks": 2,
+      "subscriptions": 0,
+      "rooms": [
+        {
+          "room_id": "demo",
+          "publishers": 1,
+          "subscribers": 0,
+          "tracks": 2,
+          "subscriptions": 0
+        },
+        {
+          "room_id": "isolated",
+          "publishers": 0,
+          "subscribers": 0,
+          "tracks": 0,
+          "subscriptions": 0
+        }
+      ]
+    },
+    "statsAfter": {
+      "active_rooms": 2,
+      "publishers": 1,
+      "subscribers": 1,
+      "tracks": 2,
+      "subscriptions": 1,
+      "rooms": [
+        {
+          "room_id": "demo",
+          "publishers": 1,
+          "subscribers": 1,
+          "tracks": 2,
+          "subscriptions": 1
+        },
+        {
+          "room_id": "isolated",
+          "publishers": 0,
+          "subscribers": 0,
+          "tracks": 0,
+          "subscriptions": 0
+        }
+      ]
+    }
+  },
+  "S6": {
+    "pass": true,
+    "shareStatus": "Status: Screen sharing active (replaceTrack)",
+    "returnStatus": "Status: Returned to camera (replaceTrack)"
+  },
+  "S8": {
+    "pass": true,
+    "livePublishersSeen": 2
+  },
+  "S9": {
+    "pass": true,
+    "tileCount": 2,
+    "focusWorked": true,
+    "unfocusWorked": true
+  },
+  "S13": {
+    "pass": true,
+    "roomA": {
+      "members": [
+        "streamer-1",
+        "streamer-2"
+      ],
+      "videoReceived": true,
+      "stats": {
+        "room_id": "demo",
+        "publishers": 2,
+        "subscribers": 2,
+        "tracks": 4,
+        "subscriptions": 2
+      }
+    },
+    "roomB": {
+      "members": [
+        "streamer-isolated"
+      ],
+      "videoReceived": true,
+      "publisherConnected": true,
+      "stats": {
+        "room_id": "isolated",
+        "publishers": 1,
+        "subscribers": 1,
+        "tracks": 2,
+        "subscriptions": 1
+      }
+    }
+  },
+  "S10": {
+    "pass": true,
+    "chatDelivered": true,
+    "longTextRejected400": true,
+    "rateLimit429": true
+  },
+  "S7": {
+    "pass": true,
+    "demoPublishers": 1,
+    "processPublishers": 2,
+    "viewerTiles": 1
+  },
+  "S11": {
+    "pass": true,
+    "stopLiveState": "idle",
+    "finalState": "left"
+  },
+  "S12": {
+    "pass": true,
+    "baseCommit": "a3a49565e2f3881eec0859edbd15def3fc482d5c",
+    "binaryPath": "/tmp/hami-media-multiroom-e2e",
+    "sourceWorkingTree": "includes current uncommitted changes",
+    "chromePath": "/Users/nirojpaudyal/Library/Caches/ms-playwright/chromium-1243/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    "completedAt": "2026-12-01T21:45:12.300Z"
+  }
+}

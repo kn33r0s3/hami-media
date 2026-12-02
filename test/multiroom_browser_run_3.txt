@@ -1,0 +1,195 @@
+Starting E2E tests for S4 - S14...
+Tokens minted.
+[server] heap memory limit: hardened to 4000000000 bytes (no GOMEMLIMIT env)
+hami SFU egress shards: count=0
+serve: listening on 127.0.0.1:8095, defaultRoom=demo maxRooms=1024 auth=on
+[server] hami SFU egress shards: count=0
+Tabs opened. Running test scenarios...
+--- Testing S4: Streamer Go Live ---
+[server] 2026/12/02 03:34:06 OnTrack publisher=streamer-1 kind=audio id=ea783660-66c5-468f-a244-61813fd12513 streamID=-
+[server] 2026/12/02 03:34:06 OnTrack publisher=streamer-1 kind=video id=2de113e8-0286-4176-87fd-f1eb15d50f49 streamID=-
+Streamer 1 status: Status: LIVE — media path connected. Server stats: {
+  active_rooms: 2,
+  publishers: 1,
+  subscribers: 0,
+  tracks: 2,
+  subscriptions: 0,
+  rooms: [
+    {
+      room_id: 'demo',
+      publishers: 1,
+      subscribers: 0,
+      tracks: 2,
+      subscriptions: 0
+    },
+    {
+      room_id: 'isolated',
+      publishers: 0,
+      subscribers: 0,
+      tracks: 0,
+      subscriptions: 0
+    }
+  ]
+}
+S4 result: PASS
+--- Testing S5: Mute and Unmute without renegotiation ---
+S5 result: PASS
+--- Testing S6: Screen Share with replaceTrack ---
+S6 result: PASS
+--- Testing S8 & S9: Multi-streamer Presence, Grid, and Focus ---
+[server] 2026/12/02 03:34:14 OnTrack publisher=streamer-2 kind=audio id=3ad12e70-110a-4e4c-bf23-deb5e26bfdba streamID=-
+[server] 2026/12/02 03:34:14 OnTrack publisher=streamer-2 kind=video id=71813865-3a47-4469-a1d6-a15448f5f432 streamID=-
+S8 & S9 result: PASS
+--- Testing S13: Concurrent media and isolation across two rooms ---
+[server] 2026/12/02 03:34:16 OnTrack publisher=streamer-isolated kind=audio id=e0cfed8a-6110-4bec-95ac-9e8817b89c6a streamID=-
+[server] 2026/12/02 03:34:16 OnTrack publisher=streamer-isolated kind=video id=02c16709-bc76-4790-982a-8274de1749f7 streamID=-
+S13 result: PASS
+--- Testing S14: Room-local publisher admission isolation ---
+S14 result: PASS
+--- Testing S10: Chat delivery, length limit, rate limit ---
+S10 result: PASS
+--- Testing S7 & S11: Stop live without leaving & State Machine transitions ---
+S7 result: PASS
+S11 result: PASS
+Saved browser results to: test/multiroom_browser_results-2026-12-01T21-49-04-114Z.json
+=== ALL TEST RESULTS ===
+{
+  "S4": {
+    "pass": true,
+    "publishers": 1,
+    "viewerMemberTiles": 1
+  },
+  "S5": {
+    "pass": true,
+    "toggleCount": 10,
+    "statsBefore": {
+      "active_rooms": 2,
+      "publishers": 1,
+      "subscribers": 0,
+      "tracks": 2,
+      "subscriptions": 0,
+      "rooms": [
+        {
+          "room_id": "demo",
+          "publishers": 1,
+          "subscribers": 0,
+          "tracks": 2,
+          "subscriptions": 0
+        },
+        {
+          "room_id": "isolated",
+          "publishers": 0,
+          "subscribers": 0,
+          "tracks": 0,
+          "subscriptions": 0
+        }
+      ]
+    },
+    "statsAfter": {
+      "active_rooms": 2,
+      "publishers": 1,
+      "subscribers": 2,
+      "tracks": 2,
+      "subscriptions": 2,
+      "rooms": [
+        {
+          "room_id": "demo",
+          "publishers": 1,
+          "subscribers": 2,
+          "tracks": 2,
+          "subscriptions": 2
+        },
+        {
+          "room_id": "isolated",
+          "publishers": 0,
+          "subscribers": 0,
+          "tracks": 0,
+          "subscriptions": 0
+        }
+      ]
+    }
+  },
+  "S6": {
+    "pass": true,
+    "shareStatus": "Status: Screen sharing active (replaceTrack)",
+    "returnStatus": "Status: Returned to camera (replaceTrack)"
+  },
+  "S8": {
+    "pass": true,
+    "livePublishersSeen": 2
+  },
+  "S9": {
+    "pass": true,
+    "tileCount": 2,
+    "focusWorked": true,
+    "unfocusWorked": true
+  },
+  "S13": {
+    "pass": true,
+    "roomA": {
+      "members": [
+        "streamer-1",
+        "streamer-2"
+      ],
+      "audioReceived": true,
+      "videoReceived": true,
+      "stats": {
+        "room_id": "demo",
+        "publishers": 2,
+        "subscribers": 4,
+        "tracks": 4,
+        "subscriptions": 4
+      }
+    },
+    "roomB": {
+      "members": [
+        "streamer-isolated"
+      ],
+      "audioReceived": true,
+      "videoReceived": true,
+      "publisherConnected": true,
+      "stats": {
+        "room_id": "isolated",
+        "publishers": 1,
+        "subscribers": 2,
+        "tracks": 2,
+        "subscriptions": 2
+      }
+    }
+  },
+  "S14": {
+    "pass": true,
+    "publisherRejected": true,
+    "demoRoomPublishers": 2,
+    "isolatedRoomPublishers": 1,
+    "isolatedRoomAudioHealthy": true,
+    "isolatedRoomVideoHealthy": true
+  },
+  "S10": {
+    "pass": true,
+    "chatDelivered": true,
+    "longTextRejected400": true,
+    "rateLimit429": true
+  },
+  "S7": {
+    "pass": true,
+    "demoPublishers": 1,
+    "processPublishers": 2,
+    "viewerTiles": 1
+  },
+  "S11": {
+    "pass": true,
+    "stopLiveState": "idle",
+    "finalState": "left"
+  },
+  "S12": {
+    "pass": true,
+    "baseCommit": "a3a49565e2f3881eec0859edbd15def3fc482d5c",
+    "binaryPath": "/tmp/hami-media-multiroom-e2e",
+    "sourceWorkingTree": "includes current uncommitted changes",
+    "chromePath": "/Users/nirojpaudyal/Library/Caches/ms-playwright/chromium-1243/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    "resultsPath": "test/multiroom_browser_results-2026-12-01T21-49-04-114Z.json",
+    "completedAt": "2026-12-01T21:49:20.391Z"
+  }
+}
+[server] serve: shutting down...

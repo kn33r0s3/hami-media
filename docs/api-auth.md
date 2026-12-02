@@ -17,7 +17,9 @@ The payload is JSON:
 {"room": "default", "roles": ["publish", "subscribe"], "sub": "alice", "exp": 1790000000, "iat": 1789996400}
 ```
 
-- `room`: the one room this server process serves.
+- `room`: the room this token grants access to. A process may host multiple
+  rooms; every request selects the token's room, and an explicit `room_id`
+  must match it.
 - `roles`: a subset of `["publish", "subscribe"]`.
 - `sub`: the client identity. The request ID must match it.
 - `exp`: expiry as unix seconds. The token is rejected at or after `exp`. No clock-skew allowance.
@@ -30,7 +32,10 @@ export HAMI_SFU_HMAC_KEY_FILE=/path/to/hmac-key.txt
 ./hami-media -mode mint-token -token-subject alice -token-ttl 1h
 ```
 
-The key comes from `HAMI_SFU_HMAC_KEY_FILE` (preferred, file `0600`) or `HAMI_SFU_HMAC_KEY`. Set only one. Minimum 32 characters. The key is never printed or logged. The room comes from `HAMI_SFU_ROOM` (default `default`).
+The key comes from `HAMI_SFU_HMAC_KEY_FILE` (preferred, file `0600`) or
+`HAMI_SFU_HMAC_KEY`. Set only one. Minimum 32 characters. The key is never
+printed or logged. The default room comes from `HAMI_SFU_ROOM` (default
+`default`); browser tokens for other rooms must name that room explicitly.
 
 ## Endpoints
 

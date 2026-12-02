@@ -7,9 +7,9 @@ Independent review (by someone who did not write it) is still owed.
 
 ## What hami-media is
 
-A small WebRTC video forwarding server: one publisher streams live
-video; the server copies it to every viewer in one room. It runs as
-one process (or one process per cell in sharded scale proofs). No
+A WebRTC forwarding server that can host multiple isolated rooms in one
+long-lived process. Each room has its own router, publisher/viewer maps,
+tracks, and subscriptions; process-wide admission limits are shared. No
 cloud service is needed. H.264 only; Opus audio on the audio rung.
 
 ## Components (all in this repo)
@@ -24,10 +24,38 @@ cloud service is needed. H.264 only; Opus audio on the audio rung.
 | Subscriber queues | `main.go` (`sfuSubscription`, `enqueueRTP`) | Per-viewer bounded queues with shared-payload packet copies from `rtpPacketCopyPool`; drops oldest on full, counts drops once |
 | Audio mixer | `main.go` (`startAudioRTPMixer`) | In-process Opus mixing for the audio rung |
 | Auth | `auth.go` | HMAC-SHA256 join tokens (room, identity, roles, expiry); key >= 32 bytes from file (0600) or env; never logged. DONE (job 8.2) |
+| Room manager | `rooms.go`, `room_runtime.go` | Concurrent room registry, per-room media runtimes, lifecycle leases, and process-wide publisher/subscriber admission. |
 | TURN | `turn.go` | Built-in TURN server with time-limited credentials; password file 0600-checked |
 | Capacity detector | `capacity.go` + `platform_*.go` | Reads the device (cores, RAM, swap, disk, NICs) and recommends max publishers/viewers from measured anchors, scaled down for weaker machines |
 | Metrics | `main.go` (`/metrics`) | Prometheus `hami_sfu_rtp_*` metrics; loopback-only endpoint |
 | Latency / scoring | `latency.go` | Per-viewer latency stats, strict vs dissolve scoring, stall gate (p99-median > 50 ms, proven vs CPU starvation only) |
+
+## Room isolation and lifecycle
+
+The room manager owns room creation, lookup, and deletion. It reserves IDs
+during concurrent creation and prevents an ID from being recreated until the
+old runtime has drained and closed. Requests acquire a room lease before
+touching its runtime; deletion rejects new operations, waits for active
+operations, then closes the room router and clears room-scoped browser state.
+The default room is created at startup for compatibility. Browser and M7-H
+signaling select a room explicitly or, for older browser clients, use the
+token's room claim.
+
+Each room has a distinct SFU router and publisher/viewer state. A signed
+token is checked for its room, role, and identity before a room runtime is
+selected. Process-wide publisher and subscriber admission counters are
+reserved on join and released on leave, failed setup, cleanup, and room
+closure. The shared Pion API and configured ICE UDP muxes are transport
+resources; media track registries and forwarding queues are not shared
+between rooms. Packet forwarding does not take a process-wide room-manager
+lock.
+
+The configured room-count ceiling is an operational guard, not a measured
+capacity claim. An empty-room runtime smoke test reached 100 rooms, and a
+race-detector test exercised concurrent create/join/leave/delete across 64
+rooms. A headless-browser check verified concurrent synthetic audio/video in
+two isolated rooms. These results do not establish a safe production capacity
+or sustained noisy-neighbor behavior; see `docs/known-limitations.md`.
 
 ## Data flow (video)
 
@@ -51,8 +79,7 @@ mapping is open, job 2.6).
 
 ## What is NOT in this architecture (open jobs)
 
-- No room model (single global router; job 9.2), no multi-node
-  (§11), no packager (§13.1), no supported SDKs (§10), no public
+- No multi-node (§11), no packager (§13.1), no supported SDKs (§10), no public
   signaling API or wired request-rate middleware (8.5), no fuzz
   targets (8.6). The M7-H signaling routes are internal loopback
   endpoints only. See `docs/known-limitations.md`.
