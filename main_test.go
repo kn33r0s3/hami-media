@@ -2687,7 +2687,6 @@ func TestVideoFrameAssemblerLateRetransmitCompletesOnRetransmitArrival(t *testin
 	}
 }
 
-
 func TestHamiMediaCoreSubcommandDispatch(t *testing.T) {
 	handled, err := runHamiCoreSubcommand([]string{"core", "help"})
 	if !handled {

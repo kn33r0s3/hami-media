@@ -325,7 +325,6 @@ func coreStaticCapabilitiesNotProbed() []coreCapability {
 	}
 }
 
-
 // runCoreGPUProbe is deliberately non-invasive on Linux until a supported
 // compute backend can be selected and verified. GPU inventory remains a
 // separate read-only capability observation; this command does not infer
