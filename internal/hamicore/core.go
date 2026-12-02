@@ -364,10 +364,23 @@ type coreModeComparison struct {
 	TailLatencyIncreased bool    `json:"tail_latency_increased"`
 }
 
+type coreMetricDelta struct {
+	Mode                    string  `json:"mode"`
+	Metric                  string  `json:"metric"`
+	BaselineValue           float64 `json:"baseline_value"`
+	CurrentValue            float64 `json:"current_value"`
+	Delta                  float64 `json:"delta"`
+	PercentChange          float64 `json:"percent_change,omitempty"`
+	PercentChangeAvailable bool    `json:"percent_change_available"`
+	Direction              string  `json:"direction"`
+}
+
 type coreEvaluation struct {
 	AlgorithmVersion string               `json:"algorithm_version"`
 	Status           string               `json:"status"`
 	Interpretation   string               `json:"interpretation"`
+	BaselineEventID  string               `json:"baseline_event_id,omitempty"`
+	MetricDeltas     []coreMetricDelta    `json:"metric_deltas,omitempty"`
 	Comparisons      []coreModeComparison `json:"comparisons,omitempty"`
 	Limitations      []string             `json:"limitations"`
 }
@@ -2346,9 +2359,9 @@ func discoverCoreNextExperiment(events []coreLedgerEvent) (coreDiscoveredQuestio
 
 func evaluateEvolvedEvidence(events []coreLedgerEvent, current coreExperimentResult, currentEventID string) coreEvaluation {
 	evaluation := coreEvaluation{
-		AlgorithmVersion: "hami-core-discovery/v1.1",
+		AlgorithmVersion: "hami-core-discovery/v1.2",
 		Status:           "inconclusive",
-		Limitations:      []string{"Local loopback result only", "No production defaults changed"},
+		Limitations:      []string{"Local loopback result only", "No production defaults changed", "Metric deltas are descriptive and do not establish causation"},
 	}
 	if current.Status != "passed" {
 		evaluation.Status = "failed"
@@ -2356,6 +2369,7 @@ func evaluateEvolvedEvidence(events []coreLedgerEvent, current coreExperimentRes
 		return evaluation
 	}
 	var baseline *coreExperimentResult
+	var baselineEventID string
 	for _, event := range events {
 		if event.EventType != "experiment_result" {
 			continue
@@ -2364,30 +2378,65 @@ func evaluateEvolvedEvidence(events []coreLedgerEvent, current coreExperimentRes
 		if json.Unmarshal(event.Payload, &result) != nil {
 			continue
 		}
-		if current.CandidateID == "evolved-q128-v22-r10ms" && result.CandidateID == "one-slow-q64" {
-			baseline = &result
-		}
-		if current.CandidateID == "evolved-q64-v22-r10ms" && result.CandidateID == "one-slow-q64" {
-			baseline = &result
-		}
-		if current.CandidateID == "evolved-q128-p2-v22-r5ms" && result.CandidateID == "evolved-q128-v22-r10ms" {
-			baseline = &result
+		matched := (current.CandidateID == "evolved-q128-v22-r10ms" || current.CandidateID == "evolved-q64-v22-r10ms") && result.CandidateID == "one-slow-q64" ||
+			current.CandidateID == "evolved-q128-p2-v22-r5ms" && result.CandidateID == "evolved-q128-v22-r10ms"
+		if matched && result.Status == "passed" {
+			copy := result
+			baseline = &copy
+			baselineEventID = event.EventID
 		}
 	}
 	if baseline == nil {
-		evaluation.Interpretation = "No matched prior result was available for transfer comparison."
+		evaluation.Interpretation = "No successful matched prior result was available for transfer comparison."
 		return evaluation
 	}
-	directDropsChanged := current.Direct.MedianQueueDrops != baseline.Direct.MedianQueueDrops
-	shardedDropsChanged := current.Sharded.MedianQueueDrops != baseline.Sharded.MedianQueueDrops
-	directTailChanged := current.Direct.MedianWorstP95MS != baseline.Direct.MedianWorstP95MS
-	shardedTailChanged := current.Sharded.MedianWorstP95MS != baseline.Sharded.MedianWorstP95MS
-	if directDropsChanged || shardedDropsChanged || directTailChanged || shardedTailChanged {
+	evaluation.BaselineEventID = baselineEventID
+	appendDelta := func(mode, metric string, before, after float64) {
+		delta := after - before
+		item := coreMetricDelta{
+			Mode: mode, Metric: metric, BaselineValue: before, CurrentValue: after,
+			Delta: delta, Direction: "unchanged",
+		}
+		if delta > 0 {
+			item.Direction = "increased"
+		} else if delta < 0 {
+			item.Direction = "decreased"
+		}
+		if before != 0 {
+			item.PercentChange = delta / math.Abs(before) * 100
+			item.PercentChangeAvailable = true
+		}
+		evaluation.MetricDeltas = append(evaluation.MetricDeltas, item)
+	}
+	for _, mode := range []struct {
+		name string
+		old  coreArmSummary
+		new  coreArmSummary
+	}{
+		{name: "direct", old: baseline.Direct, new: current.Direct},
+		{name: "sharded", old: baseline.Sharded, new: current.Sharded},
+	} {
+		appendDelta(mode.name, "median_queue_drops", mode.old.MedianQueueDrops, mode.new.MedianQueueDrops)
+		appendDelta(mode.name, "worst_viewer_p95_ms", mode.old.MedianWorstP95MS, mode.new.MedianWorstP95MS)
+		appendDelta(mode.name, "healthy_viewer_p95_ms", mode.old.MedianHealthyP95MS, mode.new.MedianHealthyP95MS)
+		appendDelta(mode.name, "slow_viewer_p95_ms", mode.old.MedianSlowP95MS, mode.new.MedianSlowP95MS)
+		appendDelta(mode.name, "go_user_cpu_seconds", mode.old.MedianGoCPUSeconds, mode.new.MedianGoCPUSeconds)
+		appendDelta(mode.name, "allocated_bytes", float64(mode.old.MedianAllocatedBytes), float64(mode.new.MedianAllocatedBytes))
+		appendDelta(mode.name, "peak_goroutines", mode.old.MedianPeakGoroutines, mode.new.MedianPeakGoroutines)
+	}
+	changed := false
+	for _, delta := range evaluation.MetricDeltas {
+		if delta.Delta != 0 {
+			changed = true
+			break
+		}
+	}
+	if changed {
 		evaluation.Status = "measured"
-		evaluation.Interpretation = "The evolved workload measurably changed at least one queue-drop or tail-latency dimension relative to its matched prior evidence."
+		evaluation.Interpretation = "The evolved workload produced explicit per-mode deltas for queue drops, viewer tail latency, CPU, allocation, and goroutine measurements against the latest successful matched baseline. Direction and magnitude are retained; improvement is not assumed."
 	} else {
 		evaluation.Status = "not_measured"
-		evaluation.Interpretation = "The evolved workload did not distinguish queue drops or worst-viewer tail latency from the prior result."
+		evaluation.Interpretation = "The evolved workload did not distinguish any recorded queue, latency, CPU, allocation, or goroutine metric from the matched baseline."
 	}
 	evaluation.Limitations = append(evaluation.Limitations, "Comparison event "+currentEventID+" is synthetic loopback evidence.")
 	return evaluation
