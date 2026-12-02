@@ -344,6 +344,57 @@ func TestCoreDiscoveryUsesFailedResultToConstructFanoutFallback(t *testing.T) {
 	}
 }
 
+func TestCoreEvaluationRetainsPerModeMetricDeltas(t *testing.T) {
+	baseline := coreExperimentResult{
+		Status: "passed", CandidateID: "one-slow-q64",
+		Direct: coreArmSummary{MedianQueueDrops: 10, MedianWorstP95MS: 8, MedianHealthyP95MS: 3, MedianSlowP95MS: 8, MedianGoCPUSeconds: 1, MedianAllocatedBytes: 1000, MedianPeakGoroutines: 20},
+		Sharded: coreArmSummary{MedianQueueDrops: 2, MedianWorstP95MS: 5, MedianHealthyP95MS: 2, MedianSlowP95MS: 5, MedianGoCPUSeconds: 0.8, MedianAllocatedBytes: 900, MedianPeakGoroutines: 18},
+	}
+	encoded, err := json.Marshal(baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := []coreLedgerEvent{{EventID: "baseline-event", EventType: "experiment_result", Payload: encoded}}
+	current := coreExperimentResult{
+		Status: "passed", CandidateID: "evolved-q128-v22-r10ms",
+		Direct: coreArmSummary{MedianQueueDrops: 4, MedianWorstP95MS: 11, MedianHealthyP95MS: 4, MedianSlowP95MS: 11, MedianGoCPUSeconds: 1.2, MedianAllocatedBytes: 1200, MedianPeakGoroutines: 22},
+		Sharded: coreArmSummary{MedianQueueDrops: 1, MedianWorstP95MS: 6, MedianHealthyP95MS: 2.5, MedianSlowP95MS: 6, MedianGoCPUSeconds: 0.9, MedianAllocatedBytes: 950, MedianPeakGoroutines: 19},
+	}
+	got := evaluateEvolvedEvidence(events, current, "current-event")
+	if got.Status != "measured" || got.BaselineEventID != "baseline-event" {
+		t.Fatalf("evaluation status/baseline = %q/%q", got.Status, got.BaselineEventID)
+	}
+	if len(got.MetricDeltas) != 14 {
+		t.Fatalf("metric delta count = %d, want 14", len(got.MetricDeltas))
+	}
+	find := func(mode, metric string) coreMetricDelta {
+		t.Helper()
+		for _, delta := range got.MetricDeltas {
+			if delta.Mode == mode && delta.Metric == metric {
+				return delta
+			}
+		}
+		t.Fatalf("missing %s/%s delta", mode, metric)
+		return coreMetricDelta{}
+	}
+	queue := find("direct", "median_queue_drops")
+	if queue.Delta != -6 || queue.Direction != "decreased" || queue.PercentChange != -60 || !queue.PercentChangeAvailable {
+		t.Fatalf("direct queue delta = %+v", queue)
+	}
+	tail := find("direct", "worst_viewer_p95_ms")
+	if tail.Delta != 3 || tail.Direction != "increased" {
+		t.Fatalf("direct tail delta = %+v", tail)
+	}
+	zeroBaseline := find("sharded", "median_queue_drops")
+	if zeroBaseline.PercentChangeAvailable {
+		t.Fatalf("zero-baseline percent change should be unavailable: %+v", zeroBaseline)
+	}
+	healthy := find("sharded", "healthy_viewer_p95_ms")
+	if healthy.Direction != "increased" || healthy.Delta != 0.5 {
+		t.Fatalf("sharded healthy p95 delta = %+v", healthy)
+	}
+}
+
 func TestCoreMachineModelIncludesHumanAndApplicationRelationships(t *testing.T) {
 	observation := coreObservation{OS: "darwin", Architecture: "arm64", GoVersion: "go1.27.4"}
 	model := buildCoreMachineModel(observation, "event-000001")
