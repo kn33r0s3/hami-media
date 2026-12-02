@@ -28,6 +28,22 @@ application topology and built-in operator policy. The latter are explicitly
 marked preconfigured references, not Hami-discovered facts. This is not yet a
 general Hami Machine Representation or a conversational intent interpreter.
 
+## Quantitative experiment learning
+
+Evolution V2.1 keeps the original matched-baseline evaluation and adds
+per-mode metric deltas to each evolved-experiment evaluation. For the latest
+successful matched baseline, Core records direct and sharded changes in median
+queue drops, worst/healthy/slow-viewer p95, Go user CPU time, allocated bytes,
+and peak goroutines. Each delta retains its baseline value, current value,
+absolute change, direction, and percentage change when the baseline is
+non-zero. The baseline event ID is persisted for traceability.
+
+A metric changing is not automatically an improvement: fewer queue drops can
+coexist with higher tail latency or resource cost. Core records those trade-offs
+rather than collapsing them into a single success score. These measurements
+remain local loopback evidence and do not establish causation or production
+capacity.
+
 ## Benchmark authorization
 
 Discovery is read-only unless the caller passes
