@@ -59,6 +59,24 @@ def main() -> int:
             return 1
         if actual != expected:
             print("source manifest is stale", file=sys.stderr)
+            try:
+                actual_document = json.loads(actual)
+                expected_document = json.loads(expected)
+                actual_files = actual_document.get("files", {})
+                expected_files = expected_document.get("files", {})
+                if not isinstance(actual_files, dict) or not isinstance(expected_files, dict):
+                    raise TypeError("manifest files must be objects")
+                for path in sorted(expected_files.keys() - actual_files.keys()):
+                    print(f"  missing entry: {path}", file=sys.stderr)
+                for path in sorted(actual_files.keys() - expected_files.keys()):
+                    print(f"  unexpected entry: {path}", file=sys.stderr)
+                for path in sorted(actual_files.keys() & expected_files.keys()):
+                    if actual_files[path] != expected_files[path]:
+                        print(f"  hash mismatch: {path}", file=sys.stderr)
+                if actual_document.get("schema") != expected_document.get("schema"):
+                    print("  schema mismatch", file=sys.stderr)
+            except (json.JSONDecodeError, AttributeError, TypeError):
+                print("  existing manifest is not valid JSON with a files object", file=sys.stderr)
             return 1
         print("source manifest: PASS")
         return 0

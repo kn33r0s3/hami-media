@@ -224,7 +224,7 @@
     "scripts/release-check.sh": "0017ad44d97b82c084f6725bd84a52c8e15a5f47cb5753140e93de4f8daf1620",
     "scripts/share-demo.sh": "deca02084d30c8f1fa093cb125243acd65dd2525ed99b6e0b3a222d8ebf133e9",
     "scripts/soak.sh": "6e7db763a53b196eb741d4c14044ee88e004e74f2f442aa218dae76ad0c981b7",
-    "scripts/source-manifest.py": "1c221440b6d9c1d7c7f413b894de67c694ec6f78bd834498a0c14d60f841958c",
+    "scripts/source-manifest.py": "923dd75763de1fdde6164f682a84063594e9544aaad2c03004f97f34486d1364",
     "scripts/test-all.sh": "f7a2c0f09dcb0b6b4b1b12929e5e0cad4038a4a392e21a7ff0b944b0c781aa92",
     "scripts/test_load_test.py": "a82b903b472cabaa6b7bf7a398fe4fc5ea041fd4a3361829f30b106969a0302a",
     "scripts/test_source_manifest.py": "5a6deeacf955d95734f95f35f990fa74c04e6ca060bca3e1134e79d55781012b",
