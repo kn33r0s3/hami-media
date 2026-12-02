@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"net/http/httptest"
 	"os/exec"
@@ -65,19 +66,21 @@ func TestClusterDWHIPFFmpegEncoderAttempt(t *testing.T) {
 		"-f", "lavfi", "-i", "testsrc=duration=2:size=320x180:rate=15",
 		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "15", "-bf", "0",
 		"-f", "whip", srv.URL+"/whip/room-ffmpeg")
+	var ffmpegDiagnostics bytes.Buffer
+	cmd.Stderr = &ffmpegDiagnostics
 	// Run ffmpeg in the background; it will stall on ICE (VM UDP
 	// block) after the HTTP handshake. Give it 12 s, then kill it.
 	done := make(chan error, 1)
 	go func() { done <- cmd.Run() }()
 	select {
 	case err := <-done:
-		t.Logf("ffmpeg whip exited early: %v (offers=%d)", err, h.offerCount())
+		t.Logf("ffmpeg whip exited early: %v (offers=%d) stderr=%s", err, h.offerCount(), ffmpegDiagnostics.String())
 	case <-time.After(12 * time.Second):
 		_ = cmd.Process.Kill()
 		<-done
 		_ = ctxTimeout
 	}
 	if got := h.offerCount(); got < 1 {
-		t.Fatalf("ffmpeg WHIP encoder never completed an offer/answer handshake (offers=%d)", got)
+		t.Fatalf("ffmpeg WHIP encoder never completed an offer/answer handshake (offers=%d); ffmpeg stderr:\n%s", got, ffmpegDiagnostics.String())
 	}
 }
