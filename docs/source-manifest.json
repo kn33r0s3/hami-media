@@ -242,7 +242,7 @@
     "serve_browser_token_test.go": "d3193cd47ca23a101e098e942d2efeb0cb62f090fa7d2ab278a80a38a75f9c76",
     "serve_media_tracks_test.go": "9b37f8057599e0007f1ee672076a7996143f4c1cc2bec40d2f3f7f734fbc5ea4",
     "session_resume.go": "72cc2e336d785009126c8fc936a939dc907660a3a0308d8062ae0bc87bddf662",
-    "session_resume_test.go": "35357931393597226c0a925adab3e769cd07fa94e95b426de57e7e0626fdddf3",
+    "session_resume_test.go": "603724144066943462d1c4a69f893a2e8dfe11b08aadf43963739b84f1cd16de",
     "sfu_mux.go": "f2b487427f5fce18c4654895c0d0c2f50c1562ebde5e41aa2a81d1feee8e1c14",
     "sfu_mux_test.go": "52d698458dc75a0165e6c53fdf39b6ce33f967273bf6df2867a048352827806f",
     "signaling.go": "784cb767a33e86db5f940f497edcddf4699615822a46056a4a52cf193170e22d",
