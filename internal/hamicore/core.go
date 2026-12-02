@@ -365,10 +365,10 @@ type coreModeComparison struct {
 }
 
 type coreMetricDelta struct {
-	Mode                    string  `json:"mode"`
-	Metric                  string  `json:"metric"`
-	BaselineValue           float64 `json:"baseline_value"`
-	CurrentValue            float64 `json:"current_value"`
+	Mode                   string  `json:"mode"`
+	Metric                 string  `json:"metric"`
+	BaselineValue          float64 `json:"baseline_value"`
+	CurrentValue           float64 `json:"current_value"`
 	Delta                  float64 `json:"delta"`
 	PercentChange          float64 `json:"percent_change,omitempty"`
 	PercentChangeAvailable bool    `json:"percent_change_available"`
@@ -950,7 +950,7 @@ func runCoreEvolveCommand(args []string) error {
 	output.ExperimentResult = &result
 	output.ExperimentResultEventID = resultEvent.EventID
 	evaluation := evaluateEvolvedEvidence(events, result, resultEvent.EventID)
-	evaluationEvent, err := appendCoreEvent(*store, "experiment_evaluation", "hami-core-discovery/v1.1", evaluation)
+	evaluationEvent, err := appendCoreEvent(*store, "experiment_evaluation", "hami-core-discovery/v1.2", evaluation)
 	if err != nil {
 		return err
 	}
