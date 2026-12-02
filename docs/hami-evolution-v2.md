@@ -224,20 +224,18 @@ and recovery after long-duration overload were not measured.
 
 ## Safety
 
-Agent mode is bounded by:
+The legacy benchmark loop is available only as `core agent -mode benchmark`.
+It retains its explicit benchmark authorization, sanitized environment, and
+two-minute subprocess timeout. It is not an OS sandbox.
 
-- A minimum 1-second interval and maximum 1-hour interval.
-- A maximum 24 cycles.
-- A two-minute benchmark timeout.
-- A ten-minute per-candidate benchmark authorization.
-- Sanitized Go environment variables.
-- No production default changes.
-- No public exposure or firewall changes.
-- No firmware or unrestricted hardware actions.
+The default `core agent` mode is now source discovery. It is bounded to at most
+24 cycles, a configured runtime limit, and a per-experiment AST-interpreter
+budget. It does not execute repository functions natively. Neither mode changes
+production defaults, exposes a public listener, modifies source, communicates
+publicly, spends money, changes firewall configuration, or changes firmware.
 
-The agent reports investigation and persistence errors to its caller. It stops
-safely when no unattempted discovered benchmark remains or an action fails
-validation.
+Both modes report investigation and persistence errors explicitly. A failed
+experiment is retained and is not automatically repeated.
 
 ## LiveKit pinned setup
 
@@ -247,3 +245,83 @@ SHA-256 `1e9ee90ca301e1842b2887fc77cb122759756a9c8aeb4334ee91de3325ec43fb`.
 The setup is stored under `results/hami-livekit-v1.13.11/`. Execution remains
 blocked on this macOS/arm64 host because the pinned preregistered server is
 Linux/amd64. No LiveKit server or CLI was started.
+
+## Autonomous Discovery Engine V1
+
+`core discover` adds a source-derived discovery path to the existing Hami Core
+ledger. It scans at most 4,096 Go files, 1 MiB per file, and 64 MiB total,
+outside hidden, `vendor`, `node_modules`, and `results` directories. It records
+hash-pinned package, file, import, type,
+interface, function, and direct-call facts. Syntax-derived capability labels
+include nested iteration, allocation calls, map types, channel/goroutine use,
+and explicit lock operations. Every fact includes provenance, confidence,
+capture time, source hash where applicable, and a `REAL`, `TEST`, or `MOCK`
+class. The persisted graph is capped at 3,000 entities and 4,000 relations;
+truncation is reported in the inventory. Graph records are persisted as small
+ledger chunks followed by a hash-linked inventory summary, rather than one
+large JSONL event. Each cycle also records the existing host observer's
+measurements separately. Competing inferences use
+`HYPOTHESIS`; they are not stored as discoveries.
+
+The experiment generator currently recognizes pure functions with one `[]int`
+parameter and one `int` result that use a supported, bounded statement subset.
+It derives a scaling hypothesis from loop depth and branches, proposes input
+sizes and controls, records acceptance/rejection criteria and a resource
+budget, and compares interpreter step-count ratios. A supported baseline leads
+to a larger confirmation; a rejected or mixed result leads to a different
+deterministic input pattern. The follow-up cites the prior result event and
+updates hypothesis confidence.
+
+Execution requires `-authorize-safe-experiment`. The runner interprets a
+strictly allowlisted Go AST subset in process; it never compiles or invokes the
+inspected source. It limits each source file to 1 MiB, input length to 64,
+interpreter work to 100,000 steps per input, execution time to 250 ms, and the
+agent to 24 cycles. Unsupported functions are reported as source facts but are
+not executed. Failed attempts remain in the hash-chained ledger. `core agent`
+uses discovery mode by default; pass `-mode benchmark` to select the legacy
+benchmark flow.
+
+Example:
+
+```sh
+go run ./cmd/hami-core discover \
+  -root /path/to/source-tree \
+  -store /tmp/hami-discovery/knowledge.jsonl
+
+go run ./cmd/hami-core agent \
+  -mode discovery \
+  -root /path/to/source-tree \
+  -store /tmp/hami-discovery/knowledge.jsonl \
+  -count 2 -interval 1s \
+  -authorize-safe-experiment
+```
+
+The unfamiliar-capability integration test generates a random function
+identifier at runtime, discovers its source relationships, forms competing
+hypotheses, runs the restricted interpreter only after authorization, measures
+its step counts, records a discovery, selects a result-dependent confirmation,
+and verifies ledger recovery. An adversarial fixture with an `init` side effect
+and filesystem calls is rejected and never executed.
+
+On the current repository, a read-only scan covered 96 Go files and recorded
+2,901 entities, 4,000 relations (the configured cap), and 1,360 capabilities.
+It reported relation truncation and found no repository function eligible for
+the restricted interpreter, so it proposed and ran no repository experiment.
+A separate fresh-process run recovered the hash-linked ledger, resolved all
+85 referenced graph chunks, and reused the single inventory record.
+
+The random-fixture integration test was run with
+`go test ./internal/hamicore -run '^TestCoreAutonomousDiscoveryFindsAndLearnsUnfamiliarCapability$' -count=1 -v`.
+Its baseline interpreter steps for input lengths 8/16/32 were 439/1,639/6,343;
+the confirmation for 16/32/64 was 1,639/6,343/24,967. The observed adjacent
+ratios exceeded 3.7 in both runs, and the second experiment was selected from
+the first result after ledger recovery. These are interpreter work counts, not
+native execution timings. Raw test output and machine-scan ledgers from this
+verification were retained outside the source tree.
+
+Limitations are material: inventory is Go-AST based rather than type-resolved,
+dynamic or multi-language analysis; direct selector calls are not resolved to
+runtime implementations; the experiment subset is deliberately narrow; and
+step counts are measurements of Hami's interpreter, not native runtime
+performance, memory use, or production behavior. The mechanism is evidence-
+grounded discovery within this declared domain, not general intelligence.

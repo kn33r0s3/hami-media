@@ -474,6 +474,10 @@ func Run(args []string) error {
 		return runCoreEvolveCommand(args[1:])
 	case "investigate":
 		return runCoreInvestigateCommand(args[1:])
+	case "discover":
+		return runCoreDiscoverCommand(args[1:])
+	case "discovery-agent":
+		return runCoreDiscoveryAgentCommand(args[1:])
 	case "agent":
 		return runCoreAgentCommand(args[1:])
 	case "prepare-livekit":
@@ -495,11 +499,13 @@ func printHamiCoreUsage(out io.Writer) {
 	fmt.Fprintln(out, "  hami-media core cycle [-store PATH]")
 	fmt.Fprintln(out, "  hami-media core evolve [-store PATH]")
 	fmt.Fprintln(out, "  hami-media core investigate [-store PATH]")
-	fmt.Fprintln(out, "  hami-media core agent [-store PATH] [-interval 5m] [-count 1]")
+	fmt.Fprintln(out, "  hami-media core discover [-root PATH] [-store PATH] [-authorize-safe-experiment]")
+	fmt.Fprintln(out, "  hami-media core discovery-agent [-root PATH] [-store PATH] [-interval 1m] [-count 0] [-max-runtime 1h]")
+	fmt.Fprintln(out, "  hami-media core agent [-mode discovery|benchmark] [-root PATH] [-store PATH] [-interval 5m] [-count 1]")
 	fmt.Fprintln(out, "  hami-media core prepare-livekit [-output PATH]")
 	fmt.Fprintln(out, "  hami-media core probe-gpu [-store PATH]")
 	fmt.Fprintln(out, "  hami-media core verify [-store PATH]")
-	fmt.Fprintln(out, "A count of 0 keeps observe running until interrupted. Cycle actions are fixed and local.")
+	fmt.Fprintln(out, "A count of 0 keeps observe running until interrupted; discovery-agent stops on interruption, its runtime limit, or 24 cycles. Discovery experiments use a restricted AST interpreter and require explicit authorization.")
 }
 
 func runCoreObserveSFUCommand(args []string) error {
@@ -1635,6 +1641,10 @@ func runCoreAgentCommand(args []string) error {
 	store := fs.String("store", filepath.Join("results", "hami-core-v0", "knowledge.jsonl"), "versioned Hami knowledge ledger")
 	interval := fs.Duration("interval", 5*time.Minute, "sleep interval between agent cycles")
 	count := fs.Int("count", 1, "number of cycles (0 runs until interrupted; maximum 24)")
+	mode := fs.String("mode", "discovery", "agent mode: discovery or benchmark")
+	root := fs.String("root", "", "source tree to inspect in discovery mode")
+	maxRuntime := fs.Duration("max-runtime", time.Hour, "maximum continuous discovery runtime")
+	authorizeSafeExperiment := fs.Bool("authorize-safe-experiment", false, "authorize bounded source-only AST interpreter experiments")
 	authorizeLocalBenchmark := fs.Bool("authorize-local-benchmark", false, "authorize one repository-local Go benchmark per bounded cycle")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -1644,6 +1654,32 @@ func runCoreAgentCommand(args []string) error {
 	}
 	if *count < 0 || *count > 24 {
 		return fmt.Errorf("agent count must be between 0 and 24")
+	}
+	if *mode != "discovery" && *mode != "benchmark" {
+		return fmt.Errorf("agent mode must be discovery or benchmark")
+	}
+	if *mode == "discovery" {
+		if *authorizeLocalBenchmark {
+			return fmt.Errorf("-authorize-local-benchmark requires -mode benchmark")
+		}
+		if *maxRuntime < time.Second || *maxRuntime > 24*time.Hour {
+			return fmt.Errorf("discovery agent max-runtime must be between 1s and 24h")
+		}
+		repoRoot := *root
+		if repoRoot == "" {
+			var err error
+			repoRoot, err = findCoreRepositoryRoot()
+			if err != nil {
+				return err
+			}
+		}
+		ctx, stop := coreSignalContext()
+		defer stop()
+		return runCoreDiscoveryAgent(ctx, repoRoot, *store, *interval, *maxRuntime, *count,
+			*authorizeSafeExperiment, os.Stdout, os.Stderr)
+	}
+	if *authorizeSafeExperiment {
+		return fmt.Errorf("-authorize-safe-experiment requires -mode discovery")
 	}
 	if *authorizeLocalBenchmark && *count == 0 {
 		return fmt.Errorf("local benchmark authorization requires a bounded agent cycle count")
@@ -3054,6 +3090,18 @@ func coreEventProducer(eventType string, payload any) string {
 	case "discovered_question", "learning_strategy", "experiment_decision",
 		"experiment_evaluation", "restart_recovery", "capability_gate_register":
 		return "hami_core_decision_engine"
+	case "repository_inventory", "repository_graph_chunk":
+		return "hami_core_source_inspector"
+	case "discovery_hypotheses", "discovery_experiment_proposed", "discovery_decision",
+		"discovery_evaluation", "discovery":
+		return "hami_core_discovery_engine"
+	case "discovery_experiment_result":
+		return "hami_core_restricted_ast_interpreter"
+	case "discovery_action":
+		if action, ok := payload.(coreDiscoveryAction); ok && action.Actor == "operator" {
+			return "operator_and_hami_discovery_engine"
+		}
+		return "hami_core_discovery_engine"
 	case "experiment_result", "benchmark_result":
 		return "local_test_harness"
 	case "livekit_setup":

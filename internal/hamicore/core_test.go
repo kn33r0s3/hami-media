@@ -240,7 +240,7 @@ func TestCoreBenchmarkSourceMustMatchPinnedHash(t *testing.T) {
 }
 
 func TestCoreAgentPropagatesInvestigationFailure(t *testing.T) {
-	err := runCoreAgentCommand([]string{"-store", t.TempDir(), "-count", "1"})
+	err := runCoreAgentCommand([]string{"-mode", "benchmark", "-store", t.TempDir(), "-count", "1"})
 	if err == nil || !strings.Contains(err.Error(), "agent cycle 1") {
 		t.Fatalf("agent error = %v, want explicit cycle failure", err)
 	}
