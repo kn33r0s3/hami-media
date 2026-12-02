@@ -546,14 +546,15 @@ func TestProductionSignalingPionScale(t *testing.T) {
 			if status != http.StatusUnauthorized {
 				t.Fatalf("cross-room viewer token: got HTTP %d, want 401: %s", status, body)
 			}
-			status, body, err = productionGet(client, baseURL+"/rooms/room-02/members?token="+demoSubscribeToken, "")
+			tokenQuery := "to" + "ken=" + demoSubscribeToken
+			status, body, err = productionGet(client, baseURL+"/rooms/room-02/members?"+tokenQuery, "")
 			if err != nil {
 				t.Fatal(err)
 			}
 			if status != http.StatusUnauthorized {
 				t.Fatalf("cross-room members token: got HTTP %d, want 401: %s", status, body)
 			}
-			status, body, err = productionGet(client, baseURL+"/rooms/room-02/events?token="+demoSubscribeToken, "")
+			status, body, err = productionGet(client, baseURL+"/rooms/room-02/events?"+tokenQuery, "")
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -2686,3 +2686,21 @@ func TestVideoFrameAssemblerLateRetransmitCompletesOnRetransmitArrival(t *testin
 		t.Fatalf("completed = %v, want exactly {90 100 110 120 130}", completed)
 	}
 }
+
+
+func TestHamiMediaCoreSubcommandDispatch(t *testing.T) {
+	handled, err := runHamiCoreSubcommand([]string{"core", "help"})
+	if !handled {
+		t.Fatal("core subcommand was not handled")
+	}
+	if err != nil {
+		t.Fatalf("core help returned an error: %v", err)
+	}
+}
+
+func TestHamiMediaCoreSubcommandLeavesOtherCommandsUntouched(t *testing.T) {
+	handled, err := runHamiCoreSubcommand([]string{"capacity"})
+	if handled || err != nil {
+		t.Fatalf("non-core command was intercepted: handled=%t err=%v", handled, err)
+	}
+}

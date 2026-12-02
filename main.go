@@ -35,6 +35,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kn33r0s3/hami-media/internal/hamicore"
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/nack"
@@ -973,7 +974,21 @@ func counterDelta(baseline, current uint64) uint64 {
 	return current - baseline
 }
 
+func runHamiCoreSubcommand(args []string) (bool, error) {
+	if len(args) == 0 || args[0] != "core" {
+		return false, nil
+	}
+	return true, hamicore.Run(args[1:])
+}
+
 func main() {
+	if handled, err := runHamiCoreSubcommand(os.Args[1:]); handled {
+		if err != nil {
+			fail("core: %v", err)
+		}
+		return
+	}
+
 	// Capacity subcommand: `hami-media capacity` prints the detected
 	// device and the recommended limits, then exits. It is checked
 	// before flag.Parse so the word "capacity" is never mistaken for

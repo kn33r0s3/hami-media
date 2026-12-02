@@ -324,3 +324,16 @@ func coreStaticCapabilitiesNotProbed() []coreCapability {
 		{Name: "metal_family_support", Status: "not_probed", Source: "Linux platform"},
 	}
 }
+
+
+// runCoreGPUProbe is deliberately non-invasive on Linux until a supported
+// compute backend can be selected and verified. GPU inventory remains a
+// separate read-only capability observation; this command does not infer
+// compute support from the presence of a DRM device.
+func runCoreGPUProbe(context.Context) (coreGPUProbeResult, error) {
+	return coreGPUProbeResult{
+		Status:    "unavailable",
+		Interface: "Linux GPU compute",
+		Detail:    "No Linux GPU compute backend is implemented; inventory is observational only and no compute workload was attempted.",
+	}, nil
+}

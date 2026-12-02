@@ -21,9 +21,8 @@ The exhaustive per-file inventories are preserved separately:
 - [Preserved 74-event ledger](../../hami-core-recovery-20261202/results/hami-core-v0/knowledge.jsonl)
 
 The recovery-copy manifest records **566 files / 218,752,630 bytes**, each
-hash-checked against the surviving alternate worktree at
-`/Users/nirojpaudyal/hami/hami-media`. The copy is byte-identical to that
-worktree, but the manifest explicitly cannot prove it was the deleted original
+hash-checked against the surviving alternate worktree (its local path is
+intentionally omitted). The copy is byte-identical to that worktree, but the manifest explicitly cannot prove it was the deleted original
 worktree. The Git-object manifest records **1,422 files / 15,055,237 bytes**
 from six unreachable Git-tree snapshots. Those are exact Git blobs, not
 reconstructed source; Git objects do not preserve original filesystem
