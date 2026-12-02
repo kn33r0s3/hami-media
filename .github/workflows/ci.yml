@@ -34,8 +34,6 @@ jobs:
         run: python3 scripts/leak-scan.py .
       - name: source manifest
         run: |
-          python3 scripts/source-manifest.py
-          git diff --no-ext-diff -- docs/source-manifest.json
           python3 scripts/source-manifest.py --check
           python3 scripts/test_source_manifest.py
       - name: evidence summary
