@@ -347,7 +347,7 @@ func TestCoreDiscoveryUsesFailedResultToConstructFanoutFallback(t *testing.T) {
 func TestCoreEvaluationRetainsPerModeMetricDeltas(t *testing.T) {
 	baseline := coreExperimentResult{
 		Status: "passed", CandidateID: "one-slow-q64",
-		Direct: coreArmSummary{MedianQueueDrops: 10, MedianWorstP95MS: 8, MedianHealthyP95MS: 3, MedianSlowP95MS: 8, MedianGoCPUSeconds: 1, MedianAllocatedBytes: 1000, MedianPeakGoroutines: 20},
+		Direct:  coreArmSummary{MedianQueueDrops: 10, MedianWorstP95MS: 8, MedianHealthyP95MS: 3, MedianSlowP95MS: 8, MedianGoCPUSeconds: 1, MedianAllocatedBytes: 1000, MedianPeakGoroutines: 20},
 		Sharded: coreArmSummary{MedianQueueDrops: 0, MedianWorstP95MS: 5, MedianHealthyP95MS: 2, MedianSlowP95MS: 5, MedianGoCPUSeconds: 0.8, MedianAllocatedBytes: 900, MedianPeakGoroutines: 18},
 	}
 	encoded, err := json.Marshal(baseline)
@@ -357,7 +357,7 @@ func TestCoreEvaluationRetainsPerModeMetricDeltas(t *testing.T) {
 	events := []coreLedgerEvent{{EventID: "baseline-event", EventType: "experiment_result", Payload: encoded}}
 	current := coreExperimentResult{
 		Status: "passed", CandidateID: "evolved-q128-v22-r10ms",
-		Direct: coreArmSummary{MedianQueueDrops: 4, MedianWorstP95MS: 11, MedianHealthyP95MS: 4, MedianSlowP95MS: 11, MedianGoCPUSeconds: 1.2, MedianAllocatedBytes: 1200, MedianPeakGoroutines: 22},
+		Direct:  coreArmSummary{MedianQueueDrops: 4, MedianWorstP95MS: 11, MedianHealthyP95MS: 4, MedianSlowP95MS: 11, MedianGoCPUSeconds: 1.2, MedianAllocatedBytes: 1200, MedianPeakGoroutines: 22},
 		Sharded: coreArmSummary{MedianQueueDrops: 1, MedianWorstP95MS: 6, MedianHealthyP95MS: 2.5, MedianSlowP95MS: 6, MedianGoCPUSeconds: 0.9, MedianAllocatedBytes: 950, MedianPeakGoroutines: 19},
 	}
 	got := evaluateEvolvedEvidence(events, current, "current-event")
