@@ -2,7 +2,7 @@
   "files": {
     ".devcontainer/devcontainer.json": "61e9d418d100ed6bdd12612146d62335d3a625712b4b14f821b0bf8e1a3c58bb",
     ".githooks/pre-commit": "64b152b8d6a0f500d11b60fee8492181eb807ec440a9d4891affe0279296773a",
-    ".github/workflows/ci.yml": "2abdc8450530bb9ddb9450440da4872fd7dc091962c7546ae941d054786e54c3",
+    ".github/workflows/ci.yml": "a6b2dcd01038aec2ccfff9e789fc6728a9d85478173d149159bacb65ae7e048f",
     ".gitignore": "bd08a5e2f51334a10921a40b5280fa5ba50e0b91042eced1a070d344b81feba5",
     "CHANGELOG.md": "57270fb23fea5a25573d4c539e5dfcb13a33b9fe5b80be1f08d00d0a7c0b588d",
     "CONTRIBUTING.md": "596189c0672bdf9fe101b17fc018c1420b8eb75a8da9a242722f4807225b4fa0",
@@ -242,7 +242,7 @@
     "serve_browser_token_test.go": "d3193cd47ca23a101e098e942d2efeb0cb62f090fa7d2ab278a80a38a75f9c76",
     "serve_media_tracks_test.go": "9b37f8057599e0007f1ee672076a7996143f4c1cc2bec40d2f3f7f734fbc5ea4",
     "session_resume.go": "72cc2e336d785009126c8fc936a939dc907660a3a0308d8062ae0bc87bddf662",
-    "session_resume_test.go": "603724144066943462d1c4a69f893a2e8dfe11b08aadf43963739b84f1cd16de",
+    "session_resume_test.go": "1e573ba8a1a042c15de0e28d8a9e6957115423c34719dfafe5cfc8c9f9974d7c",
     "sfu_mux.go": "f2b487427f5fce18c4654895c0d0c2f50c1562ebde5e41aa2a81d1feee8e1c14",
     "sfu_mux_test.go": "52d698458dc75a0165e6c53fdf39b6ce33f967273bf6df2867a048352827806f",
     "signaling.go": "784cb767a33e86db5f940f497edcddf4699615822a46056a4a52cf193170e22d",

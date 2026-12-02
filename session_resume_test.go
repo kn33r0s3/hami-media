@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"testing"
 	"time"
@@ -62,7 +63,11 @@ func TestClusterDWHIPFFmpegEncoderAttempt(t *testing.T) {
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 	ctxTimeout := 15 * time.Second
-	cmd := exec.Command("ffmpeg", "-v", "info", "-y",
+	ffmpegBinary := os.Getenv("HAMI_FFMPEG_BIN")
+	if ffmpegBinary == "" {
+		ffmpegBinary = "ffmpeg"
+	}
+	cmd := exec.Command(ffmpegBinary, "-v", "info", "-y",
 		"-f", "lavfi", "-i", "testsrc=duration=2:size=320x180:rate=15",
 		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "15", "-bf", "0",
 		"-f", "whip", srv.URL+"/whip/room-ffmpeg")

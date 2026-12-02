@@ -10,6 +10,8 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    env:
+      HAMI_FFMPEG_BIN: /usr/local/bin/hami-ffmpeg-whip
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -19,6 +21,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y ffmpeg
+      - name: install FFmpeg WHIP test client
+        run: |
+          docker pull parallelcc/ffmpeg-whip-whep:7.1.1
+          docker run --rm parallelcc/ffmpeg-whip-whep:7.1.1 -hide_banner -muxers 2>&1 | grep -Eq '(^|[[:space:]])whip([[:space:]]|$)'
+          sudo tee /usr/local/bin/hami-ffmpeg-whip >/dev/null <<'EOF'
+          #!/bin/sh
+          exec docker run --rm --label hami-media-whip-test=true --network host parallelcc/ffmpeg-whip-whep:7.1.1 "$@"
+          EOF
+          sudo chmod +x /usr/local/bin/hami-ffmpeg-whip
       - name: leak scan
         run: python3 scripts/leak-scan.py .
       - name: source manifest
@@ -42,6 +53,12 @@ jobs:
         run: go test -race -count=1 ./...
       - name: fuzz smoke
         run: sh scripts/fuzz-smoke.sh 10
+      - name: clean up FFmpeg WHIP test containers
+        if: always()
+        run: |
+          if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+            docker ps -aq --filter label=hami-media-whip-test=true | xargs -r docker rm -f
+          fi
 
   # Loopback integration job (job 15.3; fragment from
   # docs/ci/loopback-job.yml). Runs the full suite (which includes
@@ -50,6 +67,8 @@ jobs:
   # tests fail only in the VM sandbox, never on a real runner.
   loopback-integration:
     runs-on: ubuntu-latest
+    env:
+      HAMI_FFMPEG_BIN: /usr/local/bin/hami-ffmpeg-whip
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -59,6 +78,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y ffmpeg
+      - name: install FFmpeg WHIP test client
+        run: |
+          docker pull parallelcc/ffmpeg-whip-whep:7.1.1
+          docker run --rm parallelcc/ffmpeg-whip-whep:7.1.1 -hide_banner -muxers 2>&1 | grep -Eq '(^|[[:space:]])whip([[:space:]]|$)'
+          sudo tee /usr/local/bin/hami-ffmpeg-whip >/dev/null <<'EOF'
+          #!/bin/sh
+          exec docker run --rm --label hami-media-whip-test=true --network host parallelcc/ffmpeg-whip-whep:7.1.1 "$@"
+          EOF
+          sudo chmod +x /usr/local/bin/hami-ffmpeg-whip
       - name: gofmt
         run: test -z "$(gofmt -l .)"
       - name: go vet
@@ -67,3 +95,9 @@ jobs:
         run: ./scripts/leak-scan.sh .
       - name: tests (unit + loopback integration)
         run: go test ./...
+      - name: clean up FFmpeg WHIP test containers
+        if: always()
+        run: |
+          if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+            docker ps -aq --filter label=hami-media-whip-test=true | xargs -r docker rm -f
+          fi
