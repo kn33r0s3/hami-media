@@ -166,7 +166,6 @@ func runStallHarness(t *testing.T, viewers, samples int, drainDelay time.Duratio
 		close(stallDone)
 	}
 	deadline := time.Now().Add(30 * time.Second)
-	packet := &rtp.Packet{Payload: []byte{0x41, 0x9a}}
 	var sequence uint16
 	for time.Now().Before(deadline) {
 		allDone := true
@@ -180,7 +179,10 @@ func runStallHarness(t *testing.T, viewers, samples int, drainDelay time.Duratio
 		if allDone {
 			break
 		}
-		packet.Header.SequenceNumber = sequence
+		packet := &rtp.Packet{
+			Header:  rtp.Header{SequenceNumber: sequence},
+			Payload: []byte{0x41, 0x9a},
+		}
 		sequence++
 		now := time.Now()
 		for _, sub := range subs {
