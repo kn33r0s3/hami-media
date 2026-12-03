@@ -7,6 +7,16 @@ import (
 	"errors"
 )
 
+func readManagedProcessExecutable(pid int, processCommand string) (string, error) {
+	if pid <= 0 {
+		return "", errors.New("managed process PID is invalid")
+	}
+	if processCommand == "" {
+		return "", errors.New("ps omitted the managed process executable")
+	}
+	return processCommand, nil
+}
+
 func readCoreHostInfo() (coreHostInfo, error) {
 	return coreHostInfo{}, errors.New("no supported host information reader is implemented for this platform")
 }
