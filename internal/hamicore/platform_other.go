@@ -19,6 +19,10 @@ func readCoreProcessRSSBytes() (uint64, error) {
 	return 0, errors.New("no supported process RSS reader is implemented for this platform")
 }
 
+func readCoreProcessPhysicalFootprint(context.Context, int) (uint64, error) {
+	return 0, errors.New("no supported per-process physical footprint reader is implemented for this platform")
+}
+
 func readCorePlatformSnapshot(_ context.Context, includeStatic bool) (corePlatformSnapshot, error) {
 	snapshot := corePlatformSnapshot{}
 	for _, metric := range []struct {
@@ -37,6 +41,27 @@ func readCorePlatformSnapshot(_ context.Context, includeStatic bool) (corePlatfo
 		{"network_interfaces_up", "count"},
 		{"network_receive_bytes", "bytes"},
 		{"network_transmit_bytes", "bytes"},
+		{"memory_pressure_level", "level"},
+		{"memory_free_bytes", "bytes"},
+		{"memory_active_bytes", "bytes"},
+		{"memory_inactive_bytes", "bytes"},
+		{"memory_speculative_bytes", "bytes"},
+		{"memory_wired_bytes", "bytes"},
+		{"memory_purgeable_bytes", "bytes"},
+		{"memory_file_backed_bytes", "bytes"},
+		{"memory_anonymous_bytes", "bytes"},
+		{"memory_compressed_stored_bytes", "bytes"},
+		{"memory_compressed_occupied_bytes", "bytes"},
+		{"page_faults_total", "faults"},
+		{"pageins_total", "pages"},
+		{"pageouts_total", "pages"},
+		{"swapins_total", "pages"},
+		{"swapouts_total", "pages"},
+		{"system_cpu_idle_percent", "percent"},
+		{"system_load_1m", "load"},
+		{"system_load_5m", "load"},
+		{"system_load_15m", "load"},
+		{"process_inventory", "status"},
 	} {
 		snapshot.Measurements = append(snapshot.Measurements, coreReading{
 			Name: metric.name, Unit: metric.unit, Status: "unavailable",

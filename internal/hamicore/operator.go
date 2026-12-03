@@ -77,103 +77,118 @@ type operatorAuthorization struct {
 }
 
 type operatorRTPTrial struct {
-	Trial                   int       `json:"trial"`
-	GOMAXPROCS              int       `json:"gomaxprocs"`
-	QueueLimit              int       `json:"managed_queue_limit"`
-	QueueCapacity           int       `json:"managed_queue_capacity"`
-	SlowConsumerDelayMS     int       `json:"slow_consumer_delay_ms"`
-	StartedAt               time.Time `json:"started_at_utc"`
-	Elapsed                 int64     `json:"elapsed_ns"`
-	SourceSHA256            string    `json:"source_sha256"`
-	BinarySHA256            string    `json:"binary_sha256"`
-	ServicePID              int       `json:"managed_service_pid"`
-	ServiceStartedAt        time.Time `json:"managed_service_started_at_utc"`
-	ServiceExecutable       string    `json:"managed_service_executable"`
-	ServiceListener         string    `json:"managed_service_listener"`
-	ServiceRSSBytes         uint64    `json:"managed_service_rss_bytes"`
-	ServiceRSSStatus        string    `json:"managed_service_rss_status"`
-	ServiceNice             int       `json:"managed_service_nice"`
-	ServiceNiceStatus       string    `json:"managed_service_nice_status"`
-	Rooms                   int       `json:"rooms"`
-	Publishers              int       `json:"publishers"`
-	Viewers                 int       `json:"viewers"`
-	RTPPacketsSent          uint64    `json:"rtp_packets_sent"`
-	RTPIngressPackets       uint64    `json:"sfu_rtp_ingress_packets"`
-	RTPPacketsRead          uint64    `json:"rtp_packets_received_by_viewers"`
-	ForwardedPackets        uint64    `json:"sfu_rtp_forwarded_packets"`
-	IntentionalShedPackets  uint64    `json:"sfu_rtp_intentional_shed_packets"`
-	QueueDrops              uint64    `json:"sfu_queue_drops"`
-	QueueDepth              int       `json:"sfu_queue_depth"`
-	SlowConsumerQueueDrops  uint64    `json:"slow_consumer_queue_drops"`
-	SlowConsumerEnqueued    uint64    `json:"slow_consumer_queue_enqueued"`
-	SlowConsumerDequeued    uint64    `json:"slow_consumer_queue_dequeued"`
-	SlowConsumerSourceRead  uint64    `json:"slow_consumer_source_packets_read"`
-	SlowConsumerWrites      uint64    `json:"slow_consumer_write_succeeded"`
-	SlowConsumerWriteErrors uint64    `json:"slow_consumer_write_errors"`
-	SlowConsumerActive      bool      `json:"slow_consumer_subscription_active"`
-	TopologyVerified        bool      `json:"two_room_topology_verified"`
-	RoomIsolationVerified   bool      `json:"room_token_isolation_verified"`
-	ForwardWriteMean        int64     `json:"sfu_forward_write_mean_ns"`
-	QueueWaitMean           int64     `json:"sfu_queue_wait_mean_ns"`
-	ProcessCPUPerPacket     float64   `json:"managed_process_cpu_seconds_per_delivered_packet"`
-	MediaP50                int64     `json:"publisher_to_viewer_rtp_p50_ns"`
-	MediaP95                int64     `json:"publisher_to_viewer_rtp_p95_ns"`
-	MediaP99                int64     `json:"publisher_to_viewer_rtp_p99_ns"`
-	FrameDecode             string    `json:"frame_decode"`
-	ProcessCPU              float64   `json:"managed_process_cpu_seconds"`
-	HeapAllocBytes          uint64    `json:"managed_process_heap_alloc_bytes"`
-	Goroutines              int       `json:"managed_process_goroutines"`
-	Connected               bool      `json:"all_pion_peers_connected"`
-	CleanupVerified         bool      `json:"cleanup_verified"`
-	Failure                 string    `json:"failure,omitempty"`
+	Trial                          int       `json:"trial"`
+	GOMAXPROCS                     int       `json:"gomaxprocs"`
+	QueueLimit                     int       `json:"managed_queue_limit"`
+	QueueCapacity                  int       `json:"managed_queue_capacity"`
+	SlowConsumerDelayMS            int       `json:"slow_consumer_delay_ms"`
+	StartedAt                      time.Time `json:"started_at_utc"`
+	Elapsed                        int64     `json:"elapsed_ns"`
+	SourceSHA256                   string    `json:"source_sha256"`
+	BinarySHA256                   string    `json:"binary_sha256"`
+	ServicePID                     int       `json:"managed_service_pid"`
+	ServiceStartedAt               time.Time `json:"managed_service_started_at_utc"`
+	ServiceExecutable              string    `json:"managed_service_executable"`
+	ServiceListener                string    `json:"managed_service_listener"`
+	ServiceRSSBytes                uint64    `json:"managed_service_rss_bytes"`
+	ServiceRSSStatus               string    `json:"managed_service_rss_status"`
+	ServicePhysicalFootprintBytes  uint64    `json:"managed_service_physical_footprint_bytes"`
+	ServicePhysicalFootprintStatus string    `json:"managed_service_physical_footprint_status"`
+	ServicePhysicalFootprintSource string    `json:"managed_service_physical_footprint_source,omitempty"`
+	ServiceNice                    int       `json:"managed_service_nice"`
+	ServiceNiceStatus              string    `json:"managed_service_nice_status"`
+	Rooms                          int       `json:"rooms"`
+	Publishers                     int       `json:"publishers"`
+	Viewers                        int       `json:"viewers"`
+	RTPPacketsSent                 uint64    `json:"rtp_packets_sent"`
+	RTPIngressPackets              uint64    `json:"sfu_rtp_ingress_packets"`
+	RTPPacketsRead                 uint64    `json:"rtp_packets_received_by_viewers"`
+	ForwardedPackets               uint64    `json:"sfu_rtp_forwarded_packets"`
+	IntentionalShedPackets         uint64    `json:"sfu_rtp_intentional_shed_packets"`
+	QueueDrops                     uint64    `json:"sfu_queue_drops"`
+	QueueDepth                     int       `json:"sfu_queue_depth"`
+	SlowConsumerQueueDrops         uint64    `json:"slow_consumer_queue_drops"`
+	SlowConsumerEnqueued           uint64    `json:"slow_consumer_queue_enqueued"`
+	SlowConsumerDequeued           uint64    `json:"slow_consumer_queue_dequeued"`
+	SlowConsumerSourceRead         uint64    `json:"slow_consumer_source_packets_read"`
+	SlowConsumerWrites             uint64    `json:"slow_consumer_write_succeeded"`
+	SlowConsumerWriteErrors        uint64    `json:"slow_consumer_write_errors"`
+	SlowConsumerActive             bool      `json:"slow_consumer_subscription_active"`
+	TopologyVerified               bool      `json:"two_room_topology_verified"`
+	RoomIsolationVerified          bool      `json:"room_token_isolation_verified"`
+	ForwardWriteMean               int64     `json:"sfu_forward_write_mean_ns"`
+	QueueWaitMean                  int64     `json:"sfu_queue_wait_mean_ns"`
+	ProcessCPUPerPacket            float64   `json:"managed_process_cpu_seconds_per_delivered_packet"`
+	MediaP50                       int64     `json:"publisher_to_viewer_rtp_p50_ns"`
+	MediaP95                       int64     `json:"publisher_to_viewer_rtp_p95_ns"`
+	MediaP99                       int64     `json:"publisher_to_viewer_rtp_p99_ns"`
+	FrameDecode                    string    `json:"frame_decode"`
+	ProcessCPU                     float64   `json:"managed_process_cpu_seconds"`
+	HeapAllocBytes                 uint64    `json:"managed_process_heap_alloc_bytes"`
+	Goroutines                     int       `json:"managed_process_goroutines"`
+	Connected                      bool      `json:"all_pion_peers_connected"`
+	CleanupVerified                bool      `json:"cleanup_verified"`
+	Failure                        string    `json:"failure,omitempty"`
 }
 
 type operatorDecision struct {
-	Status                   string                `json:"status"`
-	Objective                string                `json:"objective"`
-	NextInvestigation        string                `json:"next_investigation,omitempty"`
-	ObservedGOMAXPROCS       int                   `json:"observed_gomaxprocs"`
-	LogicalCPUs              int                   `json:"logical_cpus"`
-	CandidateGOMAXPROCS      int                   `json:"derived_gomaxprocs"`
-	CandidateQueueLimit      int                   `json:"derived_queue_limit"`
-	Hypotheses               []string              `json:"hypotheses"`
-	Rationale                string                `json:"rationale"`
-	Baseline                 []operatorRTPTrial    `json:"baseline_trials,omitempty"`
-	Candidate                []operatorRTPTrial    `json:"candidate_trials,omitempty"`
-	SelectedTrial            *operatorRTPTrial     `json:"selected_trial,omitempty"`
-	RollbackTrial            *operatorRTPTrial     `json:"rollback_verification,omitempty"`
-	Capabilities             []operatorCapability  `json:"capabilities"`
-	Authorization            operatorAuthorization `json:"authorization"`
-	SourceSHA256             map[string]string     `json:"source_sha256"`
-	BinarySHA256             string                `json:"binary_sha256"`
-	MachineIdentity          string                `json:"machine_identity_sha256"`
-	OperatingSystem          string                `json:"operating_system"`
-	Architecture             string                `json:"architecture"`
-	Kernel                   string                `json:"kernel,omitempty"`
-	PhysicalMemoryBytes      uint64                `json:"physical_memory_bytes,omitempty"`
-	PriorCycleCount          int                   `json:"prior_cycle_count"`
-	PriorCycleStatus         string                `json:"prior_cycle_status,omitempty"`
-	PriorConfigurationReused bool                  `json:"prior_configuration_reused"`
-	ArtifactPath             string                `json:"artifact_path,omitempty"`
-	StartedAt                time.Time             `json:"started_at_utc"`
-	FinishedAt               time.Time             `json:"finished_at_utc"`
-	Improved                 bool                  `json:"improved"`
-	RollbackVerified         bool                  `json:"rollback_verified"`
-	RollbackStatus           string                `json:"rollback_status"`
+	Status                   string                  `json:"status"`
+	Objective                string                  `json:"objective"`
+	NextInvestigation        string                  `json:"next_investigation,omitempty"`
+	ObservedGOMAXPROCS       int                     `json:"observed_gomaxprocs"`
+	LogicalCPUs              int                     `json:"logical_cpus"`
+	CandidateGOMAXPROCS      int                     `json:"derived_gomaxprocs"`
+	CandidateQueueLimit      int                     `json:"derived_queue_limit"`
+	Hypotheses               []string                `json:"hypotheses"`
+	Rationale                string                  `json:"rationale"`
+	Baseline                 []operatorRTPTrial      `json:"baseline_trials,omitempty"`
+	Candidate                []operatorRTPTrial      `json:"candidate_trials,omitempty"`
+	SelectedTrial            *operatorRTPTrial       `json:"selected_trial,omitempty"`
+	RollbackTrial            *operatorRTPTrial       `json:"rollback_verification,omitempty"`
+	Capabilities             []operatorCapability    `json:"capabilities"`
+	Authorization            operatorAuthorization   `json:"authorization"`
+	SourceSHA256             map[string]string       `json:"source_sha256"`
+	BinarySHA256             string                  `json:"binary_sha256"`
+	MachineIdentity          string                  `json:"machine_identity_sha256"`
+	OperatingSystem          string                  `json:"operating_system"`
+	Architecture             string                  `json:"architecture"`
+	Kernel                   string                  `json:"kernel,omitempty"`
+	PhysicalMemoryBytes      uint64                  `json:"physical_memory_bytes,omitempty"`
+	PriorCycleCount          int                     `json:"prior_cycle_count"`
+	PriorCycleStatus         string                  `json:"prior_cycle_status,omitempty"`
+	PriorConfigurationReused bool                    `json:"prior_configuration_reused"`
+	ArtifactPath             string                  `json:"artifact_path,omitempty"`
+	StartedAt                time.Time               `json:"started_at_utc"`
+	FinishedAt               time.Time               `json:"finished_at_utc"`
+	Improved                 bool                    `json:"improved"`
+	RollbackVerified         bool                    `json:"rollback_verified"`
+	RollbackStatus           string                  `json:"rollback_status"`
+	ResourceAssessment       *coreResourceAssessment `json:"resource_assessment,omitempty"`
 }
 
 type managedMediaService struct {
-	command    *exec.Cmd
-	baseURL    string
-	adminKey   string
-	hmacKey    string
-	binary     string
-	binaryHash string
-	log        *os.File
-	done       chan struct{}
-	waitMu     sync.Mutex
-	waitErr    error
-	startedAt  time.Time
+	command         *exec.Cmd
+	baseURL         string
+	adminKey        string
+	hmacKey         string
+	binary          string
+	binaryHash      string
+	identity        managedProcessIdentity
+	log             *os.File
+	done            chan struct{}
+	waitMu          sync.Mutex
+	waitErr         error
+	startedAt       time.Time
+	operationActive atomic.Bool
+	stopOnce        sync.Once
+	stopErr         error
+}
+
+type managedProcessIdentity struct {
+	PID        int       `json:"pid"`
+	ParentPID  int       `json:"parent_pid"`
+	StartedAt  time.Time `json:"started_at_utc"`
+	Executable string    `json:"executable"`
 }
 
 type operatorPionPeer struct {
@@ -285,6 +300,34 @@ func runCoreOperatorCommand(args []string) (returnErr error) {
 		return errors.New("machine did not report usable Go scheduler capacity")
 	}
 	now := time.Now().UTC()
+	preflight := assessCoreResourceObservation(observation, coreObservation{}, false)
+	if !operatorResourceGateAllows(preflight) {
+		machineEvent, err := appendCoreEvent(*store, "machine_observation", operatorAlgorithmVersion, observation)
+		if err != nil {
+			return fmt.Errorf("persist blocked-operation machine observation: %w", err)
+		}
+		preflight.ObservationEventID = machineEvent.EventID
+		preflight.CandidateAction = "start an isolated managed Hami-media trial"
+		preflight.Result = "blocked_before_build_or_process_start"
+		preflight.Rationale = "The existing Hami-media host preflight did not pass; no binary build, managed child process, or media workload was started."
+		if _, err := appendCoreEvent(*store, "resource_assessment", coreResourceAlgorithmVersion, preflight); err != nil {
+			return fmt.Errorf("persist blocked-operation resource assessment: %w", err)
+		}
+		decision := operatorDecision{
+			Status:             "blocked_by_resource_gate",
+			Objective:          "Run an authorized, isolated Hami-media resource trial only when the protected host preflight passes.",
+			ObservedGOMAXPROCS: observation.GOMAXPROCS, LogicalCPUs: runtime.NumCPU(),
+			OperatingSystem: observation.OS, Architecture: observation.Architecture,
+			Kernel: observation.Kernel, PhysicalMemoryBytes: operatorMachineMemoryBytes(observation),
+			StartedAt: now, FinishedAt: time.Now().UTC(),
+			Rationale:          preflight.ExistingMediaGate,
+			ResourceAssessment: &preflight,
+		}
+		if err := persistOperatorDecision(*store, *outputDir, decision, ""); err != nil {
+			return err
+		}
+		return fmt.Errorf("existing Hami-media resource gate prevents operator trial: %s", preflight.ExistingMediaGate)
+	}
 	scopeID, err := operatorRandomID()
 	if err != nil {
 		return err
@@ -294,7 +337,7 @@ func runCoreOperatorCommand(args []string) (returnErr error) {
 		Scope: "one Hami-media process bound to an ephemeral 127.0.0.1 TCP port; no external interfaces",
 		Actions: []string{"build-managed-binary", "start-managed-process", "create-two-local-rooms",
 			"mint-short-lived-local-session-tokens", "set-managed-subscriber-queue-limit",
-			"set-managed-subscriber-write-delay", "send-bounded-Pion-RTP",
+			"set-managed-subscriber-write-delay", "configure-runtime-scheduler", "send-bounded-Pion-RTP",
 			"stop-owned-process", "remove-owned-temporary-runtime"},
 		MaxServices: 1, Loopback: true,
 	}
@@ -327,10 +370,11 @@ func runCoreOperatorCommand(args []string) (returnErr error) {
 		OperatingSystem: observation.OS, Architecture: observation.Architecture, Kernel: observation.Kernel,
 		PhysicalMemoryBytes: operatorMachineMemoryBytes(observation),
 		Hypotheses: []string{
+			"A lower GOMAXPROCS may reduce managed-child CPU consumption without reducing delivered RTP; the candidate must be derived from measured baseline CPU demand and verified against matched trials.",
 			"Observed queue residence latency under a controlled slow consumer may exceed the p99 constraint; a queue bound derived from measured latency and physical queue capacity may reduce tail delay.",
 			"A tighter queue bound may instead cause receiver-visible RTP loss; if delivery or correctness regresses, the operator must reject it and restore the default queue policy.",
 		},
-		Rationale:     "The subscriber queue limit is derived after baseline traffic from measured receiver latency, the 150 ms p99 ceiling, and the active queue's physical capacity. No preset queue candidate is selected.",
+		Rationale:     "Any GOMAXPROCS reduction is derived from the median measured managed-process CPU demand over repeated baseline trials; the subscriber queue limit is separately derived from receiver latency, the 150 ms p99 ceiling, and the active queue's physical capacity. No fixed scheduler or queue preset is selected.",
 		Capabilities:  operatorCapabilityInventory(),
 		Authorization: authorization, SourceSHA256: sourceHashes, BinarySHA256: binaryHash, StartedAt: now,
 		PriorCycleCount: priorCycleCount,
@@ -367,6 +411,123 @@ func runCoreOperatorCommand(args []string) (returnErr error) {
 		if err := appendOperatorTrial(*store, "operator_trial", trial); err != nil {
 			return err
 		}
+	}
+	candidateProcs = deriveOperatorGOMAXPROCS(observation.GOMAXPROCS, runtime.NumCPU(), decision.Baseline)
+	decision.CandidateGOMAXPROCS = candidateProcs
+	if candidateProcs < observation.GOMAXPROCS {
+		baselineCPU := operatorMedianCPU(decision.Baseline)
+		if _, err := appendCoreEvent(*store, "operator_discovery", operatorAlgorithmVersion, map[string]any{
+			"basis":                        "median managed-process CPU seconds divided by measured trial wall time",
+			"baseline_gomaxprocs":          observation.GOMAXPROCS,
+			"baseline_process_cpu_seconds": baselineCPU,
+			"candidate_gomaxprocs":         candidateProcs,
+			"candidate_source":             "measured managed-process workload, not a fixed preset",
+		}); err != nil {
+			return fmt.Errorf("persist derived scheduler action: %w", err)
+		}
+		if operatorShouldSkipRejectedSchedulerAction(
+			priorDecision, machineIdentity, sourceHashes, binaryHash,
+			observation.GOMAXPROCS, candidateProcs, decision.Baseline,
+		) {
+			decision.Status = "rejected_action_not_repeated"
+			decision.NextInvestigation = "Collect a materially different CPU-demand workload or source/build identity before reconsidering the rejected scheduler limit."
+			decision.Rationale = "The same measured GOMAXPROCS reduction was rejected under matching machine, source, binary, and CPU-demand conditions; no managed process was reconfigured this cycle."
+			if _, err := appendCoreEvent(*store, "operator_discovery", operatorAlgorithmVersion, map[string]any{
+				"prior_status":         priorDecision.Status,
+				"candidate_gomaxprocs": candidateProcs,
+				"action_skipped":       true,
+				"next_investigation":   decision.NextInvestigation,
+			}); err != nil {
+				return fmt.Errorf("persist scheduler non-repeat decision: %w", err)
+			}
+			decision.FinishedAt = time.Now().UTC()
+			return persistOperatorDecision(*store, *outputDir, decision, authEvent.EventID)
+		}
+		if _, err := appendCoreEvent(*store, "operator_action", operatorAlgorithmVersion, map[string]any{
+			"action":                 "configure-runtime-scheduler",
+			"authorization_event_id": authEvent.EventID,
+			"scope":                  "GOMAXPROCS for invocation-owned loopback Hami-media child only",
+			"before": map[string]any{
+				"gomaxprocs":                         observation.GOMAXPROCS,
+				"managed_process_cpu_seconds_median": baselineCPU,
+			},
+			"applied":       map[string]int{"gomaxprocs": candidateProcs},
+			"source_sha256": sourceHashes,
+			"binary_sha256": binaryHash,
+		}); err != nil {
+			return fmt.Errorf("persist managed scheduler action: %w", err)
+		}
+		for trialIndex := 1; trialIndex <= *repeats; trialIndex++ {
+			trial, trialErr := runManagedMediaTrial(
+				repoRoot, binary, binaryHash, sourceHash, candidateProcs, 0,
+				slowConsumerDelayMS, trialIndex, *duration, authorization,
+			)
+			decision.Candidate = append(decision.Candidate, trial)
+			if err := appendOperatorTrial(*store, "operator_trial", trial); err != nil {
+				return err
+			}
+			if trialErr != nil {
+				break
+			}
+		}
+		decision.Improved = operatorCandidateImproves(decision.Baseline, decision.Candidate)
+		if decision.Improved {
+			decision.Status = "candidate_verified"
+			ordered := append([]operatorRTPTrial(nil), decision.Candidate...)
+			sort.Slice(ordered, func(i, j int) bool { return ordered[i].RTPPacketsRead > ordered[j].RTPPacketsRead })
+			decision.SelectedTrial = &ordered[len(ordered)/2]
+			if _, err := appendCoreEvent(*store, "verified_operating_knowledge", operatorAlgorithmVersion, map[string]any{
+				"conditions": map[string]any{
+					"machine_identity":                   machineIdentity,
+					"source_sha256":                      sourceHashes,
+					"binary_sha256":                      binaryHash,
+					"baseline_gomaxprocs":                observation.GOMAXPROCS,
+					"median_managed_process_cpu_seconds": baselineCPU,
+					"slow_consumer_delay_ms":             slowConsumerDelayMS,
+				},
+				"configuration": map[string]int{"gomaxprocs": candidateProcs},
+				"basis":         "matched loopback RTP trials passed delivery and p99 gates and improved delivered RTP per process CPU",
+			}); err != nil {
+				return fmt.Errorf("persist verified scheduler knowledge: %w", err)
+			}
+		} else {
+			decision.Status = "rejected_and_rolled_back"
+			rollback, rollbackErr := runManagedMediaTrial(
+				repoRoot, binary, binaryHash, sourceHash, observation.GOMAXPROCS, 0,
+				slowConsumerDelayMS, *repeats+1, *duration, authorization,
+			)
+			decision.RollbackTrial = &rollback
+			decision.RollbackVerified = rollbackErr == nil && operatorTrialHealthy(rollback) &&
+				rollback.RTPPacketsRead >= operatorMedianPackets(decision.Baseline)*95/100 &&
+				rollback.MediaP99 <= operatorHardLatencyP99.Nanoseconds() &&
+				rollback.GOMAXPROCS == observation.GOMAXPROCS
+			if decision.RollbackVerified {
+				decision.RollbackStatus = "verified"
+			} else {
+				decision.RollbackStatus = "failed"
+			}
+			if err := appendOperatorTrial(*store, "operator_recovery", rollback); err != nil {
+				return err
+			}
+			if _, err := appendCoreEvent(*store, "operator_rejection", operatorAlgorithmVersion, map[string]any{
+				"candidate_gomaxprocs": candidateProcs,
+				"rollback_verified":    decision.RollbackVerified,
+				"reason":               "scheduler candidate did not improve delivered RTP per process CPU without delivery or p99 regression; the baseline GOMAXPROCS was restored and remeasured",
+			}); err != nil {
+				return fmt.Errorf("persist rejected scheduler action: %w", err)
+			}
+			if rollbackErr != nil {
+				decision.Status = "rollback_failed"
+			}
+		}
+		resourceCtx, resourceCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		resourceErr := recordOperatorResourceOutcome(
+			resourceCtx, *store, observation, &decision, authEvent.EventID,
+		)
+		resourceCancel()
+		decision.FinishedAt = time.Now().UTC()
+		persistErr := persistOperatorDecision(*store, *outputDir, decision, authEvent.EventID)
+		return errors.Join(resourceErr, persistErr)
 	}
 	queueCapacity := operatorMedianQueueCapacity(decision.Baseline)
 	decision.CandidateQueueLimit = deriveOperatorQueueLimit(
@@ -482,6 +643,91 @@ func runCoreOperatorCommand(args []string) (returnErr error) {
 	return persistOperatorDecision(*store, *outputDir, decision, authEvent.EventID)
 }
 
+func recordOperatorResourceOutcome(
+	ctx context.Context,
+	store string,
+	before coreObservation,
+	decision *operatorDecision,
+	authorizationEventID string,
+) error {
+	trialCount, cleanupCount := len(decision.Baseline)+len(decision.Candidate), 0
+	for _, trial := range append(append([]operatorRTPTrial(nil), decision.Baseline...), decision.Candidate...) {
+		if trial.CleanupVerified {
+			cleanupCount++
+		}
+	}
+	if decision.RollbackTrial != nil {
+		trialCount++
+		if decision.RollbackTrial.CleanupVerified {
+			cleanupCount++
+		}
+	}
+	actionEvidence := fmt.Sprintf(
+		"candidate GOMAXPROCS=%d; baseline GOMAXPROCS=%d; managed child shutdown verified for %d/%d trials",
+		decision.CandidateGOMAXPROCS, decision.ObservedGOMAXPROCS, cleanupCount, trialCount,
+	)
+	assessment := coreResourceAssessment{
+		ObservedAt:             time.Now().UTC(),
+		State:                  "post_action_observation_unavailable",
+		MemoryPressureState:    "unavailable",
+		SwapActivityState:      "rate_unavailable",
+		ReclaimableMemoryState: "unavailable",
+		CPUState:               "unavailable",
+		DiskState:              "unavailable",
+		DiskIOPressureState:    "unavailable_normalized_pressure_metric",
+		ExistingMediaGate:      "unknown",
+		MetricsBefore:          coreResourceMetricValues(before),
+		Hypothesis:             "A measured GOMAXPROCS candidate may reduce CPU demand while preserving RTP delivery and latency.",
+		CandidateAction:        "configure GOMAXPROCS for an invocation-owned managed child",
+		SelectedAction:         "configure-runtime-scheduler",
+		Authorization:          authorizationEventID,
+		ActualAction:           actionEvidence,
+		Result:                 "post_action_observation_failed",
+		CoreOverhead:           before.Observer,
+		MediaPerformance:       "bounded loopback RTP only; browser decode and LiveKit capacity not measured",
+		Rollback:               decision.RollbackStatus,
+		Rationale:              "System-wide before/after attribution is observational; managed process footprint and exit verification do not prove an equal increase in available system memory.",
+	}
+	after, observeErr := observeCoreMachine(ctx, false)
+	if observeErr == nil {
+		addCoreResourceDeltas(&after, before)
+		machineEvent, appendErr := appendCoreEvent(store, "machine_observation", operatorAlgorithmVersion, after)
+		if appendErr != nil {
+			observeErr = fmt.Errorf("persist post-action machine observation: %w", appendErr)
+		} else {
+			assessment = assessCoreResourceObservation(after, before, true)
+			assessment.ObservationEventID = machineEvent.EventID
+			assessment.Hypothesis = "A measured GOMAXPROCS candidate may reduce CPU demand while preserving RTP delivery and latency."
+			assessment.CandidateAction = "configure GOMAXPROCS for an invocation-owned managed child"
+			assessment.SelectedAction = "configure-runtime-scheduler"
+			assessment.Authorization = authorizationEventID
+			assessment.ActualAction = actionEvidence
+			assessment.Result = decision.Status
+			assessment.CoreOverhead = after.Observer
+			assessment.MediaPerformance = "bounded loopback RTP only; browser decode and LiveKit capacity not measured"
+			assessment.Rollback = decision.RollbackStatus
+			assessment.Rationale = "System-wide before/after changes are observational and may be affected by concurrent workloads; managed process footprint and exit verification do not prove an equal increase in available system memory."
+		}
+	} else {
+		assessment.Rationale = fmt.Sprintf(
+			"post-action observation failed: %v; no system-wide resource improvement is claimed",
+			observeErr,
+		)
+	}
+	if _, err := appendCoreEvent(store, "resource_assessment", coreResourceAlgorithmVersion, assessment); err != nil {
+		return errors.Join(observeErr, fmt.Errorf("persist operator resource outcome: %w", err))
+	}
+	decision.ResourceAssessment = &assessment
+	if observeErr != nil {
+		return fmt.Errorf("record post-action machine resources: %w", observeErr)
+	}
+	return nil
+}
+
+func operatorResourceGateAllows(assessment coreResourceAssessment) bool {
+	return assessment.ExistingMediaGate == "meets_observed_existing_gates"
+}
+
 func operatorHistory(events []coreLedgerEvent) (int, *operatorDecision) {
 	count := 0
 	var latest *operatorDecision
@@ -567,7 +813,7 @@ func persistOperatorDecision(store, outputDir string, decision operatorDecision,
 
 func operatorCapabilityInventory() []operatorCapability {
 	return []operatorCapability{
-		{ID: "inspect-machine", Status: "available", Scope: "read-only local OS and Go runtime interfaces", Preconditions: []string{"current process has OS access"}, Effects: []string{"records hardware/runtime/network/storage readings"}, Reversible: true, FailureModes: []string{"platform-specific reading unavailable"}, Verification: []string{"reading provenance and status are persisted"}, Recovery: "No mutation; unavailable readings remain explicitly unavailable."},
+		{ID: "inspect-machine", Status: "available", Scope: "read-only local OS and Go runtime interfaces", Preconditions: []string{"current process has OS access"}, Effects: []string{"records supported memory/paging, CPU/load, process RSS and interval CPU, Hami Core physical footprint, process ownership/ancestry, runtime, network, and storage readings"}, Reversible: true, FailureModes: []string{"platform-specific reading unavailable"}, Verification: []string{"reading provenance and status are persisted"}, Recovery: "No mutation; unavailable readings remain explicitly unavailable."},
 		{ID: "build-managed-binary", Status: "available", Scope: "temporary directory created by this invocation", Preconditions: []string{"Go toolchain available", "repository source readable"}, Effects: []string{"creates an isolated executable"}, Reversible: true, FailureModes: []string{"build failure", "timeout"}, Verification: []string{"SHA-256 binary identity"}, Recovery: "Remove only the exact temporary directory owned by this invocation."},
 		{ID: "start-stop-managed-media", Status: "available", Scope: "one owned process bound to 127.0.0.1 ephemeral TCP port", Preconditions: []string{"valid unexpired loopback authorization"}, Effects: []string{"starts or stops one isolated Hami-media process"}, Reversible: true, FailureModes: []string{"bind error", "readiness failure", "unexpected process exit"}, Verification: []string{"health endpoint, PID, exit status, and shutdown"}, Recovery: "Signal and wait for the exact child process; kill only that child after timeout."},
 		{ID: "configure-runtime-scheduler", Status: "available", Scope: "GOMAXPROCS for the managed child only", Preconditions: []string{"candidate within observed logical CPU range"}, Effects: []string{"changes Go scheduler parallelism in the child process"}, Reversible: true, FailureModes: []string{"candidate harms delivery or latency"}, Verification: []string{"matched real RTP delivery, latency, CPU, queue and cleanup measurements"}, Recovery: "Restart the managed child with its recorded baseline GOMAXPROCS and verify packet delivery."},
@@ -594,7 +840,8 @@ func validateOperatorAuthorization(scope operatorAuthorization, now time.Time) e
 		"build-managed-binary": true, "start-managed-process": true, "create-two-local-rooms": true,
 		"mint-short-lived-local-session-tokens": true,
 		"set-managed-subscriber-queue-limit":    true, "set-managed-subscriber-write-delay": true,
-		"send-bounded-Pion-RTP": true, "stop-owned-process": true, "remove-owned-temporary-runtime": true,
+		"configure-runtime-scheduler": true, "send-bounded-Pion-RTP": true,
+		"stop-owned-process": true, "remove-owned-temporary-runtime": true,
 	}
 	if len(scope.Actions) == 0 {
 		return errors.New("operator authorization has no actions")
@@ -607,21 +854,67 @@ func validateOperatorAuthorization(scope operatorAuthorization, now time.Time) e
 	return nil
 }
 
-func deriveOperatorGOMAXPROCS(current, logicalCPUs int) int {
+func deriveOperatorGOMAXPROCS(current, logicalCPUs int, baseline []operatorRTPTrial) int {
 	if current < 1 || logicalCPUs < 1 {
 		return 0
 	}
-	candidate := logicalCPUs * 3 / 4
+	if len(baseline) < 2 {
+		return current
+	}
+	coreDemand := make([]float64, 0, len(baseline))
+	for _, trial := range baseline {
+		if !operatorTrialHealthy(trial) || trial.Elapsed <= 0 || trial.ProcessCPU <= 0 {
+			return current
+		}
+		demand := trial.ProcessCPU / (float64(trial.Elapsed) / float64(time.Second))
+		if demand <= 0 || demand > float64(logicalCPUs) {
+			return current
+		}
+		coreDemand = append(coreDemand, demand)
+	}
+	sort.Float64s(coreDemand)
+	medianDemand := coreDemand[len(coreDemand)/2]
+	candidate := int(medianDemand)
+	if float64(candidate) < medianDemand {
+		candidate++
+	}
 	if candidate < 1 {
 		candidate = 1
 	}
 	if candidate >= current {
-		candidate = current - 1
-	}
-	if candidate < 1 {
 		return current
 	}
 	return candidate
+}
+
+func operatorShouldSkipRejectedSchedulerAction(
+	prior *operatorDecision,
+	machineIdentity string,
+	sourceHashes map[string]string,
+	binaryHash string,
+	currentGOMAXPROCS, candidateGOMAXPROCS int,
+	baseline []operatorRTPTrial,
+) bool {
+	if prior == nil || prior.Status != "rejected_and_rolled_back" ||
+		prior.MachineIdentity != machineIdentity ||
+		prior.BinarySHA256 != binaryHash ||
+		prior.ObservedGOMAXPROCS != currentGOMAXPROCS ||
+		prior.CandidateGOMAXPROCS != candidateGOMAXPROCS ||
+		len(prior.Baseline) == 0 || len(baseline) == 0 ||
+		prior.SourceSHA256["main.go"] != sourceHashes["main.go"] ||
+		prior.SourceSHA256["internal/hamicore/core.go"] != sourceHashes["internal/hamicore/core.go"] ||
+		prior.Baseline[0].SlowConsumerDelayMS != baseline[0].SlowConsumerDelayMS {
+		return false
+	}
+	priorCPU, currentCPU := operatorMedianCPU(prior.Baseline), operatorMedianCPU(baseline)
+	if priorCPU <= 0 || currentCPU <= 0 {
+		return false
+	}
+	delta := priorCPU - currentCPU
+	if delta < 0 {
+		delta = -delta
+	}
+	return delta/priorCPU <= 0.1
 }
 
 func deriveOperatorQueueLimit(capacity int, observedP99, latencyLimit int64) int {
@@ -786,6 +1079,23 @@ func runManagedMediaTrial(repoRoot, binary, binaryHash, sourceHash string, gomax
 		result.ServiceRSSBytes = uint64(rssKB) * 1024
 		result.ServiceRSSStatus = "available"
 	}
+	footprintCtx, footprintCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	footprint, footprintErr := readCoreProcessPhysicalFootprint(footprintCtx, service.command.Process.Pid)
+	footprintCancel()
+	if footprintErr != nil {
+		result.ServicePhysicalFootprintStatus = "unavailable: " + footprintErr.Error()
+	} else {
+		result.ServicePhysicalFootprintBytes = footprint
+		result.ServicePhysicalFootprintStatus = "available"
+		switch runtime.GOOS {
+		case "darwin":
+			result.ServicePhysicalFootprintSource = "macOS phys_footprint"
+		case "linux":
+			result.ServicePhysicalFootprintSource = "procfs PSS"
+		default:
+			result.ServicePhysicalFootprintSource = "platform process footprint adapter"
+		}
+	}
 	if nice, readErr := readManagedProcessPS(service.command.Process.Pid, "ni"); readErr != nil {
 		result.ServiceNiceStatus = "unavailable: " + readErr.Error()
 	} else {
@@ -820,6 +1130,14 @@ func startManagedMedia(binary, binaryHash string, gomaxprocs int, authorization 
 	if err := validateOperatorAuthorization(authorization, time.Now()); err != nil {
 		return nil, err
 	}
+	binaryPath, err := filepath.Abs(binary)
+	if err != nil {
+		return nil, fmt.Errorf("resolve managed Hami-media executable: %w", err)
+	}
+	binaryPath, err = filepath.EvalSymlinks(binaryPath)
+	if err != nil {
+		return nil, fmt.Errorf("resolve managed Hami-media executable identity: %w", err)
+	}
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("reserve loopback port: %w", err)
@@ -838,7 +1156,7 @@ func startManagedMedia(binary, binaryHash string, gomaxprocs int, authorization 
 	if err != nil {
 		return nil, fmt.Errorf("create managed service log: %w", err)
 	}
-	command := exec.Command(binary, "-mode", "serve", "-serve-listen", address,
+	command := exec.Command(binaryPath, "-mode", "serve", "-serve-listen", address,
 		"-max-rooms", "4", "-max-publishers", "4", "-max-subscribers", "8",
 		"-max-room-publishers", "2", "-max-room-subscribers", "4")
 	command.Env = append(os.Environ(),
@@ -859,8 +1177,8 @@ func startManagedMedia(binary, binaryHash string, gomaxprocs int, authorization 
 	}
 	service := &managedMediaService{
 		command: command, baseURL: "http://" + address, adminKey: adminKey,
-		hmacKey: hmacKey, binary: binary, binaryHash: binaryHash, log: logFile,
-		done: make(chan struct{}), startedAt: time.Now().UTC(),
+		hmacKey: hmacKey, binary: binaryPath, binaryHash: binaryHash, log: logFile,
+		done: make(chan struct{}),
 	}
 	go func() {
 		err := command.Wait()
@@ -869,10 +1187,135 @@ func startManagedMedia(binary, binaryHash string, gomaxprocs int, authorization 
 		service.waitMu.Unlock()
 		close(service.done)
 	}()
+	identityCtx, identityCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	identity, identityErr := readManagedProcessIdentity(identityCtx, command.Process.Pid)
+	identityCancel()
+	if identityErr != nil {
+		return nil, errors.Join(
+			fmt.Errorf("capture managed Hami-media launch identity: %w", identityErr),
+			service.stopNewlyLaunchedChild(),
+		)
+	}
+	service.identity = identity
+	service.startedAt = identity.StartedAt
+	if identity.ParentPID != os.Getpid() || !managedProcessExecutableMatches(identity.Executable, service.binary) {
+		return nil, errors.Join(
+			errors.New("managed Hami-media launch identity does not match the direct child and executable"),
+			service.stopNewlyLaunchedChild(),
+		)
+	}
+	actualHash, hashErr := hashManagedExecutable(identity.Executable)
+	if hashErr != nil || actualHash != binaryHash {
+		if hashErr == nil {
+			hashErr = errors.New("managed Hami-media executable hash changed after launch")
+		}
+		return nil, errors.Join(
+			fmt.Errorf("verify managed Hami-media executable identity: %w", hashErr),
+			service.stopNewlyLaunchedChild(),
+		)
+	}
 	if err := service.waitReady(20 * time.Second); err != nil {
 		return nil, errors.Join(err, service.stop())
 	}
 	return service, nil
+}
+
+func readManagedProcessIdentity(ctx context.Context, pid int) (managedProcessIdentity, error) {
+	if pid <= 0 {
+		return managedProcessIdentity{}, errors.New("managed process PID is invalid")
+	}
+	psPath, err := exec.LookPath("ps")
+	if err != nil {
+		return managedProcessIdentity{}, fmt.Errorf("find ps for managed-process identity: %w", err)
+	}
+	command := exec.CommandContext(
+		ctx, psPath, "-p", strconv.Itoa(pid), "-o", "pid=", "-o", "ppid=", "-o", "lstart=", "-o", "comm=",
+	)
+	output, err := command.Output()
+	if err != nil {
+		return managedProcessIdentity{}, fmt.Errorf("read process identity for PID %d: %w", pid, err)
+	}
+	fields := strings.Fields(string(output))
+	if len(fields) < 8 {
+		return managedProcessIdentity{}, fmt.Errorf("process identity for PID %d has %d fields", pid, len(fields))
+	}
+	actualPID, err := strconv.Atoi(fields[0])
+	if err != nil {
+		return managedProcessIdentity{}, fmt.Errorf("parse managed process PID %q: %w", fields[0], err)
+	}
+	parentPID, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return managedProcessIdentity{}, fmt.Errorf("parse managed process parent PID %q: %w", fields[1], err)
+	}
+	startedAt, err := parseCoreDarwinProcessStartTime(strings.Join(fields[2:7], " "))
+	if err != nil {
+		return managedProcessIdentity{}, fmt.Errorf("parse managed process start time: %w", err)
+	}
+	executable := strings.Join(fields[7:], " ")
+	if executable == "" {
+		return managedProcessIdentity{}, errors.New("process identity omitted its executable")
+	}
+	return managedProcessIdentity{
+		PID: actualPID, ParentPID: parentPID, StartedAt: startedAt.UTC(), Executable: executable,
+	}, nil
+}
+
+func managedProcessExecutableMatches(actual, expected string) bool {
+	resolve := func(path string) (string, bool) {
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return "", false
+		}
+		resolved, err := filepath.EvalSymlinks(absolute)
+		if err != nil {
+			return "", false
+		}
+		return filepath.Clean(resolved), true
+	}
+	actualPath, actualOK := resolve(actual)
+	expectedPath, expectedOK := resolve(expected)
+	return actualOK && expectedOK && actualPath == expectedPath
+}
+
+func managedProcessIdentityMatches(expected, actual managedProcessIdentity) bool {
+	return expected.PID == actual.PID &&
+		expected.ParentPID == actual.ParentPID &&
+		expected.StartedAt.Equal(actual.StartedAt) &&
+		managedProcessExecutableMatches(actual.Executable, expected.Executable)
+}
+
+func hashManagedExecutable(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read managed executable %s: %w", path, err)
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (service *managedMediaService) verifyOwnedChild() error {
+	if service.command == nil || service.command.Process == nil || service.command.ProcessState != nil {
+		return errors.New("managed Hami-media child is no longer running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	actual, err := readManagedProcessIdentity(ctx, service.command.Process.Pid)
+	if err != nil {
+		return err
+	}
+	if !managedProcessIdentityMatches(service.identity, actual) ||
+		actual.ParentPID != os.Getpid() ||
+		!managedProcessExecutableMatches(actual.Executable, service.binary) {
+		return errors.New("managed Hami-media process identity no longer matches its launch metadata")
+	}
+	hash, err := hashManagedExecutable(actual.Executable)
+	if err != nil {
+		return err
+	}
+	if hash != service.binaryHash {
+		return errors.New("managed Hami-media executable hash no longer matches its launch metadata")
+	}
+	return nil
 }
 
 func readManagedProcessPS(pid int, field string) (int64, error) {
@@ -945,73 +1388,123 @@ func (service *managedMediaService) readLog() string {
 }
 
 func (service *managedMediaService) stop() error {
+	if service == nil {
+		return nil
+	}
+	service.stopOnce.Do(func() {
+		service.stopErr = service.stopOwnedChild()
+	})
+	return service.stopErr
+}
+
+func (service *managedMediaService) stopNewlyLaunchedChild() error {
 	if service.command == nil || service.command.Process == nil {
 		return nil
 	}
-	if service.command.ProcessState != nil {
-		closeErr := service.log.Close()
-		removeErr := os.Remove(service.log.Name())
-		service.waitMu.Lock()
-		waitErr := service.waitErr
-		service.waitMu.Unlock()
-		var exitErr *exec.ExitError
-		if waitErr != nil && (!errors.As(waitErr, &exitErr) || exitErr.ExitCode() != 0) {
-			waitErr = fmt.Errorf("managed service exited unexpectedly: %w", waitErr)
-		} else {
-			waitErr = nil
+	var resultErr error
+	if service.command.ProcessState == nil {
+		if err := service.command.Process.Signal(os.Interrupt); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			resultErr = errors.Join(resultErr, fmt.Errorf("signal newly launched managed child: %w", err))
 		}
-		if removeErr != nil && errors.Is(removeErr, os.ErrNotExist) {
-			removeErr = nil
+		select {
+		case <-service.done:
+		case <-time.After(5 * time.Second):
+			if err := service.command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				resultErr = errors.Join(resultErr, fmt.Errorf("terminate newly launched managed child: %w", err))
+			} else {
+				select {
+				case <-service.done:
+				case <-time.After(5 * time.Second):
+					resultErr = errors.Join(resultErr, errors.New("newly launched managed child did not exit after termination"))
+				}
+			}
 		}
-		return errors.Join(waitErr, closeErr, removeErr)
+	}
+	return errors.Join(resultErr, service.finalize())
+}
+
+func (service *managedMediaService) stopOwnedChild() error {
+	if service.command == nil || service.command.Process == nil {
+		return nil
+	}
+	if service.operationActive.Load() {
+		return errors.New("refusing to stop managed Hami-media while its operation is active")
+	}
+	select {
+	case <-service.done:
+		return service.finalize()
+	default:
+	}
+	if err := service.verifyOwnedChild(); err != nil {
+		select {
+		case <-service.done:
+			return service.finalize()
+		default:
+			return fmt.Errorf("refusing to signal unverified managed Hami-media child: %w", err)
+		}
 	}
 	signalErr := service.command.Process.Signal(os.Interrupt)
+	if signalErr != nil && !errors.Is(signalErr, os.ErrProcessDone) {
+		return fmt.Errorf("signal verified managed Hami-media child: %w", signalErr)
+	}
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
 	select {
 	case <-service.done:
-		service.waitMu.Lock()
-		waitErr := service.waitErr
-		service.waitMu.Unlock()
-		closeErr := service.log.Close()
-		removeErr := os.Remove(service.log.Name())
-		if closeErr != nil || (removeErr != nil && !errors.Is(removeErr, os.ErrNotExist)) {
-			return errors.Join(closeErr, removeErr)
-		}
-		if signalErr != nil && !errors.Is(signalErr, os.ErrProcessDone) {
-			return fmt.Errorf("signal managed service: %w", signalErr)
-		}
-		if waitErr != nil {
-			var exitErr *exec.ExitError
-			if !errors.As(waitErr, &exitErr) || exitErr.ExitCode() != 0 {
-				return fmt.Errorf("managed service exited unexpectedly: %w", waitErr)
-			}
-		}
-		return nil
+		return errors.Join(service.finalize(), signalErr)
 	case <-timer.C:
+		if service.operationActive.Load() {
+			return errors.New("refusing to escalate while managed Hami-media operation is active")
+		}
+		select {
+		case <-service.done:
+			return errors.Join(service.finalize(), signalErr)
+		default:
+		}
+		if err := service.verifyOwnedChild(); err != nil {
+			return fmt.Errorf("refusing termination escalation for unverified managed Hami-media child: %w", err)
+		}
 		if err := service.command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			return fmt.Errorf("kill owned managed service after graceful timeout: %w", err)
 		}
-		<-service.done
-		service.waitMu.Lock()
-		waitErr := service.waitErr
-		service.waitMu.Unlock()
-		closeErr := service.log.Close()
-		removeErr := os.Remove(service.log.Name())
-		if closeErr != nil || (removeErr != nil && !errors.Is(removeErr, os.ErrNotExist)) {
-			return errors.Join(closeErr, removeErr)
+		select {
+		case <-service.done:
+			return errors.Join(service.finalize(), signalErr)
+		case <-time.After(5 * time.Second):
+			return errors.New("managed Hami-media did not exit after verified termination escalation")
 		}
-		if waitErr != nil {
-			var exitErr *exec.ExitError
-			if !errors.As(waitErr, &exitErr) || exitErr.ExitCode() != -1 {
-				return fmt.Errorf("wait for killed managed service: %w", waitErr)
-			}
-		}
-		return nil
 	}
 }
 
+func (service *managedMediaService) finalize() error {
+	service.waitMu.Lock()
+	waitErr := service.waitErr
+	service.waitMu.Unlock()
+	var exitErr *exec.ExitError
+	if waitErr != nil && (!errors.As(waitErr, &exitErr) || exitErr.ExitCode() != 0 && exitErr.ExitCode() != -1) {
+		waitErr = fmt.Errorf("managed service exited unexpectedly: %w", waitErr)
+	} else {
+		waitErr = nil
+	}
+	var closeErr, removeErr error
+	if service.log != nil {
+		closeErr = service.log.Close()
+		removeErr = os.Remove(service.log.Name())
+	}
+	if errors.Is(removeErr, os.ErrNotExist) {
+		removeErr = nil
+	}
+	return errors.Join(waitErr, closeErr, removeErr)
+}
+
 func runManagedPionTraffic(service *managedMediaService, duration time.Duration, queueLimit, slowConsumerDelayMS int) (stats operatorMediaStats, received uint64, latencies []int64, sentPackets uint64, connected bool, returnErr error) {
+	if service == nil {
+		return stats, 0, nil, 0, false, errors.New("managed Hami-media service is unavailable")
+	}
+	if !service.operationActive.CompareAndSwap(false, true) {
+		return stats, 0, nil, 0, false, errors.New("managed Hami-media already has an active operation")
+	}
+	defer service.operationActive.Store(false)
 	client := &http.Client{Timeout: 8 * time.Second}
 	ctx, cancel := context.WithTimeout(context.Background(), duration+30*time.Second)
 	defer cancel()

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -86,11 +87,20 @@ func readCorePlatformSnapshot(ctx context.Context, includeStatic bool) (corePlat
 		snapshot.Measurements = append(snapshot.Measurements, corePlatformReading(metric, "count", "sysctl "+key, uint64(value), err))
 	}
 	appendSysctl("physical_cpus", "hw.physicalcpu")
+	appendSysctl("memory_pressure_level", "kern.memorystatus_vm_pressure_level")
 	processes, threads, processErr, threadErr := readCoreDarwinProcessCounts(ctx)
 	snapshot.Measurements = append(snapshot.Measurements,
 		corePlatformReading("processes", "count", "ps -ax row count; process identifiers discarded", uint64(processes), processErr),
 		corePlatformReading("threads", "count", "ps -M -ax row count; process identifiers discarded", uint64(threads), threadErr),
 	)
+	processSamples, processSampleErr := readCoreDarwinProcessSamples(ctx)
+	snapshot.Processes = processSamples
+	snapshot.Measurements = append(snapshot.Measurements,
+		corePlatformReading("process_inventory", "status", "pgrep discovers Core descendants; ps resource details are queried only for Core and its descendants", 1, processSampleErr),
+	)
+	appendCoreDarwinCPUMetrics(ctx, &snapshot)
+	appendCoreDarwinLoadMetrics(ctx, &snapshot)
+	appendCoreDarwinDiskIOMetrics(ctx, &snapshot)
 
 	interfaces, err := net.Interfaces()
 	if err != nil {
@@ -141,11 +151,7 @@ func readCorePlatformSnapshot(ctx context.Context, includeStatic bool) (corePlat
 			corePlatformReading("swap_free_bytes", "bytes", "sysctl vm.swapusage", swapFree, nil),
 		)
 	}
-	snapshot.Measurements = append(snapshot.Measurements, coreReading{
-		Name: "memory_available_bytes", Unit: "bytes", Status: "unavailable",
-		Source: "Hami Core v0", Reason: "free/reclaimable memory is not queried through the existing fork-free reader",
-		Confidence: 0,
-	})
+	appendCoreDarwinVMMetrics(ctx, &snapshot)
 	if includeStatic {
 		snapshot.Capabilities = readCoreDarwinHardwareCapabilities(ctx)
 	} else {
@@ -156,6 +162,361 @@ func readCorePlatformSnapshot(ctx context.Context, includeStatic bool) (corePlat
 		coreCapability{Name: "network_driver_mapping", Status: "not_probed", Source: "Hami Core v0", Detail: "Interface names, addresses, and driver identifiers are not collected."},
 	)
 	return snapshot, nil
+}
+
+func readCoreDarwinProcessSamples(ctx context.Context) ([]coreProcessSample, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	pids, err := readCoreDarwinProcessTreePIDs(probeCtx, os.Getpid())
+	if err != nil {
+		return nil, err
+	}
+	psPath, err := exec.LookPath("ps")
+	if err != nil {
+		return nil, fmt.Errorf("find ps for Core process resource observations: %w", err)
+	}
+	pidList := make([]string, len(pids))
+	for index, pid := range pids {
+		pidList[index] = strconv.Itoa(pid)
+	}
+	output, err := exec.CommandContext(
+		probeCtx, psPath, "-p", strings.Join(pidList, ","),
+		"-o", "pid=", "-o", "ppid=", "-o", "uid=", "-o", "%cpu=",
+		"-o", "rss=", "-o", "time=", "-o", "lstart=", "-o", "comm=",
+	).Output()
+	if err != nil {
+		return nil, fmt.Errorf("read resource details for Core process tree: %w", err)
+	}
+	samples, err := parseCoreDarwinProcessList(string(output), os.Getuid(), os.Getpid())
+	if err != nil {
+		return nil, fmt.Errorf("parse process inventory: %w", err)
+	}
+	samples = retainCoreProcessSamples(samples)
+	const maxFootprintSamples = 16
+	measuredFootprints := 0
+	for index := range samples {
+		process := &samples[index]
+		if process.ManagementScope != "core_self" &&
+			process.ManagementScope != "current_core_descendant_unregistered" {
+			continue
+		}
+		if process.OwnerScope != "same_user" {
+			process.PhysicalFootprintStatus = "inaccessible"
+			process.PhysicalFootprintUnavailable = "Core-owned process is not owned by the current user"
+			continue
+		}
+		if measuredFootprints >= maxFootprintSamples {
+			process.PhysicalFootprintStatus = "not_collected"
+			process.PhysicalFootprintUnavailable = "per-snapshot footprint probe limit reached"
+			continue
+		}
+		measuredFootprints++
+		footprint, footprintErr := readCoreDarwinPhysicalFootprint(probeCtx, process.pid)
+		if footprintErr != nil {
+			process.PhysicalFootprintStatus = coreErrorStatus(footprintErr)
+			process.PhysicalFootprintUnavailable = footprintErr.Error()
+			continue
+		}
+		process.PhysicalFootprintBytes = footprint
+		process.PhysicalFootprintStatus = "available"
+		process.PhysicalFootprintSource = "macOS footprint phys_footprint"
+		process.PhysicalFootprintUnavailable = ""
+	}
+	return samples, nil
+}
+
+func readCoreDarwinProcessTreePIDs(ctx context.Context, rootPID int) ([]int, error) {
+	if rootPID <= 0 {
+		return nil, errors.New("Core process PID is invalid")
+	}
+	pgrepPath, err := exec.LookPath("pgrep")
+	if err != nil {
+		return nil, fmt.Errorf("find pgrep for Core process-tree discovery: %w", err)
+	}
+	const maxProcessTreeSize = 64
+	pids := []int{rootPID}
+	seen := map[int]struct{}{rootPID: {}}
+	for index := 0; index < len(pids); index++ {
+		output, err := exec.CommandContext(ctx, pgrepPath, "-P", strconv.Itoa(pids[index])).Output()
+		if err != nil {
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+				return nil, fmt.Errorf("discover children of Core PID %d: %w", pids[index], err)
+			}
+		}
+		for _, line := range strings.Fields(string(output)) {
+			pid, parseErr := strconv.Atoi(line)
+			if parseErr != nil || pid <= 0 {
+				return nil, fmt.Errorf("pgrep returned invalid child PID %q", line)
+			}
+			if _, exists := seen[pid]; exists {
+				continue
+			}
+			if len(pids) >= maxProcessTreeSize {
+				return nil, fmt.Errorf("Core process tree exceeds the %d-process observation bound", maxProcessTreeSize)
+			}
+			seen[pid] = struct{}{}
+			pids = append(pids, pid)
+		}
+	}
+	return pids, nil
+}
+
+func readCoreDarwinPhysicalFootprint(ctx context.Context, pid int) (uint64, error) {
+	if pid <= 0 {
+		return 0, errors.New("process footprint PID is invalid")
+	}
+	footprintPath, err := exec.LookPath("footprint")
+	if err != nil {
+		return 0, fmt.Errorf("find macOS footprint utility: %w", err)
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(
+		probeCtx, footprintPath, "-p", strconv.Itoa(pid),
+		"--format", "bytes", "--noCategories",
+	).CombinedOutput()
+	if err != nil {
+		return 0, fmt.Errorf("read physical footprint for managed PID %d: %w: %s", pid, err, strings.TrimSpace(string(output)))
+	}
+	return parseCorePhysicalFootprint(string(output))
+}
+
+func readCoreProcessPhysicalFootprint(ctx context.Context, pid int) (uint64, error) {
+	return readCoreDarwinPhysicalFootprint(ctx, pid)
+}
+
+func appendCoreDarwinCPUMetrics(ctx context.Context, snapshot *corePlatformSnapshot) {
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(probeCtx, "top", "-l", "2", "-s", "1", "-n", "0", "-stats", "pid,ppid,cpu,mem,command").Output()
+	if err != nil {
+		appendUnavailableCoreCPUMetrics(snapshot, fmt.Errorf("read system CPU with top: %w", err))
+		return
+	}
+	user, system, idle, err := parseCoreTopCPUUsage(string(output))
+	if err != nil {
+		appendUnavailableCoreCPUMetrics(snapshot, err)
+		return
+	}
+	source := "top second sample; process-level ps %cpu is a lifetime average"
+	snapshot.Measurements = append(snapshot.Measurements,
+		coreReading{Name: "system_cpu_user_percent", Value: user, Unit: "percent", Status: "available", Source: source, Confidence: 0.9},
+		coreReading{Name: "system_cpu_system_percent", Value: system, Unit: "percent", Status: "available", Source: source, Confidence: 0.9},
+		coreReading{Name: "system_cpu_idle_percent", Value: idle, Unit: "percent", Status: "available", Source: source, Confidence: 0.9},
+		coreReading{Name: "system_cpu_utilization", Value: user + system, Unit: "percent", Status: "available", Source: source, Confidence: 0.9},
+	)
+}
+
+func appendUnavailableCoreCPUMetrics(snapshot *corePlatformSnapshot, err error) {
+	for _, metric := range []string{
+		"system_cpu_user_percent", "system_cpu_system_percent",
+		"system_cpu_idle_percent", "system_cpu_utilization",
+	} {
+		snapshot.Measurements = append(snapshot.Measurements, coreReading{
+			Name: metric, Unit: "percent", Status: coreErrorStatus(err),
+			Source: "top -l 2 -s 1", Reason: err.Error(), Confidence: 0,
+		})
+	}
+}
+
+func appendCoreDarwinLoadMetrics(ctx context.Context, snapshot *corePlatformSnapshot) {
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(probeCtx, "sysctl", "-n", "vm.loadavg").Output()
+	if err != nil {
+		appendUnavailableCoreLoadMetrics(snapshot, fmt.Errorf("read system load average: %w", err))
+		return
+	}
+	values, err := parseCoreLoadAverage(string(output))
+	if err != nil {
+		appendUnavailableCoreLoadMetrics(snapshot, err)
+		return
+	}
+	for index, name := range []string{"system_load_1m", "system_load_5m", "system_load_15m"} {
+		snapshot.Measurements = append(snapshot.Measurements, coreReading{
+			Name: name, Value: values[index], Unit: "load", Status: "available",
+			Source: "sysctl vm.loadavg", Confidence: 0.95,
+		})
+	}
+}
+
+func appendUnavailableCoreLoadMetrics(snapshot *corePlatformSnapshot, err error) {
+	for _, name := range []string{"system_load_1m", "system_load_5m", "system_load_15m"} {
+		snapshot.Measurements = append(snapshot.Measurements, coreReading{
+			Name: name, Unit: "load", Status: coreErrorStatus(err),
+			Source: "sysctl vm.loadavg", Reason: err.Error(), Confidence: 0,
+		})
+	}
+}
+
+func appendCoreDarwinDiskIOMetrics(ctx context.Context, snapshot *corePlatformSnapshot) {
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(probeCtx, "iostat", "-d", "1", "2").Output()
+	if err != nil {
+		appendUnavailableCoreDiskIOMetrics(snapshot, fmt.Errorf("read disk activity with iostat: %w", err))
+		return
+	}
+	transfers, megabytes, err := parseCoreDarwinIOStat(string(output))
+	if err != nil {
+		appendUnavailableCoreDiskIOMetrics(snapshot, err)
+		return
+	}
+	snapshot.Measurements = append(snapshot.Measurements,
+		coreReading{Name: "disk_transfers_per_second", Value: transfers, Unit: "transfers/second", Status: "available", Source: "iostat -d; last sample across devices", Confidence: 0.9},
+		coreReading{Name: "disk_megabytes_per_second", Value: megabytes, Unit: "MB/second", Status: "available", Source: "iostat -d; last sample across devices", Confidence: 0.9},
+		coreReading{
+			Name: "disk_io_pressure", Unit: "status", Status: "unavailable",
+			Source: "iostat -d", Reason: "iostat reports throughput but not a normalized disk queue/saturation signal; no pressure threshold is available",
+			Confidence: 0,
+		},
+	)
+}
+
+func appendUnavailableCoreDiskIOMetrics(snapshot *corePlatformSnapshot, err error) {
+	for _, metric := range []struct {
+		name string
+		unit string
+	}{
+		{"disk_transfers_per_second", "transfers/second"},
+		{"disk_megabytes_per_second", "MB/second"},
+	} {
+		snapshot.Measurements = append(snapshot.Measurements, coreReading{
+			Name: metric.name, Unit: metric.unit, Status: coreErrorStatus(err),
+			Source: "iostat -d", Reason: err.Error(), Confidence: 0,
+		})
+	}
+	snapshot.Measurements = append(snapshot.Measurements, coreReading{
+		Name: "disk_io_pressure", Unit: "status", Status: "unavailable",
+		Source: "iostat -d", Reason: "macOS does not provide a normalized disk queue/saturation signal through this adapter",
+		Confidence: 0,
+	})
+}
+
+func appendCoreDarwinVMMetrics(ctx context.Context, snapshot *corePlatformSnapshot) {
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(probeCtx, "vm_stat").Output()
+	if err != nil {
+		appendUnavailableCoreDarwinVMMetrics(snapshot, fmt.Errorf("read macOS VM counters: %w", err))
+		return
+	}
+	pageSize, counters, err := parseCoreDarwinVMStat(string(output))
+	if err != nil {
+		appendUnavailableCoreDarwinVMMetrics(snapshot, err)
+		return
+	}
+	snapshot.ResourceCountersAt = time.Now().UTC()
+	snapshot.Measurements = append(snapshot.Measurements,
+		corePlatformReading("vm_page_size_bytes", "bytes", "vm_stat page-size header", pageSize, nil),
+	)
+	for _, metric := range []struct {
+		name string
+		key  string
+	}{
+		{name: "memory_free_bytes", key: "Pages free"},
+		{name: "memory_active_bytes", key: "Pages active"},
+		{name: "memory_inactive_bytes", key: "Pages inactive"},
+		{name: "memory_speculative_bytes", key: "Pages speculative"},
+		{name: "memory_wired_bytes", key: "Pages wired down"},
+		{name: "memory_purgeable_bytes", key: "Pages purgeable"},
+		{name: "memory_file_backed_bytes", key: "File-backed pages"},
+		{name: "memory_anonymous_bytes", key: "Anonymous pages"},
+		{name: "memory_compressed_stored_bytes", key: "Pages stored in compressor"},
+		{name: "memory_compressed_occupied_bytes", key: "Pages occupied by compressor"},
+	} {
+		pages, ok := counters[metric.key]
+		if !ok {
+			snapshot.Measurements = append(snapshot.Measurements, coreReading{
+				Name: metric.name, Unit: "bytes", Status: "unavailable",
+				Source: "vm_stat " + metric.key, Reason: "vm_stat omitted this page counter", Confidence: 0,
+			})
+			continue
+		}
+		if pages > ^uint64(0)/pageSize {
+			snapshot.Measurements = append(snapshot.Measurements, coreReading{
+				Name: metric.name, Unit: "bytes", Status: "unavailable",
+				Source: "vm_stat " + metric.key, Reason: "page count overflows byte conversion", Confidence: 0,
+			})
+			continue
+		}
+		snapshot.Measurements = append(snapshot.Measurements, corePlatformReading(
+			metric.name, "bytes", "vm_stat "+metric.key+" × page size", pages*pageSize, nil,
+		))
+	}
+	for _, metric := range []struct {
+		name string
+		key  string
+		unit string
+	}{
+		{name: "page_faults_total", key: "Translation faults", unit: "faults"},
+		{name: "pageins_total", key: "Pageins", unit: "pages"},
+		{name: "pageouts_total", key: "Pageouts", unit: "pages"},
+		{name: "swapins_total", key: "Swapins", unit: "pages"},
+		{name: "swapouts_total", key: "Swapouts", unit: "pages"},
+	} {
+		value, ok := counters[metric.key]
+		if !ok {
+			snapshot.Measurements = append(snapshot.Measurements, coreReading{
+				Name: metric.name, Unit: metric.unit, Status: "unavailable",
+				Source: "vm_stat " + metric.key, Reason: "vm_stat omitted this cumulative counter", Confidence: 0,
+			})
+			continue
+		}
+		snapshot.Measurements = append(snapshot.Measurements, corePlatformReading(
+			metric.name, metric.unit, "vm_stat cumulative "+metric.key, value, nil,
+		))
+	}
+	free, freeOK := counters["Pages free"]
+	inactive, inactiveOK := counters["Pages inactive"]
+	speculative, speculativeOK := counters["Pages speculative"]
+	if freeOK && inactiveOK && speculativeOK &&
+		free <= ^uint64(0)-inactive && free+inactive <= ^uint64(0)-speculative &&
+		free+inactive+speculative <= ^uint64(0)/pageSize {
+		available := (free + inactive + speculative) * pageSize
+		snapshot.Measurements = append(snapshot.Measurements, corePlatformReading(
+			"memory_available_bytes", "bytes",
+			"vm_stat free+inactive+speculative pages; matches existing no-swap preflight metric",
+			available, nil,
+		))
+	} else {
+		snapshot.Measurements = append(snapshot.Measurements, coreReading{
+			Name: "memory_available_bytes", Unit: "bytes", Status: "unavailable",
+			Source: "vm_stat free+inactive+speculative pages",
+			Reason: "one or more page counters are missing or overflow byte conversion", Confidence: 0,
+		})
+	}
+}
+
+func appendUnavailableCoreDarwinVMMetrics(snapshot *corePlatformSnapshot, err error) {
+	for _, metric := range []struct {
+		name string
+		unit string
+	}{
+		{"vm_page_size_bytes", "bytes"},
+		{"memory_free_bytes", "bytes"},
+		{"memory_active_bytes", "bytes"},
+		{"memory_inactive_bytes", "bytes"},
+		{"memory_speculative_bytes", "bytes"},
+		{"memory_wired_bytes", "bytes"},
+		{"memory_purgeable_bytes", "bytes"},
+		{"memory_file_backed_bytes", "bytes"},
+		{"memory_anonymous_bytes", "bytes"},
+		{"memory_compressed_stored_bytes", "bytes"},
+		{"memory_compressed_occupied_bytes", "bytes"},
+		{"memory_available_bytes", "bytes"},
+		{"page_faults_total", "faults"},
+		{"pageins_total", "pages"},
+		{"pageouts_total", "pages"},
+		{"swapins_total", "pages"},
+		{"swapouts_total", "pages"},
+	} {
+		snapshot.Measurements = append(snapshot.Measurements, coreReading{
+			Name: metric.name, Unit: metric.unit, Status: coreErrorStatus(err),
+			Source: "vm_stat", Reason: err.Error(), Confidence: 0,
+		})
+	}
 }
 
 func readCoreDarwinSwapBytes() (uint64, uint64, error) {

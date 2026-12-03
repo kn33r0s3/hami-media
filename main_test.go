@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kn33r0s3/hami-media/internal/hamicore"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
@@ -75,6 +76,23 @@ func TestLocalPairReceivesAudioAndVideoRTP(t *testing.T) {
 	}
 	if result.Video.FirstTimestamp == result.Video.LastTimestamp {
 		t.Fatalf("video RTP timestamp did not advance: %+v", result.Video)
+	}
+}
+
+func TestRootDirectMediaCommandsUseSharedCoreRegistry(t *testing.T) {
+	for _, command := range []string{
+		"direct-media-contract", "direct-media-publish", "direct-media-receive",
+	} {
+		if !hamicore.IsDirectMediaWorkerCommand(command) {
+			t.Errorf("shared worker registry does not recognize %q", command)
+		}
+	}
+	handled, err := runHamiCoreSubcommand([]string{"direct-media-contract", "--unexpected"})
+	if !handled || err == nil {
+		t.Fatalf("root executable did not delegate to the shared worker dispatcher: handled %t, err %v", handled, err)
+	}
+	if hamicore.IsDirectMediaWorkerCommand("observe") {
+		t.Fatal("worker registry unexpectedly owns a Core observation command")
 	}
 }
 
@@ -1592,6 +1610,73 @@ func TestSFUHostPreflightParsesCountersAndEnforcesStops(t *testing.T) {
 	}
 	if failures := sfuHostWatchdogFailures(noPool); len(failures) != wantWatchdogFailures {
 		t.Fatalf("no-pool host sample under pressure failures = %v, want %d pressure failure(s)", failures, wantWatchdogFailures)
+	}
+}
+
+func TestBoundedLocalExperimentAdmissionIsSeparateFromProtectedSwapGate(t *testing.T) {
+	if !hostPressureSupported {
+		t.Skip("bounded local admission requires native memory-pressure telemetry")
+	}
+	snapshot := sfuHostSnapshot{
+		PressureLevel: sfuHostNormalPressureLevel,
+		SwapUsedMiB:   sfuHostMaxUsedSwapMiB + 1,
+		MemFreeMiB:    sfuHostLocalExperimentMinFreeMemMiB,
+		FreeDiskBytes: sfuHostMinFreeDiskBytes,
+	}
+	if failures := sfuHostPreflightFailures(snapshot); len(failures) == 0 {
+		t.Fatal("strict production preflight unexpectedly allowed swap above the protected limit")
+	}
+	if failures := sfuHostLocalExperimentPreflightFailures(snapshot); len(failures) != 0 {
+		t.Fatalf("bounded local policy rejected normal pressure, sufficient reclaimable memory, and disk despite historical swap: %v", failures)
+	}
+	if failures := sfuHostLocalExperimentWatchdogFailures(snapshot); len(failures) != 0 {
+		t.Fatalf("bounded local watchdog treated historical swap occupancy as active pressure: %v", failures)
+	}
+
+	snapshot.PressureLevel++
+	snapshot.MemFreeMiB--
+	snapshot.FreeDiskBytes--
+	if failures := sfuHostLocalExperimentPreflightFailures(snapshot); len(failures) != 3 {
+		t.Fatalf("bounded local policy failures = %v, want pressure, memory, and disk stops", failures)
+	}
+	if failures := sfuHostLocalExperimentWatchdogFailures(snapshot); len(failures) != 2 {
+		t.Fatalf("bounded local watchdog failures = %v, want pressure and disk stops", failures)
+	}
+}
+
+func TestBoundedLocalExperimentLimitsAreFailClosed(t *testing.T) {
+	const heapLimit = 256 << 20
+	if err := validateBoundedLocalExperiment("darwin", "sfu-single", 1, 2, 1, 3*time.Second, heapLimit, false); err != nil {
+		t.Fatalf("valid bounded local experiment rejected: %v", err)
+	}
+	for _, test := range []struct {
+		name        string
+		goos        string
+		mode        string
+		publishers  int
+		viewers     int
+		cells       int
+		duration    time.Duration
+		heapBytes   uint64
+		allowUnsafe bool
+	}{
+		{name: "non-darwin", goos: "linux", mode: "sfu-single", publishers: 1, viewers: 1, cells: 1, duration: time.Second, heapBytes: heapLimit},
+		{name: "other-mode", goos: "darwin", mode: "m9h", publishers: 1, viewers: 1, cells: 1, duration: time.Second, heapBytes: heapLimit},
+		{name: "too-many-viewers", goos: "darwin", mode: "sfu-single", publishers: 1, viewers: 3, cells: 1, duration: time.Second, heapBytes: heapLimit},
+		{name: "long-duration", goos: "darwin", mode: "sfu-single", publishers: 1, viewers: 1, cells: 1, duration: 7 * time.Second, heapBytes: heapLimit},
+		{name: "large-heap", goos: "darwin", mode: "sfu-single", publishers: 1, viewers: 1, cells: 1, duration: time.Second, heapBytes: heapLimit + 1},
+		{name: "unbounded-heap", goos: "darwin", mode: "sfu-single", publishers: 1, viewers: 1, cells: 1, duration: time.Second, heapBytes: 0},
+		{name: "unsafe-override", goos: "darwin", mode: "sfu-single", publishers: 1, viewers: 1, cells: 1, duration: time.Second, heapBytes: heapLimit, allowUnsafe: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateBoundedLocalExperiment(
+				test.goos, test.mode, test.publishers, test.viewers, test.cells,
+				test.duration, test.heapBytes, test.allowUnsafe,
+			)
+			if err == nil {
+				t.Fatal("invalid bounded local experiment arguments were accepted")
+			}
+		})
 	}
 }
 

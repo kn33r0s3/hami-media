@@ -19,6 +19,9 @@ mechanism investigation, and the first target product / latency
 budget each need owner approval first (see
 [docs/approval-register.md](docs/approval-register.md)).
 
+Hami Core is a separate experimental host-observation and discovery tool. It
+does not participate in the SFU media path or set production defaults.
+
 **How work lands here:** VM first — every change runs and passes in
 the VM before it is synced anywhere else. See [docs/change-log.md](docs/change-log.md)
 and [docs/stop-rules.md](docs/stop-rules.md).
@@ -176,6 +179,8 @@ Splitting the server core into an importable Go package is planned work. It is l
 - [Troubleshooting](docs/troubleshooting.md) — common failures.
 - [Measurement harness notes](docs/integration.md) — how latency is measured.
 - [Auth and TURN design notes](docs/auth-turn.md) — why auth works this way.
+- [Hami Core v0](docs/hami-core-v0.md) — bounded host observation and local experiments.
+- [Hami Core Evolution V2](docs/hami-evolution-v2.md) — discovery, evidence, and authorization limits.
 
 ## Known limits
 

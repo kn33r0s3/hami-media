@@ -54,8 +54,23 @@ func connect(values []int) int {
 		t.Fatal(err)
 	}
 	ledger := filepath.Join(t.TempDir(), "knowledge.jsonl")
+	runSourceCycle := func(authorize bool) (coreDiscoveryCycleOutput, error) {
+		observe := func(context.Context, bool) (coreObservation, error) {
+			return coreObservation{
+				ObservedAt:    time.Now().UTC(),
+				EvidenceClass: coreEvidenceTest,
+				OS:            "test",
+				Measurements: []coreReading{
+					{Name: "logical_cpus", Value: 8, Unit: "count", Status: "available"},
+				},
+			}, nil
+		}
+		return runCoreDiscoveryCycleContextWithObserver(
+			context.Background(), root, ledger, authorize, false, observe,
+		)
+	}
 
-	proposal, err := runCoreDiscoveryCycle(root, ledger, false)
+	proposal, err := runSourceCycle(false)
 	if err != nil {
 		t.Fatalf("read-only discovery cycle: %v", err)
 	}
@@ -89,7 +104,7 @@ func connect(values []int) int {
 		t.Fatalf("experiment omitted measurable prediction, controls, or decision evidence: %+v", proposal.Experiment)
 	}
 
-	baseline, err := runCoreDiscoveryCycle(root, ledger, true)
+	baseline, err := runSourceCycle(true)
 	if err != nil {
 		t.Fatalf("authorized baseline discovery: %v", err)
 	}
@@ -112,7 +127,7 @@ func connect(values []int) int {
 		t.Fatalf("fixture measurements were not labeled TEST evidence: result=%+v discovery=%+v", baseline.Result, baseline.Discovery)
 	}
 
-	confirmation, err := runCoreDiscoveryCycle(root, ledger, true)
+	confirmation, err := runSourceCycle(true)
 	if err != nil {
 		t.Fatalf("restart-informed confirmation: %v", err)
 	}
@@ -243,7 +258,15 @@ func Candidate(values []int) int {
 	if err := os.WriteFile(sourcePath, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	output, err := runCoreDiscoveryCycle(root, filepath.Join(t.TempDir(), "knowledge.jsonl"), true)
+	observer := func(context.Context, bool) (coreObservation, error) {
+		return coreObservation{
+			ObservedAt: time.Now().UTC(), EvidenceClass: coreEvidenceTest, OS: "test",
+			Measurements: []coreReading{{Name: "logical_cpus", Value: 8, Unit: "count", Status: "available"}},
+		}, nil
+	}
+	output, err := runCoreDiscoveryCycleContextWithObserver(
+		context.Background(), root, filepath.Join(t.TempDir(), "knowledge.jsonl"), true, false, observer,
+	)
 	if err != nil {
 		t.Fatalf("read-only unsupported-source cycle: %v", err)
 	}
@@ -388,6 +411,359 @@ func Unlisted(values []int) int {
 	}
 }
 
+func TestCoreMachineDiscoveryGeneratesAndRanksEvidenceDerivedExperiment(t *testing.T) {
+	now := time.Now().UTC()
+	observation := coreMachineResourceFixture(now, 0)
+	observation.EvidenceClass = coreEvidenceReal
+	plan := buildCoreMachineResourcePlan(t.TempDir(), observation, "event-000001", nil, now)
+	if plan == nil {
+		t.Fatal("high occupied swap and non-normal pressure did not produce an investigation")
+	}
+	if plan.Experiment.Domain != "machine_resource" ||
+		plan.Experiment.Stage != "bounded-resource-observation-window" ||
+		plan.Experiment.ConditionFingerprint == "" ||
+		plan.Experiment.ExpectedInformationGain <= 0 ||
+		plan.Experiment.RiskScore != 0 ||
+		len(plan.Hypotheses) < 4 {
+		t.Fatalf("generated machine experiment is incomplete: %+v", plan)
+	}
+	for _, hypothesis := range plan.Hypotheses {
+		if len(hypothesis.ContextEvidenceIDs) == 0 || hypothesis.FalsificationCondition == "" ||
+			hypothesis.ConfidenceBasis == "" || hypothesis.Class != coreEvidenceHypothesis {
+			t.Fatalf("hypothesis lacks provenance, falsifier, or confidence basis: %+v", hypothesis)
+		}
+	}
+	sourceAlternative := coreDiscoveryPlan{
+		Experiment: coreDiscoveryExperiment{ID: "source-alternative"},
+		Score:      2,
+	}
+	scores := coreDiscoveryCandidateScores(plan, []coreDiscoveryPlan{sourceAlternative})
+	if len(scores) != 2 || scores[0].CandidateID != plan.Experiment.ID ||
+		scores[0].Score <= scores[1].Score ||
+		!strings.Contains(scores[1].Reason, "lower current-objective relevance") {
+		t.Fatalf("candidate ranking did not expose the selected experiment and rejected alternative: %+v", scores)
+	}
+	allowed := authorizeCoreMachineObservationExperiment(plan.Experiment, now)
+	if !allowed.Allowed || allowed.GrantedBy != "existing_core_read_only_observation_policy" {
+		t.Fatalf("existing read-only capability was not authorized: %+v", allowed)
+	}
+	if err := validateCoreMachineObservationAuthorization(plan.Experiment, allowed, now.Add(time.Second)); err != nil {
+		t.Fatalf("valid machine observation authorization was rejected: %v", err)
+	}
+	if err := validateCoreMachineObservationAuthorization(plan.Experiment, allowed, *allowed.ExpiresAt); err == nil {
+		t.Fatal("expired machine observation authorization was accepted")
+	}
+	mismatched := allowed
+	mismatched.CandidateID = "different-experiment"
+	if err := validateCoreMachineObservationAuthorization(plan.Experiment, mismatched, now); err == nil {
+		t.Fatal("authorization for a different machine experiment was accepted")
+	}
+	unsafe := plan.Experiment
+	unsafe.SafetyClass = "terminate_process"
+	if authorizeCoreMachineObservationExperiment(unsafe, now).Allowed {
+		t.Fatal("unsafe machine experiment was authorized")
+	}
+
+	changed := coreMachineResourceFixture(now, 0)
+	for index := range changed.Measurements {
+		if changed.Measurements[index].Name == "memory_pressure_level" {
+			changed.Measurements[index].Value = 1
+		}
+		if changed.Measurements[index].Name == "swap_used_bytes" {
+			changed.Measurements[index].Value = 128 << 20
+		}
+	}
+	if next := buildCoreMachineResourcePlan(t.TempDir(), changed, "event-000002", nil, now); next != nil {
+		t.Fatalf("a changed, normal resource state still selected the same pressure investigation: %+v", next)
+	}
+
+	failedResult := coreDiscoveryExperimentResult{
+		Domain: "machine_resource", ExperimentID: plan.Experiment.ID,
+		ConditionFingerprint: plan.Experiment.ConditionFingerprint,
+		Status:               "failed", FinishedAt: now,
+	}
+	failedEvent := coreLedgerEvent{
+		EventID: "event-000003", EventType: "discovery_experiment_result",
+		OccurredAt: now, Payload: mustJSONForDiscoveryTest(t, failedResult),
+	}
+	if repeated := buildCoreMachineResourcePlan(
+		t.TempDir(), observation, "event-000004", []coreLedgerEvent{failedEvent}, now.Add(time.Minute),
+	); repeated != nil {
+		t.Fatalf("recent failed experiment was selected again without new evidence: %+v", repeated)
+	}
+	if newWindow := buildCoreMachineResourcePlan(
+		t.TempDir(), observation, "event-000005", []coreLedgerEvent{failedEvent}, now.Add(coreDiscoveryResourceCooldown+time.Second),
+	); newWindow == nil {
+		t.Fatal("stale failed evidence permanently blocked a new observation window")
+	}
+}
+
+func TestCoreMachineDiscoveryLearnsStableSwapWithoutClaimingCause(t *testing.T) {
+	now := time.Now().UTC()
+	plan := buildCoreMachineResourcePlan(
+		t.TempDir(), coreMachineResourceFixture(now, 0), "event-000001", nil, now,
+	)
+	if plan == nil {
+		t.Fatal("test fixture did not produce a machine hypothesis")
+	}
+	samples := make([]coreDiscoveryResourceSample, 3)
+	for index := range samples {
+		observation := coreMachineResourceFixture(now.Add(time.Duration(index)*time.Second), index)
+		eventID := fmt.Sprintf("event-%06d", index+1)
+		samples[index] = summarizeCoreDiscoveryResourceSample(observation, eventID)
+		if index > 0 {
+			zero := 0.0
+			pageIn := float64(index * 20)
+			pageOut := float64(index * 5)
+			samples[index].SwapOutRate = &zero
+			samples[index].PageOutRate = &pageOut
+			samples[index].SwapInRate = &zero
+			samples[index].PageInRate = &pageIn
+		}
+	}
+	result := coreDiscoveryExperimentResult{
+		Domain: "machine_resource", Status: "passed", ExperimentID: plan.Experiment.ID,
+		ConditionFingerprint: plan.Experiment.ConditionFingerprint,
+		MachineSamples:       samples, Class: coreEvidenceReal,
+	}
+	result.HypothesisOutcomes, result.ObservedOutcome, result.Unknowns =
+		coreDiscoveryMachineOutcomes(plan.Experiment, samples)
+	activeID, retainedID, footprintID, compressionID :=
+		plan.Experiment.HypothesisIDs[0], plan.Experiment.HypothesisIDs[1],
+		plan.Experiment.HypothesisIDs[2], plan.Experiment.HypothesisIDs[3]
+	if result.HypothesisOutcomes[activeID] != "not_supported_no_swapouts_observed" ||
+		result.HypothesisOutcomes[retainedID] != "supported_as_temporal_description" ||
+		result.HypothesisOutcomes[footprintID] != "not_supported_below_1_percent_measurement_criterion" ||
+		result.HypothesisOutcomes[compressionID] != "supported_as_material_coobserved_state_not_causality" {
+		t.Fatalf("measured intervals did not update the competing hypotheses: %+v", result.HypothesisOutcomes)
+	}
+	if !strings.Contains(result.ObservedOutcome, "swap-out rates were 0.000 → 0.000 pages/s") ||
+		!strings.Contains(result.ObservedOutcome, "page-out rates were 5.000 → 10.000 pages/s") ||
+		!strings.Contains(result.ObservedOutcome, "compressed memory was 8589934592 bytes (33.33% of physical memory)") ||
+		!strings.Contains(result.ObservedOutcome, "CPU idle was 84.90 → 84.90 → 84.90%") {
+		t.Fatalf("result omitted exact measured intervals or confused page-outs with swap-outs: %s", result.ObservedOutcome)
+	}
+	evaluation := evaluateCoreDiscovery(plan.Experiment, result, "event-000010")
+	if evaluation.Status != "supported" ||
+		!strings.Contains(evaluation.Interpretation, "do not explain why pressure is present") ||
+		!strings.Contains(evaluation.Interpretation, "Compressed memory was a material co-observed state") ||
+		!strings.Contains(evaluation.NextInvestigation, "cause remains unidentifiable") ||
+		evaluation.UpdatedHypothesisConfidences[activeID] >= 0.5 ||
+		evaluation.UpdatedHypothesisConfidences[retainedID] <= 0.5 {
+		t.Fatalf("evaluation overstated or failed to learn from the measurement: %+v", evaluation)
+	}
+}
+
+func TestCoreMachineDiscoveryMissingPagingTelemetryRemainsUnknown(t *testing.T) {
+	now := time.Now().UTC()
+	plan := buildCoreMachineResourcePlan(
+		t.TempDir(), coreMachineResourceFixture(now, 0), "event-000001", nil, now,
+	)
+	if plan == nil {
+		t.Fatal("test fixture did not produce a machine hypothesis")
+	}
+	samples := make([]coreDiscoveryResourceSample, coreDiscoveryResourceSamples)
+	for index := range samples {
+		samples[index] = summarizeCoreDiscoveryResourceSample(
+			coreMachineResourceFixture(now.Add(time.Duration(index)*time.Second), index),
+			fmt.Sprintf("event-%06d", index+1),
+		)
+		samples[index].SwapOutRate = nil
+		samples[index].PageOutRate = nil
+		samples[index].PageInRate = nil
+		samples[index].SwapInRate = nil
+	}
+	outcomes, observed, unknowns := coreDiscoveryMachineOutcomes(plan.Experiment, samples)
+	activeID := plan.Experiment.HypothesisIDs[0]
+	if outcomes[activeID] != "inconclusive" ||
+		!strings.Contains(observed, "swap-out rates were unknown → unknown pages/s") ||
+		!strings.Contains(observed, "interval counters were unavailable") ||
+		len(unknowns) == 0 {
+		t.Fatalf("missing telemetry was converted into a conclusion: outcomes=%+v observed=%q unknowns=%+v",
+			outcomes, observed, unknowns)
+	}
+}
+
+func TestCoreMachineDiscoveryCyclePersistsRealDecisionAndResumesWithoutRepeating(t *testing.T) {
+	root := t.TempDir()
+	store := filepath.Join(t.TempDir(), "machine-discovery.jsonl")
+	observations := 0
+	observer := func(context.Context, bool) (coreObservation, error) {
+		index := observations
+		observations++
+		return coreMachineResourceFixture(time.Now().UTC(), index), nil
+	}
+	output, err := runCoreDiscoveryCycleContextWithObserver(
+		context.Background(), root, store, false, false, observer,
+	)
+	if err != nil {
+		t.Fatalf("run machine-resource discovery: %v", err)
+	}
+	if observations != coreDiscoveryResourceSamples ||
+		output.Experiment == nil || output.Experiment.Domain != "machine_resource" ||
+		output.Result == nil || output.Result.Status != "passed" ||
+		output.Result.Class != coreEvidenceTest ||
+		output.Evaluation == nil || output.Discovery == nil ||
+		output.Discovery.Class != coreEvidenceTest ||
+		output.MachineModelEventID == "" || output.DecisionEventID == "" {
+		t.Fatalf("bounded discovery cycle did not complete as TEST evidence with provenance: calls=%d output=%+v", observations, output)
+	}
+	if output.Discovery == nil {
+		t.Fatal("machine discovery result was not persisted")
+	}
+	evidenceIDs := make(map[string]struct{}, len(output.Discovery.EvidenceIDs))
+	for _, evidenceID := range output.Discovery.EvidenceIDs {
+		if _, exists := evidenceIDs[evidenceID]; exists {
+			t.Fatalf("discovery provenance repeated evidence event %q: %+v", evidenceID, output.Discovery.EvidenceIDs)
+		}
+		evidenceIDs[evidenceID] = struct{}{}
+	}
+	events, err := readCoreLedger(store)
+	if err != nil {
+		t.Fatalf("verify discovery ledger: %v", err)
+	}
+	for _, eventType := range []string{
+		"machine_observation", "machine_model", "resource_assessment",
+		"discovery_hypotheses", "discovery_experiment_proposed", "discovery_decision",
+		"autonomy_decision", "discovery_experiment_started", "discovery_experiment_result",
+		"discovery_evaluation", "discovery", "discovery_action",
+	} {
+		found := false
+		for _, event := range events {
+			if event.EventType == eventType {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("ledger omitted discovery cycle event %q", eventType)
+		}
+	}
+	firstResultCount := countDiscoveryMachineResults(events)
+	if firstResultCount != 1 {
+		t.Fatalf("machine experiment result count = %d, want one", firstResultCount)
+	}
+
+	secondCalls := 0
+	restartedObserver := func(context.Context, bool) (coreObservation, error) {
+		secondCalls++
+		return coreMachineResourceFixture(time.Now().UTC(), 0), nil
+	}
+	restarted, err := runCoreDiscoveryCycleContextWithObserver(
+		context.Background(), root, store, false, true, restartedObserver,
+	)
+	if err != nil {
+		t.Fatalf("resume discovery after restart: %v", err)
+	}
+	events, err = readCoreLedger(store)
+	if err != nil {
+		t.Fatalf("verify resumed ledger: %v", err)
+	}
+	if secondCalls != 1 || countDiscoveryMachineResults(events) != firstResultCount ||
+		restarted.Experiment != nil || len(events) == 0 {
+		t.Fatalf("restart repeated an uninformative resource experiment: calls=%d output=%+v results=%d",
+			secondCalls, restarted, countDiscoveryMachineResults(events))
+	}
+	foundRecovery := false
+	for _, event := range events {
+		if event.EventType == "restart_recovery" {
+			foundRecovery = true
+		}
+	}
+	if !foundRecovery {
+		t.Fatal("restart did not record recovery of prior discovery knowledge")
+	}
+}
+
+func TestCoreMachineDiscoveryCancellationIsBoundedAndRecordedAsFailure(t *testing.T) {
+	now := time.Now().UTC()
+	plan := buildCoreMachineResourcePlan(
+		t.TempDir(), coreMachineResourceFixture(now, 0), "event-000001", nil, now,
+	)
+	if plan == nil {
+		t.Fatal("test fixture did not produce a resource observation experiment")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls := 0
+	observer := func(context.Context, bool) (coreObservation, error) {
+		calls++
+		return coreMachineResourceFixture(time.Now().UTC(), calls), nil
+	}
+	result, _, err := runCoreMachineResourceExperiment(
+		ctx, filepath.Join(t.TempDir(), "ledger.jsonl"), observer,
+		coreMachineResourceFixture(now, 0), "event-000001", plan.Experiment,
+	)
+	if err == nil || calls != 0 || result.Status != "failed" ||
+		result.FailureClass != "cancelled" || len(result.MachineSamples) != 1 {
+		t.Fatalf("cancelled observation did not stop safely with a partial record: err=%v calls=%d result=%+v", err, calls, result)
+	}
+	evaluation := evaluateCoreDiscovery(plan.Experiment, result, "event-000002")
+	if evaluation.Status != "failed" ||
+		!strings.Contains(evaluation.Interpretation, "partial samples and failure are retained") ||
+		!strings.Contains(evaluation.NextInvestigation, "Wait for a changed host condition") {
+		t.Fatalf("failed observation did not update learning/stopping state: %+v", evaluation)
+	}
+}
+
+func coreMachineResourceFixture(observedAt time.Time, index int) coreObservation {
+	physicalMemory := float64(24 << 30)
+	swapUsed := float64(3_370_000_000)
+	available := float64(5_700_000_000)
+	pressure := 2.0
+	compressed := float64(8 << 30)
+	pageins := float64(1000 + index*100)
+	pageouts := 100.0
+	swapouts := 200.0
+	return coreObservation{
+		ObservedAt: observedAt, ResourceCountersAt: observedAt, NetworkCountersAt: observedAt,
+		EvidenceClass: coreEvidenceTest, OS: "darwin", Architecture: "arm64",
+		Processes: []coreProcessSample{{
+			ID: "core-self", ManagementScope: "core_self", OwnerScope: "same_user",
+			PhysicalFootprintBytes: 16 << 20, PhysicalFootprintStatus: "available",
+		}},
+		Measurements: []coreReading{
+			{Name: "memory_pressure_level", Value: pressure, Unit: "level", Status: "available", Confidence: 0.95},
+			{Name: "physical_memory_bytes", Value: physicalMemory, Unit: "bytes", Status: "available", Confidence: 1},
+			{Name: "memory_available_bytes", Value: available, Unit: "bytes", Status: "available", Confidence: 0.95},
+			{Name: "memory_used_bytes", Value: physicalMemory - available, Unit: "bytes", Status: "available", Confidence: 0.8},
+			{Name: "memory_compressed_stored_bytes", Value: compressed * 1.5, Unit: "bytes", Status: "available", Confidence: 0.95},
+			{Name: "memory_compressed_occupied_bytes", Value: compressed, Unit: "bytes", Status: "available", Confidence: 0.95},
+			{Name: "swap_used_bytes", Value: swapUsed, Unit: "bytes", Status: "available", Confidence: 0.95},
+			{Name: "memory_pressure_level_delta", Value: 0, Unit: "levels", Status: "available", Confidence: 0.9},
+			{Name: "pageins_total", Value: pageins, Unit: "pages", Status: "available", Confidence: 0.95},
+			{Name: "pageouts_total", Value: pageouts, Unit: "pages", Status: "available", Confidence: 0.95},
+			{Name: "swapouts_total", Value: swapouts, Unit: "pages", Status: "available", Confidence: 0.95},
+			{Name: "swapins_total", Value: 1000, Unit: "pages", Status: "available", Confidence: 0.95},
+			{Name: "system_cpu_idle_percent", Value: 84.9, Unit: "percent", Status: "available", Confidence: 0.9},
+			{Name: "process_inventory", Value: 1, Unit: "status", Status: "available", Confidence: 0.95},
+		},
+	}
+}
+
+func mustJSONForDiscoveryTest(t *testing.T, value any) json.RawMessage {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+func countDiscoveryMachineResults(events []coreLedgerEvent) int {
+	count := 0
+	for _, event := range events {
+		if event.EventType != "discovery_experiment_result" {
+			continue
+		}
+		var result coreDiscoveryExperimentResult
+		if json.Unmarshal(event.Payload, &result) == nil && result.Domain == "machine_resource" {
+			count++
+		}
+	}
+	return count
+}
+
 func TestCoreDiscoveryAgentRunsBoundedEvidenceDrivenCycles(t *testing.T) {
 	root := t.TempDir()
 	functionName := "Inspect" + randomDiscoverySuffix(t)
@@ -410,9 +786,18 @@ func %s(values []int) int {
 		t.Fatal(err)
 	}
 	ledger := filepath.Join(t.TempDir(), "agent-knowledge.jsonl")
-	if err := runCoreDiscoveryAgent(
+	observe := func(context.Context, bool) (coreObservation, error) {
+		return coreObservation{
+			ObservedAt: time.Now().UTC(),
+			OS:         "test",
+			Measurements: []coreReading{
+				{Name: "logical_cpus", Value: 8, Unit: "count", Status: "available"},
+			},
+		}, nil
+	}
+	if err := runCoreDiscoveryAgentWithObserver(
 		context.Background(), root, ledger, time.Second, 5*time.Second, 2,
-		true, io.Discard, io.Discard,
+		true, io.Discard, io.Discard, observe,
 	); err != nil {
 		t.Fatalf("run bounded discovery agent: %v", err)
 	}

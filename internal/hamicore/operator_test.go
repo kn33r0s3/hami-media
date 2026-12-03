@@ -1,7 +1,9 @@
 package hamicore
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -9,20 +11,74 @@ import (
 
 func TestOperatorDerivesSchedulerCandidateFromObservedMachine(t *testing.T) {
 	tests := []struct {
-		current int
-		cpus    int
-		want    int
+		name        string
+		current     int
+		logicalCPUs int
+		demand      float64
+		repeats     int
+		want        int
 	}{
-		{current: 10, cpus: 10, want: 7},
-		{current: 8, cpus: 4, want: 3},
-		{current: 2, cpus: 2, want: 1},
-		{current: 1, cpus: 1, want: 1},
-		{current: 0, cpus: 8, want: 0},
+		{name: "measured demand rounds up", current: 10, logicalCPUs: 10, demand: 6.2, repeats: 3, want: 7},
+		{name: "demand capped by machine", current: 8, logicalCPUs: 4, demand: 2.4, repeats: 3, want: 3},
+		{name: "retain one scheduler", current: 2, logicalCPUs: 2, demand: 0.7, repeats: 3, want: 1},
+		{name: "cannot reduce one scheduler", current: 1, logicalCPUs: 1, demand: 0.4, repeats: 3, want: 1},
+		{name: "invalid current scheduler", current: 0, logicalCPUs: 8, demand: 2, repeats: 3, want: 0},
+		{name: "insufficient evidence", current: 8, logicalCPUs: 8, demand: 2, repeats: 1, want: 8},
+		{name: "demand exceeds machine capacity", current: 8, logicalCPUs: 4, demand: 5, repeats: 3, want: 8},
 	}
 	for _, test := range tests {
-		if got := deriveOperatorGOMAXPROCS(test.current, test.cpus); got != test.want {
-			t.Errorf("deriveOperatorGOMAXPROCS(%d, %d) = %d, want %d", test.current, test.cpus, got, test.want)
+		t.Run(test.name, func(t *testing.T) {
+			baseline := make([]operatorRTPTrial, test.repeats)
+			for index := range baseline {
+				baseline[index] = operatorTestTrial(1, 20*time.Millisecond)
+				baseline[index].Elapsed = int64(time.Second)
+				baseline[index].ProcessCPU = test.demand
+			}
+			if got := deriveOperatorGOMAXPROCS(test.current, test.logicalCPUs, baseline); got != test.want {
+				t.Fatalf("deriveOperatorGOMAXPROCS(%d, %d, measured trials) = %d, want %d",
+					test.current, test.logicalCPUs, got, test.want)
+			}
+		})
+	}
+}
+
+func TestOperatorSkipsMatchingRejectedSchedulerAction(t *testing.T) {
+	source := map[string]string{"main.go": "main", "internal/hamicore/core.go": "core"}
+	baseline := []operatorRTPTrial{
+		operatorTestTrial(2, 20*time.Millisecond),
+		operatorTestTrial(2, 20*time.Millisecond),
+	}
+	baseline[0].SlowConsumerDelayMS, baseline[1].SlowConsumerDelayMS = 40, 40
+	prior := &operatorDecision{
+		Status: "rejected_and_rolled_back", ObservedGOMAXPROCS: 8, CandidateGOMAXPROCS: 3,
+		MachineIdentity: "machine", BinarySHA256: "binary", SourceSHA256: source,
+		Baseline: baseline,
+	}
+	if !operatorShouldSkipRejectedSchedulerAction(prior, "machine", source, "binary", 8, 3, baseline) {
+		t.Fatal("matching rejected scheduler action was not suppressed")
+	}
+	changed := append([]operatorRTPTrial(nil), baseline...)
+	changed[0].ProcessCPU = 3
+	changed[1].ProcessCPU = 3
+	if operatorShouldSkipRejectedSchedulerAction(prior, "machine", source, "binary", 8, 3, changed) {
+		t.Fatal("materially changed CPU demand incorrectly suppressed a new evaluation")
+	}
+}
+
+func TestOperatorResourceGateFailsClosed(t *testing.T) {
+	for _, status := range []string{
+		"blocked: used swap exceeds existing gate",
+		"unknown: memory pressure unavailable",
+		"baseline_only",
+	} {
+		if operatorResourceGateAllows(coreResourceAssessment{ExistingMediaGate: status}) {
+			t.Errorf("resource gate status %q was allowed", status)
 		}
+	}
+	if !operatorResourceGateAllows(coreResourceAssessment{
+		ExistingMediaGate: "meets_observed_existing_gates",
+	}) {
+		t.Fatal("passing protected resource gate was rejected")
 	}
 }
 
@@ -31,7 +87,7 @@ func TestOperatorAuthorizationIsExpiringAndActionScoped(t *testing.T) {
 	scope := operatorAuthorization{
 		IssuedAt: now, ExpiresAt: now.Add(time.Minute),
 		Scope: "loopback-only", Loopback: true, MaxServices: 1,
-		Actions: []string{"start-managed-process", "stop-owned-process"},
+		Actions: []string{"start-managed-process", "configure-runtime-scheduler", "stop-owned-process"},
 	}
 	if err := validateOperatorAuthorization(scope, now); err != nil {
 		t.Fatalf("valid local scope rejected: %v", err)
@@ -145,6 +201,63 @@ func TestReadManagedProcessPSReportsCurrentProcess(t *testing.T) {
 		t.Fatalf("read process nice value: %v", err)
 	}
 	t.Logf("current process nice value: %d", nice)
+}
+
+func TestManagedProcessIdentityIncludesPIDParentStartAndExecutable(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	identity, err := readManagedProcessIdentity(ctx, os.Getpid())
+	if err != nil {
+		t.Fatalf("read current process identity: %v", err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if identity.PID != os.Getpid() || identity.ParentPID <= 0 ||
+		identity.StartedAt.IsZero() || identity.Executable == "" ||
+		!managedProcessExecutableMatches(identity.Executable, executable) {
+		t.Fatalf("current process identity = %+v", identity)
+	}
+	if !managedProcessIdentityMatches(identity, identity) {
+		t.Fatal("identical managed process identity did not match")
+	}
+	for _, changed := range []managedProcessIdentity{
+		{PID: identity.PID + 1, ParentPID: identity.ParentPID, StartedAt: identity.StartedAt, Executable: identity.Executable},
+		{PID: identity.PID, ParentPID: identity.ParentPID + 1, StartedAt: identity.StartedAt, Executable: identity.Executable},
+		{PID: identity.PID, ParentPID: identity.ParentPID, StartedAt: identity.StartedAt.Add(time.Second), Executable: identity.Executable},
+		{PID: identity.PID, ParentPID: identity.ParentPID, StartedAt: identity.StartedAt, Executable: "/not/the/current/executable"},
+	} {
+		if managedProcessIdentityMatches(identity, changed) {
+			t.Errorf("changed process identity was accepted: %+v", changed)
+		}
+	}
+}
+
+func TestManagedMediaServiceStopIsIdempotentAfterExit(t *testing.T) {
+	command := exec.Command("true")
+	if err := command.Run(); err != nil {
+		t.Fatalf("run completed owned child: %v", err)
+	}
+	logFile, err := os.CreateTemp(t.TempDir(), "managed-service-*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &managedMediaService{
+		command: command,
+		log:     logFile,
+		done:    make(chan struct{}),
+	}
+	close(service.done)
+	if err := service.stop(); err != nil {
+		t.Fatalf("first stop after child exit: %v", err)
+	}
+	if err := service.stop(); err != nil {
+		t.Fatalf("duplicate stop after child exit: %v", err)
+	}
+	if _, err := os.Stat(logFile.Name()); !os.IsNotExist(err) {
+		t.Fatalf("managed child log was not finalized once: %v", err)
+	}
 }
 
 func operatorTestTrial(cpu float64, p99 time.Duration) operatorRTPTrial {

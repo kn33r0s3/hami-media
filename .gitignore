@@ -6,6 +6,8 @@ hami-media
 # Run logs and measurement output stay out of the repo, except the recorded
 # local safe-suite summary referenced by docs/change-log.md.
 *.log
+/results/*
+!/results/test-all/
 /results/test-all/*/
 !/results/test-all/20261128T141000Z-Rvqv8B/
 /results/test-all/20261128T141000Z-Rvqv8B/*
@@ -13,3 +15,13 @@ hami-media
 
 # macOS Finder metadata.
 .DS_Store
+hami-core
+hami-media.test
+
+# Compiled outputs and test binaries: never commit or hash them.
+/hami-core
+*.test
+
+# Python bytecode.
+__pycache__/
+*.pyc

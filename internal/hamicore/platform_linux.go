@@ -63,6 +63,28 @@ func readCoreProcessRSSBytes() (uint64, error) {
 	return residentPages * uint64(os.Getpagesize()), nil
 }
 
+func readCoreProcessPhysicalFootprint(_ context.Context, pid int) (uint64, error) {
+	if pid <= 0 {
+		return 0, errors.New("process footprint PID is invalid")
+	}
+	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "smaps_rollup"))
+	if err != nil {
+		return 0, fmt.Errorf("read process proportional set size: %w", err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != "Pss:" || fields[2] != "kB" {
+			continue
+		}
+		kib, parseErr := strconv.ParseUint(fields[1], 10, 64)
+		if parseErr != nil || kib > ^uint64(0)/1024 {
+			return 0, fmt.Errorf("parse process PSS %q", fields[1])
+		}
+		return kib * 1024, nil
+	}
+	return 0, errors.New("smaps_rollup omitted Pss")
+}
+
 func readCorePlatformSnapshot(_ context.Context, includeStatic bool) (corePlatformSnapshot, error) {
 	snapshot := corePlatformSnapshot{}
 	physicalCPUs, err := readCoreLinuxPhysicalCPUCount()

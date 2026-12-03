@@ -33,9 +33,16 @@ import (
 )
 
 const (
-	hamiCoreSchemaVersion     = 1
-	hamiCoreAlgorithmVersion  = "hami-core-selector/v0.1"
-	hamiCoreExperimentTimeout = 2 * time.Minute
+	hamiCoreSchemaVersion        = 1
+	hamiCoreAlgorithmVersion     = "hami-core-selector/v0.1"
+	hamiCoreExperimentTimeout    = 2 * time.Minute
+	coreResourceAlgorithmVersion = "hami-core-resource-controller/v1"
+	// These mirror the protected host-preflight gates in main.go. They are
+	// descriptive checks only; the media server remains the enforcing gate.
+	coreResourceNormalPressureLevel = 1
+	coreResourceMaxUsedSwapBytes    = 512 << 20
+	coreResourceMinFreeMemNoSwap    = 8 << 30
+	coreResourceMinFreeDiskBytes    = 10 << 30
 )
 
 type coreReading struct {
@@ -56,9 +63,71 @@ type coreCapability struct {
 }
 
 type corePlatformSnapshot struct {
-	Measurements      []coreReading
-	Capabilities      []coreCapability
-	NetworkCountersAt time.Time
+	Measurements       []coreReading
+	Capabilities       []coreCapability
+	NetworkCountersAt  time.Time
+	ResourceCountersAt time.Time
+	Processes          []coreProcessSample
+}
+
+type coreProcessSample struct {
+	ID                           string    `json:"id"`
+	ParentID                     string    `json:"parent_id,omitempty"`
+	Name                         string    `json:"name"`
+	OwnerScope                   string    `json:"owner_scope"`
+	ManagementScope              string    `json:"management_scope"`
+	RSSBytes                     uint64    `json:"rss_bytes"`
+	CPUPercent                   float64   `json:"cpu_percent_lifetime_average"`
+	CPUTimeSeconds               float64   `json:"cpu_seconds_total"`
+	CPUPercentInterval           float64   `json:"cpu_percent_interval,omitempty"`
+	CPUIntervalStatus            string    `json:"cpu_interval_status"`
+	PhysicalFootprintBytes       uint64    `json:"physical_footprint_bytes,omitempty"`
+	PhysicalFootprintStatus      string    `json:"physical_footprint_status"`
+	PhysicalFootprintSource      string    `json:"physical_footprint_source,omitempty"`
+	PhysicalFootprintUnavailable string    `json:"physical_footprint_unavailable_reason,omitempty"`
+	pid                          int       `json:"-"`
+	parentPID                    int       `json:"-"`
+	startedAt                    time.Time `json:"-"`
+}
+
+type coreResourceAssessment struct {
+	ObservedAt             time.Time          `json:"observed_at_utc"`
+	ObservationEventID     string             `json:"observation_event_id,omitempty"`
+	IntervalSeconds        float64            `json:"interval_seconds,omitempty"`
+	State                  string             `json:"state"`
+	MemoryPressureState    string             `json:"memory_pressure_state"`
+	MemoryPressureTrend    string             `json:"memory_pressure_trend"`
+	MemoryPressureDelta    *float64           `json:"memory_pressure_delta,omitempty"`
+	SwapActivityState      string             `json:"swap_activity_state"`
+	SwapInActivityState    string             `json:"swapin_activity_state"`
+	PageinActivityState    string             `json:"pagein_activity_state"`
+	PageoutActivityState   string             `json:"pageout_activity_state"`
+	ReclaimableMemoryState string             `json:"reclaimable_memory_state"`
+	CPUState               string             `json:"cpu_state"`
+	CPUTrend               string             `json:"cpu_trend"`
+	CPUUtilizationDelta    *float64           `json:"cpu_utilization_delta_percent_points,omitempty"`
+	ManagedChildState      string             `json:"managed_child_state"`
+	RecoveryAvailable      bool               `json:"recovery_available"`
+	RecoveryReason         string             `json:"recovery_reason"`
+	NeedAnotherObservation bool               `json:"need_another_observation"`
+	DiskState              string             `json:"disk_state"`
+	DiskIOPressureState    string             `json:"disk_io_pressure_state"`
+	ExistingMediaGate      string             `json:"existing_media_gate"`
+	MetricsBefore          map[string]float64 `json:"metrics_before,omitempty"`
+	MetricsAfter           map[string]float64 `json:"metrics_after,omitempty"`
+	Diagnosis              string             `json:"diagnosis"`
+	Evidence               []string           `json:"evidence,omitempty"`
+	Unknowns               []string           `json:"unknowns,omitempty"`
+	Hypothesis             string             `json:"hypothesis"`
+	CandidateAction        string             `json:"candidate_action"`
+	SelectedAction         string             `json:"selected_action"`
+	Authorization          string             `json:"authorization"`
+	ActualAction           string             `json:"actual_action"`
+	Result                 string             `json:"result"`
+	CoreOverhead           coreObserverCost   `json:"core_overhead"`
+	MediaPerformance       string             `json:"media_performance"`
+	Rollback               string             `json:"rollback"`
+	Rationale              string             `json:"rationale"`
 }
 
 type coreHostInfo struct {
@@ -76,22 +145,26 @@ type coreGPUProbeResult struct {
 }
 
 type coreObservation struct {
-	ObservedAt        time.Time        `json:"observed_at_utc"`
-	NetworkCountersAt time.Time        `json:"network_counters_observed_at_utc,omitempty"`
-	OS                string           `json:"os"`
-	Architecture      string           `json:"architecture"`
-	Kernel            string           `json:"kernel,omitempty"`
-	GoVersion         string           `json:"go_version"`
-	GOMAXPROCS        int              `json:"gomaxprocs"`
-	Goroutines        int              `json:"goroutines"`
-	HeapAllocBytes    uint64           `json:"heap_alloc_bytes"`
-	RSSBytes          uint64           `json:"rss_bytes,omitempty"`
-	RSSError          string           `json:"rss_error,omitempty"`
-	ProcessCPUSeconds float64          `json:"process_cpu_seconds,omitempty"`
-	ProcessCPUError   string           `json:"process_cpu_error,omitempty"`
-	Measurements      []coreReading    `json:"measurements"`
-	Capabilities      []coreCapability `json:"capabilities"`
-	Observer          coreObserverCost `json:"observer_overhead"`
+	ObservedAt         time.Time               `json:"observed_at_utc"`
+	EvidenceClass      coreEvidenceClass       `json:"evidence_class,omitempty"`
+	NetworkCountersAt  time.Time               `json:"network_counters_observed_at_utc,omitempty"`
+	OS                 string                  `json:"os"`
+	Architecture       string                  `json:"architecture"`
+	Kernel             string                  `json:"kernel,omitempty"`
+	ResourceCountersAt time.Time               `json:"resource_counters_observed_at_utc,omitempty"`
+	GoVersion          string                  `json:"go_version"`
+	GOMAXPROCS         int                     `json:"gomaxprocs"`
+	Goroutines         int                     `json:"goroutines"`
+	HeapAllocBytes     uint64                  `json:"heap_alloc_bytes"`
+	RSSBytes           uint64                  `json:"rss_bytes,omitempty"`
+	RSSError           string                  `json:"rss_error,omitempty"`
+	ProcessCPUSeconds  float64                 `json:"process_cpu_seconds,omitempty"`
+	ProcessCPUError    string                  `json:"process_cpu_error,omitempty"`
+	Measurements       []coreReading           `json:"measurements"`
+	Capabilities       []coreCapability        `json:"capabilities"`
+	Processes          []coreProcessSample     `json:"processes,omitempty"`
+	ResourceAssessment *coreResourceAssessment `json:"resource_assessment,omitempty"`
+	Observer           coreObserverCost        `json:"observer_overhead"`
 }
 
 type coreSFURoomObservation struct {
@@ -152,11 +225,18 @@ type coreEntity struct {
 }
 
 type coreRelation struct {
-	From       string  `json:"from"`
-	Relation   string  `json:"relation"`
-	To         string  `json:"to"`
-	EvidenceID string  `json:"evidence_id"`
-	Confidence float64 `json:"confidence"`
+	From          string    `json:"from"`
+	Relation      string    `json:"relation"`
+	To            string    `json:"to"`
+	Layer         string    `json:"layer"`
+	Mechanism     string    `json:"mechanism"`
+	Observation   string    `json:"observation"`
+	EvidenceID    string    `json:"evidence_id"`
+	ObservedAt    time.Time `json:"observed_at_utc,omitempty"`
+	Provenance    string    `json:"provenance"`
+	EvidenceClass string    `json:"evidence_class"`
+	Confidence    float64   `json:"confidence"`
+	Limitations   []string  `json:"limitations,omitempty"`
 }
 
 type coreExecutionStep struct {
@@ -463,6 +543,9 @@ func Run(args []string) error {
 		printHamiCoreUsage(os.Stdout)
 		return nil
 	}
+	if IsDirectMediaWorkerCommand(args[0]) {
+		return runDirectMediaWorkerCommand(args)
+	}
 
 	switch args[0] {
 	case "observe":
@@ -477,6 +560,8 @@ func Run(args []string) error {
 		return runCoreInvestigateCommand(args[1:])
 	case "operate":
 		return runCoreOperatorCommand(args[1:])
+	case "direct-media":
+		return runCoreDirectMediaCommand(args[1:])
 	case "discover":
 		return runCoreDiscoverCommand(args[1:])
 	case "discovery-agent":
@@ -490,7 +575,7 @@ func Run(args []string) error {
 	case "verify":
 		return runCoreVerifyCommand(args[1:])
 	default:
-		return fmt.Errorf("unknown core command %q (want observe, observe-sfu, cycle, evolve, investigate, operate, discover, discovery-agent, agent, prepare-livekit, probe-gpu, verify)", args[0])
+		return fmt.Errorf("unknown core command %q (want observe, observe-sfu, cycle, evolve, investigate, operate, direct-media, discover, discovery-agent, agent, prepare-livekit, probe-gpu, verify)", args[0])
 	}
 }
 
@@ -498,17 +583,22 @@ func printHamiCoreUsage(out io.Writer) {
 	fmt.Fprintln(out, "Hami Core v0: bounded, local machine observation and experiment selection")
 	fmt.Fprintln(out, "Usage:")
 	fmt.Fprintln(out, "  hami-media core observe [-store PATH] [-interval 5s] [-count 10]")
+	fmt.Fprintln(out, "    Records native memory/paging counters, interval rates, CPU/load, process ancestry, and a read-only resource assessment.")
 	fmt.Fprintln(out, "  hami-media core observe-sfu [-store PATH] [-url http://127.0.0.1:8095/stats]")
 	fmt.Fprintln(out, "  hami-media core cycle [-store PATH]")
 	fmt.Fprintln(out, "  hami-media core evolve [-store PATH]")
 	fmt.Fprintln(out, "  hami-media core investigate [-store PATH]")
 	fmt.Fprintln(out, "  hami-media core operate -authorize-managed-loopback [-store PATH] [-output PATH] [-media-duration 3s] [-repeats 3]")
+	fmt.Fprintln(out, "    Requires the protected host preflight; any managed-child GOMAXPROCS candidate is derived from measured baseline CPU demand.")
+	fmt.Fprintln(out, "  hami-media core direct-media --authorize-local-multicast [--authorize-bounded-local-experiment] --source FILE --frame-rate FPS --interface IFACE --group 239.x.x.x --ttl 1 [--media-executable PATH] [-port 0] [-output PATH] [-store PATH]")
 	fmt.Fprintln(out, "  hami-media core discover [-root PATH] [-store PATH] [-authorize-safe-experiment]")
 	fmt.Fprintln(out, "  hami-media core discovery-agent [-root PATH] [-store PATH] [-interval 1m] [-count 0] [-max-runtime 1h]")
 	fmt.Fprintln(out, "  hami-media core agent [-mode discovery|benchmark] [-root PATH] [-store PATH] [-interval 5m] [-count 1]")
 	fmt.Fprintln(out, "  hami-media core prepare-livekit [-output PATH]")
 	fmt.Fprintln(out, "  hami-media core probe-gpu [-store PATH]")
 	fmt.Fprintln(out, "  hami-media core verify [-store PATH]")
+	fmt.Fprintln(out, "  hami-media direct-media-contract | direct-media-publish ... | direct-media-receive ...")
+	fmt.Fprintln(out, "  hami-media direct-media-receive --self-test")
 	fmt.Fprintln(out, "A count of 0 keeps observe running until interrupted; discovery-agent stops on interruption, its runtime limit, or 24 cycles. Discovery experiments use a restricted AST interpreter and require explicit authorization.")
 }
 
@@ -638,10 +728,18 @@ func runCoreObserveCommand(args []string) error {
 		}
 		if sampleNumber > 0 {
 			addCoreNetworkDelta(&observation, previous)
+			addCoreResourceDeltas(&observation, previous)
 		}
-		if _, err := appendCoreEvent(*store, "machine_observation", "", observation); err != nil {
+		observationEvent, err := appendCoreEvent(*store, "machine_observation", "", observation)
+		if err != nil {
 			return fmt.Errorf("persist observation: %w", err)
 		}
+		assessment := assessCoreResourceObservation(observation, previous, sampleNumber > 0)
+		assessment.ObservationEventID = observationEvent.EventID
+		if _, err := appendCoreEvent(*store, "resource_assessment", coreResourceAlgorithmVersion, assessment); err != nil {
+			return fmt.Errorf("persist resource assessment: %w", err)
+		}
+		observation.ResourceAssessment = &assessment
 		if _, err := appendCoreGateRegister(*store); err != nil {
 			return fmt.Errorf("persist capability gate register: %w", err)
 		}
@@ -698,6 +796,747 @@ func addCoreNetworkDelta(current *coreObservation, previous coreObservation) {
 	}
 }
 
+func addCoreResourceDeltas(current *coreObservation, previous coreObservation) {
+	interval := current.ResourceCountersAt.Sub(previous.ResourceCountersAt)
+	if interval <= 0 {
+		return
+	}
+	for _, metric := range []struct {
+		counter string
+		rate    string
+	}{
+		{counter: "pageins_total", rate: "pageins_per_second"},
+		{counter: "pageouts_total", rate: "pageouts_per_second"},
+		{counter: "swapins_total", rate: "swapins_per_second"},
+		{counter: "swapouts_total", rate: "swapouts_per_second"},
+		{counter: "page_faults_total", rate: "page_faults_per_second"},
+	} {
+		before := coreReadingValue(previous.Measurements, metric.counter)
+		after := coreReadingValue(current.Measurements, metric.counter)
+		reading := coreReading{
+			Name: metric.rate, Unit: "count/second",
+			Source: "Hami Core consecutive native VM counter samples", Confidence: 0.95,
+		}
+		switch {
+		case before == nil || after == nil:
+			reading.Status = "unavailable"
+			reading.Reason = "one or both cumulative counter readings are unavailable"
+		case *after < *before:
+			reading.Status = "unavailable"
+			reading.Reason = "cumulative counter decreased; a reboot or counter reset occurred"
+		default:
+			reading.Status = "available"
+			reading.Value = (*after - *before) / interval.Seconds()
+		}
+		current.Measurements = append(current.Measurements, reading)
+	}
+	intervalSeconds := current.ObservedAt.Sub(previous.ObservedAt).Seconds()
+	if intervalSeconds > 0 {
+		for _, metric := range []struct {
+			name  string
+			delta string
+			unit  string
+		}{
+			{name: "memory_pressure_level", delta: "memory_pressure_level_delta", unit: "levels"},
+			{name: "memory_available_bytes", delta: "memory_available_bytes_delta", unit: "bytes"},
+			{name: "memory_used_bytes", delta: "memory_used_bytes_delta", unit: "bytes"},
+			{name: "system_cpu_utilization", delta: "system_cpu_utilization_delta_percent_points", unit: "percentage_points"},
+		} {
+			before := coreReadingValue(previous.Measurements, metric.name)
+			after := coreReadingValue(current.Measurements, metric.name)
+			reading := coreReading{
+				Name: metric.delta, Unit: metric.unit,
+				Source: "Hami Core consecutive timestamped observations", Confidence: 0.9,
+			}
+			switch {
+			case before == nil || after == nil:
+				reading.Status = "unavailable"
+				reading.Reason = "one or both readings are unavailable"
+			default:
+				reading.Status = "available"
+				reading.Value = *after - *before
+			}
+			current.Measurements = append(current.Measurements, reading)
+		}
+	}
+	addCoreProcessDeltas(current, previous, interval)
+}
+
+func addCoreProcessDeltas(current *coreObservation, previous coreObservation, interval time.Duration) {
+	if interval <= 0 {
+		return
+	}
+	previousByPID := make(map[int]coreProcessSample, len(previous.Processes))
+	for _, process := range previous.Processes {
+		if process.pid > 0 {
+			previousByPID[process.pid] = process
+		}
+	}
+	seconds := interval.Seconds()
+	for index := range current.Processes {
+		process := &current.Processes[index]
+		process.CPUPercentInterval = 0
+		process.CPUIntervalStatus = "new_or_restarted_process"
+		prior, ok := previousByPID[process.pid]
+		if !ok || process.pid <= 0 || process.Name != prior.Name ||
+			process.startedAt.IsZero() || !process.startedAt.Equal(prior.startedAt) {
+			continue
+		}
+		if process.CPUTimeSeconds < prior.CPUTimeSeconds {
+			process.CPUIntervalStatus = "counter_reset"
+			continue
+		}
+		percent := (process.CPUTimeSeconds - prior.CPUTimeSeconds) / seconds * 100
+		if math.IsNaN(percent) || math.IsInf(percent, 0) || percent < 0 {
+			process.CPUIntervalStatus = "unavailable"
+			continue
+		}
+		process.CPUPercentInterval = percent
+		process.CPUIntervalStatus = "available"
+	}
+}
+
+func assessCoreResourceObservation(current, previous coreObservation, hasPrevious bool) coreResourceAssessment {
+	assessment := coreResourceAssessment{
+		ObservedAt:             current.ObservedAt,
+		State:                  "baseline_only",
+		MemoryPressureState:    "unavailable",
+		MemoryPressureTrend:    "baseline_only",
+		SwapActivityState:      "rate_baseline_only",
+		SwapInActivityState:    "rate_baseline_only",
+		PageoutActivityState:   "rate_baseline_only",
+		ReclaimableMemoryState: "unavailable",
+		CPUState:               "unavailable",
+		CPUTrend:               "baseline_only",
+		ManagedChildState:      "none_observed",
+		RecoveryAvailable:      false,
+		RecoveryReason:         "No stale, registered Core-owned child with verified launch identity and inactive operation is available for recovery.",
+		NeedAnotherObservation: true,
+		DiskState:              "unavailable",
+		DiskIOPressureState:    "unavailable_normalized_pressure_metric",
+		ExistingMediaGate:      "unknown",
+		Evidence:               []string{},
+		Unknowns:               []string{},
+		Hypothesis:             "No bounded resource action is justified by the current readings; preserve unmanaged processes and collect another sample.",
+		CandidateAction:        "none",
+		SelectedAction:         "none",
+		Authorization:          "not_required_no_mutation",
+		ActualAction:           "none",
+		Result:                 "no_action_opportunity_not_found",
+		CoreOverhead:           current.Observer,
+		MediaPerformance:       "not_measured",
+		Rollback:               "not_applicable_no_action",
+		Rationale:              "Only processes launched and registered by the existing managed-child operator are eligible for action. This read-only observation does not stop or reconfigure user processes or the shared Hami service.",
+	}
+	if hasPrevious {
+		assessment.MetricsBefore = coreResourceMetricValues(previous)
+		assessment.MetricsAfter = coreResourceMetricValues(current)
+		assessment.NeedAnotherObservation = false
+		if !current.ResourceCountersAt.IsZero() && !previous.ResourceCountersAt.IsZero() {
+			assessment.IntervalSeconds = current.ResourceCountersAt.Sub(previous.ResourceCountersAt).Seconds()
+		}
+	}
+
+	pressure := coreReadingValue(current.Measurements, "memory_pressure_level")
+	if pressure != nil {
+		if current.OS == "darwin" && *pressure == coreResourceNormalPressureLevel {
+			assessment.MemoryPressureState = "normal"
+		} else if current.OS == "darwin" {
+			assessment.MemoryPressureState = "non_normal"
+		} else {
+			assessment.MemoryPressureState = "observed_platform_value"
+		}
+	}
+	if hasPrevious {
+		if before := coreReadingValue(previous.Measurements, "memory_pressure_level"); pressure != nil && before != nil {
+			delta := *pressure - *before
+			assessment.MemoryPressureDelta = &delta
+			assessment.MemoryPressureTrend = coreResourceTrend(delta)
+		} else {
+			assessment.MemoryPressureTrend = "unavailable"
+			assessment.Unknowns = append(assessment.Unknowns, "memory pressure trend requires two available samples")
+		}
+		if before := coreReadingValue(previous.Measurements, "system_cpu_utilization"); before != nil {
+			if after := coreReadingValue(current.Measurements, "system_cpu_utilization"); after != nil {
+				delta := *after - *before
+				assessment.CPUUtilizationDelta = &delta
+				assessment.CPUTrend = coreResourceTrend(delta)
+			} else {
+				assessment.CPUTrend = "unavailable"
+				assessment.Unknowns = append(assessment.Unknowns, "CPU utilization trend is unavailable")
+			}
+		} else {
+			assessment.CPUTrend = "unavailable"
+			assessment.Unknowns = append(assessment.Unknowns, "CPU utilization trend is unavailable")
+		}
+	}
+	swapUsed := coreReadingValue(current.Measurements, "swap_used_bytes")
+	swapFree := coreReadingValue(current.Measurements, "swap_free_bytes")
+	swapOutRate := coreReadingValue(current.Measurements, "swapouts_per_second")
+	switch {
+	case !hasPrevious:
+		assessment.SwapActivityState = "rate_baseline_only"
+	case swapOutRate == nil:
+		assessment.SwapActivityState = "rate_unavailable"
+	case *swapOutRate > 0:
+		assessment.SwapActivityState = "active_swap_out"
+	default:
+		assessment.SwapActivityState = "no_swapouts_during_interval"
+	}
+	assessment.SwapInActivityState = corePagingActivityState(
+		current.Measurements, "swapins_per_second", hasPrevious,
+	)
+	assessment.PageinActivityState = corePagingActivityState(
+		current.Measurements, "pageins_per_second", hasPrevious,
+	)
+	assessment.PageoutActivityState = corePagingActivityState(
+		current.Measurements, "pageouts_per_second", hasPrevious,
+	)
+
+	memoryAvailable := coreReadingValue(current.Measurements, "memory_available_bytes")
+	if memoryAvailable != nil {
+		assessment.ReclaimableMemoryState = "measured"
+		if swapUsed != nil && swapFree != nil && *swapFree+*swapUsed == 0 {
+			if *memoryAvailable < coreResourceMinFreeMemNoSwap {
+				assessment.ReclaimableMemoryState = "insufficient_for_existing_no_swap_gate"
+			} else {
+				assessment.ReclaimableMemoryState = "meets_existing_no_swap_gate"
+			}
+		}
+	}
+	cpuIdle := coreReadingValue(current.Measurements, "system_cpu_idle_percent")
+	if cpuIdle != nil {
+		if *cpuIdle <= 0 {
+			assessment.CPUState = "saturated"
+		} else {
+			assessment.CPUState = "idle_capacity_observed"
+		}
+		var observedDescendants, measuredDescendantFootprints int
+		var descendantFootprintBytes uint64
+		for _, process := range current.Processes {
+			if process.ManagementScope != "current_core_descendant_unregistered" &&
+				process.ManagementScope != "core_owned_managed_child" {
+				continue
+			}
+			observedDescendants++
+			if process.PhysicalFootprintStatus == "available" &&
+				process.PhysicalFootprintBytes <= ^uint64(0)-descendantFootprintBytes {
+				descendantFootprintBytes += process.PhysicalFootprintBytes
+				measuredDescendantFootprints++
+			}
+		}
+		if observedDescendants > 0 {
+			assessment.ManagedChildState = "core_descendants_observed_but_lifecycle_unregistered"
+			assessment.Evidence = append(assessment.Evidence,
+				fmt.Sprintf("%d Core-descendant process(es) were observed; lifecycle ownership is not registered for recovery.", observedDescendants))
+			if measuredDescendantFootprints > 0 {
+				assessment.Evidence = append(assessment.Evidence,
+					fmt.Sprintf("Measured physical footprint for %d Core-descendant process(es) totals %d bytes; this is correlation, not proof of memory-pressure causality.", measuredDescendantFootprints, descendantFootprintBytes))
+			}
+			assessment.Unknowns = append(assessment.Unknowns,
+				"Observed descendants are not registered managed children and are ineligible for recovery.")
+		}
+	}
+	diskAvailable := coreReadingValue(current.Measurements, "storage_available_bytes")
+	if diskAvailable != nil {
+		if *diskAvailable < coreResourceMinFreeDiskBytes {
+			assessment.DiskState = "capacity_below_existing_10_gib_gate"
+		} else {
+			assessment.DiskState = "capacity_meets_existing_10_gib_gate"
+		}
+	}
+
+	var blocked, unknown []string
+	if current.OS == "darwin" {
+		switch {
+		case pressure == nil:
+			unknown = append(unknown, "macOS memory pressure level unavailable")
+		case *pressure != coreResourceNormalPressureLevel:
+			blocked = append(blocked, "macOS memory pressure is not NORMAL")
+		}
+	}
+	if swapUsed == nil || swapFree == nil {
+		unknown = append(unknown, "swap usage unavailable")
+	} else if *swapUsed > coreResourceMaxUsedSwapBytes {
+		blocked = append(blocked, "used swap exceeds the existing 512 MiB stop rule")
+	} else if *swapUsed+*swapFree == 0 && memoryAvailable == nil {
+		unknown = append(unknown, "no-swap reclaimable memory unavailable")
+	} else if *swapUsed+*swapFree == 0 && *memoryAvailable < coreResourceMinFreeMemNoSwap {
+		blocked = append(blocked, "no-swap reclaimable memory is below the existing 8 GiB stop rule")
+	}
+	if diskAvailable == nil {
+		unknown = append(unknown, "available disk space unavailable")
+	} else if *diskAvailable < coreResourceMinFreeDiskBytes {
+		blocked = append(blocked, "available disk space is below the existing 10 GiB stop rule")
+	}
+	switch {
+	case len(blocked) > 0:
+		assessment.ExistingMediaGate = "blocked: " + strings.Join(blocked, "; ")
+	case len(unknown) > 0:
+		assessment.ExistingMediaGate = "unknown: " + strings.Join(unknown, "; ")
+	default:
+		assessment.ExistingMediaGate = "meets_observed_existing_gates"
+	}
+	switch {
+	case assessment.MemoryPressureState == "non_normal":
+		assessment.State = "non_normal_memory_pressure"
+	case assessment.SwapActivityState == "active_swap_out":
+		assessment.State = "active_swap_out"
+	case hasPrevious && swapUsed != nil && *swapUsed > coreResourceMaxUsedSwapBytes &&
+		assessment.MemoryPressureState == "normal" &&
+		assessment.SwapActivityState == "no_swapouts_during_interval":
+		assessment.State = "normal_pressure_high_swap_occupancy_no_swapout_observed"
+	case hasPrevious:
+		assessment.State = "observed_no_active_swap_out"
+	}
+	switch assessment.State {
+	case "non_normal_memory_pressure":
+		assessment.Hypothesis = "Non-normal macOS memory pressure indicates current memory stress; do not launch additional resource-intensive work."
+	case "active_swap_out":
+		assessment.Hypothesis = "Native swap-out counters increased during the sample interval, indicating active paging rather than historical swap occupancy."
+	case "normal_pressure_high_swap_occupancy_no_swapout_observed":
+		assessment.Hypothesis = "High swap occupancy is likely historical: macOS pressure is NORMAL and no swap-outs occurred during the measured interval. Swap-ins and page-outs are recorded separately and do not by themselves establish new swap writes."
+	}
+	if strings.HasPrefix(assessment.ExistingMediaGate, "blocked:") {
+		assessment.MediaPerformance = "not_measured; existing Hami-media preflight gate blocks a media workload"
+	} else {
+		assessment.MediaPerformance = "not_measured; this observer does not launch a media workload"
+	}
+	assessment.Evidence = append(assessment.Evidence,
+		fmt.Sprintf("memory pressure state=%s; swap activity=%s; swap-in activity=%s; page-in activity=%s; page-out activity=%s.",
+			assessment.MemoryPressureState, assessment.SwapActivityState,
+			assessment.SwapInActivityState, assessment.PageinActivityState,
+			assessment.PageoutActivityState))
+	pagingActivity := coreResourcePagingEvidenceState(assessment)
+	switch {
+	case assessment.MemoryPressureState == "non_normal" && pagingActivity == "activity_observed":
+		assessment.Diagnosis = "Memory pressure is elevated and paging activity increased during the measured interval; the temporal association does not establish which process caused the pressure."
+	case assessment.MemoryPressureState == "non_normal" && pagingActivity == "no_activity_during_interval":
+		assessment.Diagnosis = "Memory pressure is elevated while the observed swap and page interval counters were stable during the measured interval; the cause remains unattributed."
+	case assessment.MemoryPressureState == "non_normal":
+		assessment.Diagnosis = "Memory pressure is elevated; interval paging evidence is incomplete, so the cause remains unknown."
+	case assessment.MemoryPressureState == "normal" && swapUsed != nil &&
+		*swapUsed > coreResourceMaxUsedSwapBytes &&
+		assessment.SwapActivityState == "no_swapouts_during_interval":
+		switch pagingActivity {
+		case "activity_observed":
+			assessment.Diagnosis = "Memory pressure is NORMAL with high occupied swap and no observed swap-outs in this interval; page-in, page-out, or swap-in activity is recorded separately and does not establish new swap writes or identify the historical cause."
+		case "no_activity_during_interval":
+			assessment.Diagnosis = "Memory pressure is NORMAL with high occupied swap and stable observed paging counters in this interval; occupancy alone does not demonstrate active paging or identify its historical cause."
+		default:
+			assessment.Diagnosis = "Memory pressure is NORMAL with high occupied swap and no observed swap-outs in this interval; other paging evidence is incomplete, so historical cause remains unknown."
+		}
+	case hasPrevious:
+		assessment.Diagnosis = "No elevated memory pressure was observed in the latest sample; resource changes are described by interval deltas without attributing causality."
+	default:
+		assessment.Diagnosis = "A single sample cannot establish pressure or paging trends; collect another timestamped observation before making a stability claim."
+		assessment.Unknowns = append(assessment.Unknowns, "One sample is insufficient to establish a pressure or paging trend.")
+	}
+	if assessment.MemoryPressureState == "non_normal" {
+		assessment.Unknowns = append(assessment.Unknowns,
+			"System-wide pressure cannot be attributed to an unmanaged process from this privacy-limited observation.")
+	}
+	assessment.Evidence = append(assessment.Evidence,
+		fmt.Sprintf("existing protected media gate: %s.", assessment.ExistingMediaGate))
+	return assessment
+}
+
+func coreResourceTrend(delta float64) string {
+	switch {
+	case delta > 0:
+		return "increasing"
+	case delta < 0:
+		return "decreasing"
+	default:
+		return "stable"
+	}
+}
+
+func corePagingActivityState(measurements []coreReading, rateName string, hasPrevious bool) string {
+	if !hasPrevious {
+		return "rate_baseline_only"
+	}
+	rate := coreReadingValue(measurements, rateName)
+	switch {
+	case rate == nil:
+		return "rate_unavailable"
+	case *rate > 0:
+		return "activity_observed"
+	default:
+		return "no_activity_during_interval"
+	}
+}
+
+func coreResourcePagingEvidenceState(assessment coreResourceAssessment) string {
+	states := []string{
+		assessment.SwapActivityState,
+		assessment.SwapInActivityState,
+		assessment.PageinActivityState,
+		assessment.PageoutActivityState,
+	}
+	for _, state := range states {
+		if state == "activity_observed" || state == "active_swap_out" {
+			return "activity_observed"
+		}
+	}
+	for _, state := range states {
+		if state != "no_swapouts_during_interval" && state != "no_activity_during_interval" {
+			return "incomplete"
+		}
+	}
+	return "no_activity_during_interval"
+}
+
+func coreResourceMetricValues(observation coreObservation) map[string]float64 {
+	names := []string{
+		"memory_pressure_level", "memory_pressure_level_delta",
+		"memory_available_bytes", "memory_available_bytes_delta", "memory_used_bytes",
+		"memory_used_bytes_delta",
+		"memory_inactive_bytes", "memory_purgeable_bytes", "swap_used_bytes",
+		"memory_compressed_stored_bytes", "memory_compressed_occupied_bytes",
+		"swap_free_bytes", "swapins_total", "swapouts_total", "pageins_total",
+		"pageouts_total", "page_faults_total", "swapins_per_second",
+		"swapouts_per_second", "pageins_per_second", "pageouts_per_second",
+		"system_cpu_utilization", "system_cpu_utilization_delta_percent_points",
+		"system_cpu_idle_percent", "system_load_1m",
+		"system_load_5m", "system_load_15m", "storage_available_bytes",
+		"disk_transfers_per_second", "disk_megabytes_per_second",
+		"hami_core_process_physical_footprint_bytes",
+	}
+	values := make(map[string]float64, len(names))
+	for _, name := range names {
+		if value := coreReadingValue(observation.Measurements, name); value != nil {
+			values[name] = *value
+		}
+	}
+	return values
+}
+
+func parseCoreDarwinVMStat(output string) (uint64, map[string]uint64, error) {
+	const prefix = "(page size of "
+	start := strings.Index(output, prefix)
+	if start < 0 {
+		return 0, nil, errors.New("vm_stat output has no page size header")
+	}
+	rest := output[start+len(prefix):]
+	end := strings.Index(rest, " bytes)")
+	if end < 0 {
+		return 0, nil, errors.New("vm_stat page size header is malformed")
+	}
+	pageSize, err := strconv.ParseUint(strings.TrimSpace(rest[:end]), 10, 64)
+	if err != nil || pageSize == 0 {
+		return 0, nil, fmt.Errorf("parse vm_stat page size %q", strings.TrimSpace(rest[:end]))
+	}
+	counters := make(map[string]uint64)
+	for _, line := range strings.Split(output, "\n") {
+		name, value, found := strings.Cut(line, ":")
+		if !found || strings.TrimSpace(name) == "Mach Virtual Memory Statistics" {
+			continue
+		}
+		value = strings.TrimSpace(strings.TrimSuffix(strings.ReplaceAll(value, ",", ""), "."))
+		if value == "" {
+			continue
+		}
+		count, parseErr := strconv.ParseUint(value, 10, 64)
+		if parseErr != nil {
+			return 0, nil, fmt.Errorf("parse vm_stat %s counter %q: %w", strings.TrimSpace(name), value, parseErr)
+		}
+		counters[strings.TrimSpace(name)] = count
+	}
+	return pageSize, counters, nil
+}
+
+func parseCoreTopCPUUsage(output string) (float64, float64, float64, error) {
+	pattern := regexp.MustCompile(`(?i)([\d.]+)%\s*user,\s*([\d.]+)%\s*sys,\s*([\d.]+)%\s*idle`)
+	matches := pattern.FindAllStringSubmatch(output, -1)
+	if len(matches) == 0 {
+		return 0, 0, 0, errors.New("top output has no CPU usage summary")
+	}
+	last := matches[len(matches)-1]
+	values := [3]float64{}
+	for index := range values {
+		value, err := strconv.ParseFloat(last[index+1], 64)
+		if err != nil || value < 0 || value > 100 {
+			return 0, 0, 0, fmt.Errorf("parse top CPU percentage %q", last[index+1])
+		}
+		values[index] = value
+	}
+	return values[0], values[1], values[2], nil
+}
+
+func parseCoreLoadAverage(output string) ([3]float64, error) {
+	var values [3]float64
+	clean := strings.NewReplacer("{", " ", "}", " ", ",", " ").Replace(output)
+	fields := strings.Fields(clean)
+	if len(fields) != 3 {
+		return values, fmt.Errorf("load average returned %d fields; expected 3", len(fields))
+	}
+	for index, field := range fields {
+		value, err := strconv.ParseFloat(field, 64)
+		if err != nil || value < 0 {
+			return [3]float64{}, fmt.Errorf("parse load average %q", field)
+		}
+		values[index] = value
+	}
+	return values, nil
+}
+
+func parseCoreDarwinIOStat(output string) (float64, float64, error) {
+	var last []float64
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || len(fields)%3 != 0 {
+			continue
+		}
+		values := make([]float64, len(fields))
+		valid := true
+		for index, field := range fields {
+			value, err := strconv.ParseFloat(field, 64)
+			if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+				valid = false
+				break
+			}
+			values[index] = value
+		}
+		if valid {
+			last = values
+		}
+	}
+	if len(last) == 0 {
+		return 0, 0, errors.New("iostat output has no numeric device sample")
+	}
+	var transfersPerSecond, megabytesPerSecond float64
+	for index := 0; index < len(last); index += 3 {
+		transfersPerSecond += last[index+1]
+		megabytesPerSecond += last[index+2]
+	}
+	return transfersPerSecond, megabytesPerSecond, nil
+}
+
+func parseCoreDarwinCPUTime(value string) (float64, error) {
+	value = strings.TrimSpace(value)
+	days := 0.0
+	if dayPart, remainder, found := strings.Cut(value, "-"); found {
+		parsedDays, err := strconv.ParseFloat(dayPart, 64)
+		if err != nil || parsedDays < 0 || math.IsNaN(parsedDays) || math.IsInf(parsedDays, 0) {
+			return 0, fmt.Errorf("invalid process CPU day count %q", dayPart)
+		}
+		days = parsedDays
+		value = remainder
+	}
+	fields := strings.Split(value, ":")
+	if len(fields) != 2 && len(fields) != 3 {
+		return 0, fmt.Errorf("invalid process CPU time %q", value)
+	}
+	var hours, minutes float64
+	secondIndex := len(fields) - 1
+	if len(fields) == 3 {
+		var err error
+		hours, err = strconv.ParseFloat(fields[0], 64)
+		if err != nil || hours < 0 || math.IsNaN(hours) || math.IsInf(hours, 0) {
+			return 0, fmt.Errorf("invalid process CPU hour count %q", fields[0])
+		}
+		minutes, err = strconv.ParseFloat(fields[1], 64)
+		if err != nil || minutes < 0 || minutes >= 60 || math.IsNaN(minutes) || math.IsInf(minutes, 0) {
+			return 0, fmt.Errorf("invalid process CPU minute count %q", fields[1])
+		}
+	} else {
+		var err error
+		minutes, err = strconv.ParseFloat(fields[0], 64)
+		if err != nil || minutes < 0 || math.IsNaN(minutes) || math.IsInf(minutes, 0) {
+			return 0, fmt.Errorf("invalid process CPU minute count %q", fields[0])
+		}
+	}
+	seconds, err := strconv.ParseFloat(fields[secondIndex], 64)
+	if err != nil || seconds < 0 || seconds >= 60 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+		return 0, fmt.Errorf("invalid process CPU seconds %q", fields[secondIndex])
+	}
+	total := days*24*60*60 + hours*60*60 + minutes*60 + seconds
+	if math.IsInf(total, 0) {
+		return 0, errors.New("process CPU time overflows")
+	}
+	return total, nil
+}
+
+func parseCorePhysicalFootprint(output string) (uint64, error) {
+	for _, line := range strings.Split(output, "\n") {
+		name, value, found := strings.Cut(strings.TrimSpace(line), ":")
+		if !found || strings.TrimSpace(name) != "phys_footprint" {
+			continue
+		}
+		fields := strings.Fields(value)
+		if len(fields) == 0 {
+			return 0, errors.New("footprint returned an empty phys_footprint value")
+		}
+		bytes, err := strconv.ParseUint(fields[0], 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("parse phys_footprint %q: %w", fields[0], err)
+		}
+		return bytes, nil
+	}
+	return 0, errors.New("footprint output omitted phys_footprint")
+}
+
+func parseCoreDarwinProcessStartTime(value string) (time.Time, error) {
+	fields := strings.Fields(value)
+	if len(fields) != 5 {
+		return time.Time{}, fmt.Errorf("start time has %d fields; expected 5", len(fields))
+	}
+	if _, err := strconv.Atoi(fields[1]); err == nil {
+		fields[1], fields[2] = fields[2], fields[1]
+	}
+	return time.ParseInLocation(time.ANSIC, strings.Join(fields, " "), time.Local)
+}
+
+func parseCoreDarwinProcessList(output string, currentUID, currentPID int) ([]coreProcessSample, error) {
+	type rawProcess struct {
+		pid        int
+		parentPID  int
+		uid        int
+		cpuPercent float64
+		rssBytes   uint64
+		cpuSeconds float64
+		startedAt  time.Time
+		name       string
+	}
+	var raw []rawProcess
+	for lineNumber, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if len(fields) < 12 {
+			return nil, fmt.Errorf("ps row %d has %d fields; expected at least 12", lineNumber+1, len(fields))
+		}
+		pid, err := strconv.Atoi(fields[0])
+		if err != nil || pid <= 0 {
+			return nil, fmt.Errorf("parse ps row %d PID %q", lineNumber+1, fields[0])
+		}
+		parentPID, err := strconv.Atoi(fields[1])
+		if err != nil || parentPID < 0 {
+			return nil, fmt.Errorf("parse ps row %d parent PID %q", lineNumber+1, fields[1])
+		}
+		uid, err := strconv.Atoi(fields[2])
+		if err != nil || uid < 0 {
+			return nil, fmt.Errorf("parse ps row %d UID %q", lineNumber+1, fields[2])
+		}
+		cpuPercent, err := strconv.ParseFloat(fields[3], 64)
+		if err != nil || math.IsNaN(cpuPercent) || math.IsInf(cpuPercent, 0) || cpuPercent < 0 {
+			return nil, fmt.Errorf("parse ps row %d CPU percentage %q", lineNumber+1, fields[3])
+		}
+		residentKiB, err := strconv.ParseUint(fields[4], 10, 64)
+		if err != nil || residentKiB > ^uint64(0)/1024 {
+			return nil, fmt.Errorf("parse ps row %d RSS %q", lineNumber+1, fields[4])
+		}
+		cpuSeconds, err := parseCoreDarwinCPUTime(fields[5])
+		if err != nil {
+			return nil, fmt.Errorf("parse ps row %d cumulative CPU time: %w", lineNumber+1, err)
+		}
+		startedAt, err := parseCoreDarwinProcessStartTime(strings.Join(fields[6:11], " "))
+		if err != nil {
+			return nil, fmt.Errorf("parse ps row %d start time: %w", lineNumber+1, err)
+		}
+		name := filepath.Base(strings.Join(fields[11:], " "))
+		if name == "" || name == "." {
+			return nil, fmt.Errorf("parse ps row %d executable name", lineNumber+1)
+		}
+		raw = append(raw, rawProcess{
+			pid: pid, parentPID: parentPID, uid: uid, cpuPercent: cpuPercent,
+			rssBytes: residentKiB * 1024, cpuSeconds: cpuSeconds,
+			startedAt: startedAt, name: name,
+		})
+	}
+	if len(raw) == 0 {
+		return nil, errors.New("ps returned no process rows")
+	}
+	sort.Slice(raw, func(i, j int) bool { return raw[i].pid < raw[j].pid })
+	indexByPID := make(map[int]int, len(raw))
+	parents := make(map[int]int, len(raw))
+	for index, process := range raw {
+		if _, exists := indexByPID[process.pid]; exists {
+			return nil, fmt.Errorf("ps returned duplicate PID %d", process.pid)
+		}
+		indexByPID[process.pid] = index
+		parents[process.pid] = process.parentPID
+	}
+	samples := make([]coreProcessSample, len(raw))
+	for index, process := range raw {
+		sample := coreProcessSample{
+			ID: "process-" + strconv.Itoa(index+1), Name: process.name,
+			OwnerScope: "other_user", ManagementScope: "unmanaged",
+			RSSBytes: process.rssBytes, CPUPercent: process.cpuPercent,
+			CPUTimeSeconds: process.cpuSeconds, CPUIntervalStatus: "baseline_only",
+			PhysicalFootprintStatus:      "not_collected",
+			PhysicalFootprintUnavailable: "full process footprint is measured only for Hami Core-owned processes",
+			pid:                          process.pid, parentPID: process.parentPID, startedAt: process.startedAt,
+		}
+		if process.uid == currentUID {
+			sample.OwnerScope = "same_user"
+		}
+		if process.pid == currentPID {
+			sample.ManagementScope = "core_self"
+		} else if coreProcessDescendsFrom(process.pid, currentPID, parents) {
+			sample.ManagementScope = "current_core_descendant_unregistered"
+		}
+		if parentIndex, exists := indexByPID[process.parentPID]; exists {
+			sample.ParentID = "process-" + strconv.Itoa(parentIndex+1)
+		}
+		samples[index] = sample
+	}
+	return samples, nil
+}
+
+func coreProcessDescendsFrom(pid, ancestorPID int, parents map[int]int) bool {
+	seen := make(map[int]struct{})
+	for pid > 0 {
+		if _, exists := seen[pid]; exists {
+			return false
+		}
+		seen[pid] = struct{}{}
+		parentPID, exists := parents[pid]
+		if !exists {
+			return false
+		}
+		if parentPID == ancestorPID {
+			return true
+		}
+		pid = parentPID
+	}
+	return false
+}
+
+func retainCoreProcessSamples(samples []coreProcessSample) []coreProcessSample {
+	retained := make([]coreProcessSample, 0, len(samples))
+	ids := make(map[string]string, len(samples))
+	for _, sample := range samples {
+		keep := true
+		switch sample.ManagementScope {
+		case "core_self", "core_owned_managed_child":
+		case "current_core_descendant_unregistered":
+			if sample.OwnerScope != "same_user" {
+				keep = false
+			}
+		default:
+			keep = false
+		}
+		if !keep {
+			continue
+		}
+		newID := "process-" + strconv.Itoa(len(retained)+1)
+		ids[sample.ID] = newID
+		sample.ID = newID
+		retained = append(retained, sample)
+	}
+	for index := range retained {
+		if parentID := ids[retained[index].ParentID]; parentID != "" {
+			retained[index].ParentID = parentID
+		} else {
+			retained[index].ParentID = ""
+		}
+	}
+	return retained
+}
+
 func coreReadingValue(readings []coreReading, name string) *float64 {
 	for _, reading := range readings {
 		if reading.Name == name && reading.Status == "available" {
@@ -706,6 +1545,15 @@ func coreReadingValue(readings []coreReading, name string) *float64 {
 		}
 	}
 	return nil
+}
+
+func hasCoreReading(readings []coreReading, name string) bool {
+	for _, reading := range readings {
+		if reading.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func runCoreCycleCommand(args []string) error {
@@ -1867,19 +2715,22 @@ func observeCoreMachine(ctx context.Context, includeStatic bool) (coreObservatio
 	elapsed := time.Since(started)
 
 	observation := coreObservation{
-		ObservedAt:        time.Now().UTC(),
-		OS:                runtime.GOOS,
-		Architecture:      runtime.GOARCH,
-		Kernel:            hostInfo.Kernel,
-		NetworkCountersAt: platform.NetworkCountersAt,
-		GoVersion:         runtime.Version(),
-		GOMAXPROCS:        runtime.GOMAXPROCS(0),
-		Goroutines:        runtime.NumGoroutine(),
-		HeapAllocBytes:    memorySample.HeapAlloc,
-		RSSBytes:          rssBytes,
-		RSSError:          errorString(rssErr),
-		Measurements:      make([]coreReading, 0, len(platform.Measurements)+12),
-		Capabilities:      append([]coreCapability(nil), platform.Capabilities...),
+		ObservedAt:         time.Now().UTC(),
+		EvidenceClass:      coreEvidenceReal,
+		OS:                 runtime.GOOS,
+		Architecture:       runtime.GOARCH,
+		Kernel:             hostInfo.Kernel,
+		NetworkCountersAt:  platform.NetworkCountersAt,
+		ResourceCountersAt: platform.ResourceCountersAt,
+		GoVersion:          runtime.Version(),
+		GOMAXPROCS:         runtime.GOMAXPROCS(0),
+		Goroutines:         runtime.NumGoroutine(),
+		HeapAllocBytes:     memorySample.HeapAlloc,
+		RSSBytes:           rssBytes,
+		RSSError:           errorString(rssErr),
+		Measurements:       make([]coreReading, 0, len(platform.Measurements)+12),
+		Capabilities:       append([]coreCapability(nil), platform.Capabilities...),
+		Processes:          append([]coreProcessSample(nil), platform.Processes...),
 		Observer: coreObserverCost{
 			Duration:       elapsed,
 			AllocatedBytes: memoryAfter.TotalAlloc - memoryBefore.TotalAlloc,
@@ -1949,17 +2800,45 @@ func observeCoreMachine(ctx context.Context, includeStatic bool) (coreObservatio
 		})
 	}
 	observation.Measurements = append(observation.Measurements, platform.Measurements...)
+	appendDerivedCoreMemoryMetrics(&observation.Measurements)
 	if platformErr != nil {
 		observation.Measurements = append(observation.Measurements, coreReading{
 			Name: "platform_observation", Unit: "status", Status: coreErrorStatus(platformErr),
 			Source: "Hami Core platform reader", Reason: platformErr.Error(), Confidence: 0,
 		})
 	}
-	observation.Measurements = append(observation.Measurements, coreReading{
-		Name: "system_cpu_utilization", Unit: "percent", Status: "unavailable",
-		Source: "Hami Core v0", Reason: "system-wide CPU utilization is not read; process CPU time is recorded instead",
-		Confidence: 0,
-	})
+	if !hasCoreReading(observation.Measurements, "system_cpu_utilization") {
+		observation.Measurements = append(observation.Measurements, coreReading{
+			Name: "system_cpu_utilization", Unit: "percent", Status: "unavailable",
+			Source: "Hami Core platform reader", Reason: "system-wide CPU utilization is not available on this platform",
+			Confidence: 0,
+		})
+	}
+	if !hasCoreReading(observation.Measurements, "process_inventory") {
+		observation.Measurements = append(observation.Measurements, coreReading{
+			Name: "process_inventory", Unit: "status", Status: "unavailable",
+			Source: "Hami Core platform reader", Reason: "per-process resource inventory is not available on this platform",
+			Confidence: 0,
+		})
+	}
+	observation.Measurements = append(observation.Measurements, aggregateCoreProcessFootprint(observation.Processes))
+	for _, metric := range []struct {
+		name   string
+		unit   string
+		reason string
+	}{
+		{"process_memory_footprint_bytes", "bytes", "the current adapter measures resident RSS, not full per-process memory footprint"},
+		{"disk_transfers_per_second", "transfers/second", "disk transfer metrics are not available on this platform"},
+		{"disk_megabytes_per_second", "MB/second", "disk throughput metrics are not available on this platform"},
+		{"disk_io_pressure", "status", "a normalized disk queue/pressure signal is not available on this platform"},
+	} {
+		if !hasCoreReading(observation.Measurements, metric.name) {
+			observation.Measurements = append(observation.Measurements, coreReading{
+				Name: metric.name, Unit: metric.unit, Status: "unavailable",
+				Source: "Hami Core platform reader", Reason: metric.reason, Confidence: 0,
+			})
+		}
+	}
 	if observation.Kernel != "" {
 		observation.Measurements = append(observation.Measurements, coreReading{
 			Name: "kernel_release_available", Value: 1, Unit: "boolean", Status: "available",
@@ -1972,6 +2851,53 @@ func observeCoreMachine(ctx context.Context, includeStatic bool) (coreObservatio
 		})
 	}
 	return observation, nil
+}
+
+func appendDerivedCoreMemoryMetrics(measurements *[]coreReading) {
+	total := coreReadingValue(*measurements, "physical_memory_bytes")
+	available := coreReadingValue(*measurements, "memory_available_bytes")
+	if total == nil || available == nil || *total < *available {
+		*measurements = append(*measurements, coreReading{
+			Name: "memory_used_bytes", Unit: "bytes", Status: "unavailable",
+			Source: "physical memory minus OS-reported available memory",
+			Reason: "physical memory or available memory is unavailable or inconsistent", Confidence: 0,
+		})
+		return
+	}
+	*measurements = append(*measurements, coreReading{
+		Name: "memory_used_bytes", Value: *total - *available, Unit: "bytes",
+		Status: "available", Source: "derived: physical_memory_bytes - memory_available_bytes",
+		Reason:     "This residual includes memory not counted as available; it is not an application-attributed working set.",
+		Confidence: 0.8,
+	})
+}
+
+func aggregateCoreProcessFootprint(processes []coreProcessSample) coreReading {
+	reading := coreReading{
+		Name: "hami_core_process_physical_footprint_bytes", Unit: "bytes",
+		Status: "unavailable", Source: "Hami Core process phys_footprint",
+		Reason: "Hami Core process footprint was not measured", Confidence: 0,
+	}
+	var total uint64
+	measured := 0
+	for _, process := range processes {
+		if process.ManagementScope != "core_self" {
+			continue
+		}
+		if process.PhysicalFootprintStatus != "available" ||
+			process.PhysicalFootprintBytes > ^uint64(0)-total {
+			continue
+		}
+		total += process.PhysicalFootprintBytes
+		measured++
+	}
+	if measured == 0 {
+		return reading
+	}
+	reading.Value = float64(total)
+	reading.Status = "available"
+	reading.Reason = ""
+	return reading
 }
 
 func coreErrorStatus(err error) string {
@@ -2009,17 +2935,17 @@ func buildCoreMachineModel(observation coreObservation, observationEventID strin
 		return attributes
 	}
 	model := coreMachineModel{
-		ModelVersion: "hami-machine-model/v1",
+		ModelVersion: "hami-machine-model/v2",
 		BuiltAt:      time.Now().UTC(),
-		Provenance:   "Machine measurements are local observations; application topology and operator safety constraints are preconfigured in Core source, not inferred or source-inspected by this invocation. No host name, address, process ID, account, or serial number is retained.",
+		Provenance:   "Machine measurements and process ancestry are local observations. Static application topology is not inferred or source-inspected by this invocation and is explicitly labeled as a reference; runtime media pathways are added only from event-linked Core-managed trial measurements. Only the Core process and its descendants are retained in process samples; unrelated process names and resource details are discarded. Retained process names are executable basenames and IDs are per-snapshot aliases.",
 		Entities: []coreEntity{
 			{ID: "machine", Kind: "machine", Status: "observed", Attributes: map[string]string{"os": observation.OS, "architecture": observation.Architecture}},
 			{ID: "os", Kind: "operating_system", Status: "observed", Attributes: map[string]string{"platform": observation.OS, "kernel": observation.Kernel}},
-			{ID: "cpu", Kind: "processor", Status: statusFor("physical_cpus"), Attributes: attrsFor("logical_cpus", "physical_cpus", "gomaxprocs")},
-			{ID: "memory", Kind: "memory", Status: statusFor("physical_memory_bytes"), Attributes: attrsFor("physical_memory_bytes", "memory_available_bytes", "swap_used_bytes")},
-			{ID: "storage", Kind: "filesystem", Status: statusFor("storage_total_bytes"), Attributes: attrsFor("storage_total_bytes", "storage_available_bytes")},
+			{ID: "cpu", Kind: "processor", Status: statusFor("physical_cpus"), Attributes: attrsFor("logical_cpus", "physical_cpus", "gomaxprocs", "system_cpu_utilization", "system_cpu_idle_percent", "system_load_1m", "system_load_5m", "system_load_15m")},
+			{ID: "memory", Kind: "memory", Status: statusFor("physical_memory_bytes"), Attributes: attrsFor("physical_memory_bytes", "memory_used_bytes", "memory_available_bytes", "memory_free_bytes", "memory_active_bytes", "memory_inactive_bytes", "memory_speculative_bytes", "memory_wired_bytes", "memory_purgeable_bytes", "memory_file_backed_bytes", "memory_anonymous_bytes", "memory_compressed_stored_bytes", "memory_compressed_occupied_bytes", "memory_pressure_level", "swap_used_bytes", "swap_free_bytes")},
+			{ID: "storage", Kind: "filesystem", Status: statusFor("storage_total_bytes"), Attributes: attrsFor("storage_total_bytes", "storage_available_bytes", "disk_transfers_per_second", "disk_megabytes_per_second", "disk_io_pressure")},
 			{ID: "network", Kind: "network_interfaces", Status: statusFor("network_interfaces"), Attributes: attrsFor("network_interfaces", "network_interfaces_up", "network_receive_bytes", "network_transmit_bytes")},
-			{ID: "process", Kind: "hami_core_process", Status: "observed", Attributes: attrsFor("process_goroutines", "process_heap_alloc_bytes", "process_rss_bytes", "process_cpu_seconds_total")},
+			{ID: "process", Kind: "hami_core_process", Status: "observed", Attributes: attrsFor("process_goroutines", "process_heap_alloc_bytes", "process_rss_bytes", "process_cpu_seconds_total", "observer_allocated_bytes", "observer_duration")},
 			{ID: "hami-media", Kind: "application", Status: "preconfigured-reference", Attributes: map[string]string{"evidence": "historical-local-loopback-reference", "production_defaults": "not_modified_by_core_runner"}},
 			{ID: "go-runtime", Kind: "runtime", Status: "observed", Attributes: map[string]string{"go_version": observation.GoVersion}},
 			{ID: "pion-webrtc", Kind: "dependency", Status: "preconfigured-reference", Attributes: map[string]string{"role": "local-loopback-media-transport"}},
@@ -2068,6 +2994,36 @@ func buildCoreMachineModel(observation coreObservation, observationEventID strin
 			},
 		},
 	}
+	if observationEventID != "" {
+		actionID := "action:machine-observation:" + observationEventID
+		model.Entities = append(model.Entities,
+			coreEntity{
+				ID: "capability:observe-machine-resource-telemetry", Kind: "capability",
+				Status: "available", Attributes: map[string]string{
+					"scope":  "read-only host resource observation",
+					"source": "existing Hami Core platform observer",
+				},
+			},
+			coreEntity{
+				ID: actionID, Kind: "action", Status: "completed",
+				Attributes: map[string]string{
+					"operation":         "observe_machine_resources",
+					"event_id":          observationEventID,
+					"mutates_processes": "false",
+				},
+			},
+		)
+		model.Relations = append(model.Relations,
+			coreRelation{
+				From: "capability:observe-machine-resource-telemetry", Relation: "enables",
+				To: actionID, EvidenceID: observationEventID, Confidence: 1,
+			},
+			coreRelation{
+				From: actionID, Relation: "observes", To: "machine",
+				EvidenceID: observationEventID, Confidence: 1,
+			},
+		)
+	}
 	for _, capability := range observation.Capabilities {
 		if capability.Name == "gpu_inventory" {
 			model.Entities = append(model.Entities, coreEntity{ID: "gpu", Kind: "gpu", Status: capability.Status, Attributes: map[string]string{"probe": capability.Source}})
@@ -2076,7 +3032,142 @@ func buildCoreMachineModel(observation coreObservation, observationEventID strin
 			model.Entities = append(model.Entities, coreEntity{ID: "display", Kind: "display", Status: capability.Status, Attributes: map[string]string{"probe": capability.Source}})
 		}
 	}
+	for _, process := range observation.Processes {
+		model.Entities = append(model.Entities, coreEntity{
+			ID: process.ID, Kind: "process", Status: "observed",
+			Attributes: map[string]string{
+				"name": process.Name, "owner_scope": process.OwnerScope,
+				"management_scope":             process.ManagementScope,
+				"rss_bytes":                    strconv.FormatUint(process.RSSBytes, 10),
+				"cpu_percent_lifetime_average": strconv.FormatFloat(process.CPUPercent, 'f', -1, 64),
+				"cpu_seconds_total":            strconv.FormatFloat(process.CPUTimeSeconds, 'f', -1, 64),
+				"cpu_percent_interval":         strconv.FormatFloat(process.CPUPercentInterval, 'f', -1, 64),
+				"cpu_interval_status":          process.CPUIntervalStatus,
+				"physical_footprint_bytes":     strconv.FormatUint(process.PhysicalFootprintBytes, 10),
+				"physical_footprint_status":    process.PhysicalFootprintStatus,
+				"physical_footprint_source":    process.PhysicalFootprintSource,
+			},
+		})
+		model.Relations = append(model.Relations, coreRelation{
+			From: process.ID, Relation: "consumes_resources_on", To: "machine",
+			EvidenceID: observationEventID, Confidence: 1,
+		})
+		if process.CPUIntervalStatus == "available" || process.CPUTimeSeconds > 0 {
+			model.Relations = append(model.Relations, coreRelation{
+				From: process.ID, Relation: "consumes_cpu", To: "cpu",
+				EvidenceID: observationEventID, Confidence: 0.95,
+			})
+		}
+		if process.RSSBytes > 0 {
+			model.Relations = append(model.Relations, coreRelation{
+				From: process.ID, Relation: "consumes_resident_memory", To: "memory",
+				EvidenceID: observationEventID, Confidence: 0.95,
+			})
+		}
+		if process.PhysicalFootprintStatus == "available" {
+			model.Relations = append(model.Relations, coreRelation{
+				From: process.ID, Relation: "has_physical_footprint", To: "memory",
+				EvidenceID: observationEventID, Confidence: 1,
+			})
+		}
+		if process.ParentID != "" {
+			model.Relations = append(model.Relations, coreRelation{
+				From: process.ID, Relation: "child_of", To: process.ParentID,
+				EvidenceID: observationEventID, Confidence: 1,
+			})
+		}
+	}
+	annotateCoreMachineRelations(&model, observation)
 	return model
+}
+
+func annotateCoreMachineRelations(model *coreMachineModel, observation coreObservation) {
+	processes := make(map[string]coreProcessSample, len(observation.Processes))
+	for _, process := range observation.Processes {
+		processes[process.ID] = process
+	}
+	for index := range model.Relations {
+		relation := &model.Relations[index]
+		if strings.HasPrefix(relation.EvidenceID, "core-model:") {
+			relation.Layer = "application"
+			relation.Mechanism = "preconfigured topology reference"
+			relation.Observation = "static relationship in Hami Core source; not a runtime observation"
+			relation.Provenance = "hami_core_machine_model_source"
+			relation.EvidenceClass = "INFERRED"
+			relation.Limitations = []string{"Not verified by this machine observation or an active media trace."}
+			continue
+		}
+		if strings.HasPrefix(relation.EvidenceID, "core-policy:") {
+			relation.Layer = "policy"
+			relation.Mechanism = "built-in safety constraint"
+			relation.Observation = "configured operator-safety policy"
+			relation.Provenance = "hami_core_safety_policy"
+			relation.EvidenceClass = "POLICY"
+			continue
+		}
+		relation.ObservedAt = observation.ObservedAt
+		relation.Provenance = "hami_core_machine_observer"
+		relation.EvidenceClass = "DIRECTLY_OBSERVED"
+		relation.Layer = "machine"
+		switch relation.Relation {
+		case "runs_on", "child_of":
+			relation.Layer = "process"
+			relation.Mechanism = "native process inventory and parent PID"
+			relation.Observation = "process/OS relationship reported by the current platform snapshot"
+		case "part_of":
+			relation.Layer = "resource"
+			relation.Mechanism = "operating-system resource grouping"
+			relation.Observation = "CPU and memory are modeled as machine resources; this is not an event-level hardware trace"
+			relation.EvidenceClass = "INFERRED"
+			relation.Limitations = []string{"OS resource grouping does not prove individual hardware events."}
+		case "consumes_cpu":
+			relation.Layer = "resource"
+			relation.Mechanism = "native process CPU counters"
+			if process, exists := processes[relation.From]; exists {
+				relation.Observation = fmt.Sprintf(
+					"CPU interval status=%s, interval utilization=%.3f%%, lifetime-average utilization=%.3f%%, total CPU time=%.6f seconds.",
+					process.CPUIntervalStatus, process.CPUPercentInterval, process.CPUPercent, process.CPUTimeSeconds,
+				)
+			} else {
+				relation.Observation = "machine-level CPU readings are present; per-process CPU identity is unavailable"
+			}
+		case "consumes_resident_memory":
+			relation.Layer = "resource"
+			relation.Mechanism = "native process RSS counter"
+			if process, exists := processes[relation.From]; exists {
+				relation.Observation = fmt.Sprintf("Process resident set size was %d bytes.", process.RSSBytes)
+			} else {
+				relation.Observation = "process RSS was not attributable in the current snapshot"
+			}
+			relation.Limitations = []string{"RSS is not equivalent to physical footprint or reclaimable memory."}
+		case "has_physical_footprint":
+			relation.Layer = "resource"
+			relation.Mechanism = "native process physical-footprint counter"
+			if process, exists := processes[relation.From]; exists {
+				relation.Observation = fmt.Sprintf(
+					"Process physical footprint was %d bytes from %s.",
+					process.PhysicalFootprintBytes, process.PhysicalFootprintSource,
+				)
+			} else {
+				relation.Observation = "physical-footprint counter was reported as available"
+			}
+		case "mounted_for":
+			relation.Layer = "storage"
+			relation.Mechanism = "statfs filesystem measurement"
+			relation.Observation = "current working filesystem capacity was sampled"
+		case "managed_by":
+			relation.Layer = "network"
+			relation.Mechanism = "OS network-interface inventory"
+			relation.Observation = "interface counters and inventory were sampled; device identity may be unavailable"
+		case "consumes_resources_on":
+			relation.Layer = "process"
+			relation.Mechanism = "native process inventory and machine measurements"
+			relation.Observation = "per-snapshot process resource measurements"
+		default:
+			relation.Mechanism = "current machine observation"
+			relation.Observation = "relationship associated with the current observation event"
+		}
+	}
 }
 
 func buildCoreGateRegister(events []coreLedgerEvent) coreGateRegister {
@@ -2115,7 +3206,7 @@ func buildCoreGateRegister(events []coreLedgerEvent) coreGateRegister {
 		}
 	}
 
-	h1Reason := "CPU topology, process/runtime memory, storage, process/thread counts, network counters, and GPU/display inventory are observed where available; system-wide CPU utilization and macOS reclaimable memory remain unavailable."
+	h1Reason := "CPU topology/utilization/load, process/runtime memory, per-process RSS and interval CPU, Hami Core physical footprint, process ancestry, macOS pressure/paging counters, storage, network counters, and GPU/display inventory are observed where supported; unregistered descendants and unmanaged process footprint are not treated as Hami-owned."
 	if len(observations) == 0 {
 		h1Reason = "No machine observation has been persisted."
 	}
@@ -3088,7 +4179,10 @@ func coreEventProducer(eventType string, payload any) string {
 	case "hardware_probe":
 		return "hami_core_probe_runner"
 	case "autonomy_decision":
-		if decision, ok := payload.(coreAutonomyDecision); ok && decision.GrantedBy != "" {
+		if decision, ok := payload.(coreAutonomyDecision); ok &&
+			decision.GrantedBy == "existing_core_read_only_observation_policy" {
+			return "hami_core_existing_observation_policy"
+		} else if ok && decision.GrantedBy != "" {
 			return "operator_cli_and_hami_policy"
 		}
 		return "hami_core_decision_engine"
@@ -3101,6 +4195,10 @@ func coreEventProducer(eventType string, payload any) string {
 		"discovery_evaluation", "discovery":
 		return "hami_core_discovery_engine"
 	case "discovery_experiment_result":
+		if result, ok := payload.(coreDiscoveryExperimentResult); ok &&
+			result.Domain == "machine_resource" {
+			return "hami_core_machine_resource_observer"
+		}
 		return "hami_core_restricted_ast_interpreter"
 	case "discovery_action":
 		if action, ok := payload.(coreDiscoveryAction); ok && action.Actor == "operator" {
@@ -3109,6 +4207,11 @@ func coreEventProducer(eventType string, payload any) string {
 		return "hami_core_discovery_engine"
 	case "experiment_result", "benchmark_result":
 		return "local_test_harness"
+	case "direct_media_trial", "direct_media_cycle", "direct_media_next_investigation",
+		"direct_media_worker_contract", "direct_media_startup_failure_classification":
+		return "hami_core_direct_media_operator"
+	case "resource_assessment":
+		return "hami_core_resource_controller"
 	case "livekit_setup":
 		return "setup_runner"
 	default:

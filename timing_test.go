@@ -245,6 +245,7 @@ func TestTimingRun5FPS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	frames, err := readH264Frames(bytes.NewReader(fixture))
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
@@ -264,7 +265,7 @@ func TestTimingRun5FPS(t *testing.T) {
 	}}
 	ctx, cancel := context.WithTimeout(context.Background(), 2200*time.Millisecond)
 	defer cancel()
-	sent, err := sendPublisherVideo(ctx, sources, frames, clock, 1_000_000, 0, 200*time.Millisecond, sendStats, 0)
+	sent, err := sendPublisherVideo(ctx, sources, frames, clock, 1_000_000, 0, 200*time.Millisecond, sendStats, 0, 0)
 	if err != nil {
 		t.Fatalf("sendPublisherVideo: %v", err)
 	}
@@ -359,5 +360,45 @@ func TestTimingRun5FPS(t *testing.T) {
 	}
 	if record.ApparentJitterMs >= 10 {
 		t.Fatalf("apparent receiver jitter = %.2f ms, want < 10 ms", record.ApparentJitterMs)
+	}
+}
+
+func TestSendPublisherVideoHonorsBoundedFrameLimit(t *testing.T) {
+	fixture, err := base64.StdEncoding.DecodeString(testH264AccessUnit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames, err := readH264Frames(bytes.NewReader(fixture))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	track, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000},
+		"bounded-track", "bounded-stream",
+	)
+	if err != nil {
+		t.Fatalf("new track: %v", err)
+	}
+	sources := []sfuMediaSource{{
+		key:   sfuTrackKey{PublisherID: "bounded-publisher", TrackID: "bounded-track"},
+		track: track,
+	}}
+	sent, err := sendPublisherVideo(
+		context.Background(),
+		sources,
+		frames,
+		nil,
+		1_000_000,
+		0,
+		10*time.Millisecond,
+		&m7hPublisherSendStats{publisherID: "bounded-publisher"},
+		0,
+		3,
+	)
+	if err != nil {
+		t.Fatalf("sendPublisherVideo: %v", err)
+	}
+	if sent != 3 {
+		t.Fatalf("frames sent = %d, want exact bounded limit 3", sent)
 	}
 }
