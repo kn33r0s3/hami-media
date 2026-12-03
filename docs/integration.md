@@ -505,9 +505,11 @@ that exact path before its results count.
 ### Explicitly not implemented
 
 - **Simulcast/SVC:** the harness sends one H.264 encoding per publisher
-  track. It has neither a three-layer encoder/RID negotiation path nor
-  scalable-codec dependency metadata and a decoder. Duplicating this
-  single encoded stream under three labels would not be simulcast or SVC.
+  track. The experimental browser client now has an opt-in three-encoding
+  H.264/RID offer and per-viewer RID selection, but a real browser-to-server
+  media session has not yet verified distinct encodings, switching/keyframe
+  recovery, or measured savings. It is not evidence of production simulcast,
+  SVC, or capacity.
 - **Multi-machine routing:** publisher, track, viewer, authorization and
   subscription state are process-local maps and all current proof peers
   are loopback. There is no node ownership, cross-node signaling or RTP

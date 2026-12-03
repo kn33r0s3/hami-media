@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/kn33r0s3/hami-media/internal/hamicore"
+	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
@@ -1212,12 +1213,17 @@ func TestRTPQueueSharesPayloadAndCopiesMutableHeader(t *testing.T) {
 		{active: true, rtpQueue: make(chan queuedRTP, 1)},
 		{active: true, rtpQueue: make(chan queuedRTP, 1)},
 	}
+	entries := make([]queuedRTP, len(subscriptions))
 	queued := make([]*rtp.Packet, len(subscriptions))
 	for index, subscription := range subscriptions {
 		if _, err := subscription.enqueueRTP(packet, layerBase, time.Now()); err != nil {
 			t.Fatalf("enqueue packet for subscription %d: %v", index, err)
 		}
-		queued[index] = (<-subscription.rtpQueue).packet
+		entries[index] = <-subscription.rtpQueue
+		if !entries[index].ownsPacketCopy {
+			t.Fatalf("subscription %d did not isolate mutable header data", index)
+		}
+		queued[index] = entries[index].packet
 	}
 
 	if &queued[0].Payload[0] != &packet.Payload[0] ||
@@ -1245,6 +1251,114 @@ func TestRTPQueueSharesPayloadAndCopiesMutableHeader(t *testing.T) {
 		bytes.Equal(queued[0].Header.GetExtension(1), queued[1].Header.GetExtension(1)) {
 		t.Fatal("subscription headers must be independent")
 	}
+	for _, entry := range entries {
+		releaseQueuedRTP(entry)
+	}
+}
+
+func TestRTPQueueSharesHeaderlessPacketAcrossPionWriters(t *testing.T) {
+	source := &rtp.Packet{
+		Header:  rtp.Header{Version: 2, SSRC: 11, PayloadType: 96, SequenceNumber: 7},
+		Payload: []byte{1, 2, 3},
+	}
+	subscription := &sfuSubscription{active: true, rtpQueue: make(chan queuedRTP, 1)}
+	if _, err := subscription.enqueueRTP(source, layerBase, time.Now()); err != nil {
+		t.Fatalf("enqueue packet: %v", err)
+	}
+	queued := <-subscription.rtpQueue
+	if queued.packet != source || queued.ownsPacketCopy {
+		t.Fatal("headerless source packet should be queued without a per-viewer packet copy")
+	}
+
+	writers := []*packetOwnershipTestWriter{
+		{extensionID: 1, extensionValue: []byte{31}},
+		{extensionID: 1, extensionValue: []byte{47}},
+	}
+	for index, writer := range writers {
+		track, err := webrtc.NewTrackLocalStaticRTP(
+			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
+			"video",
+			fmt.Sprintf("stream-%d", index),
+		)
+		if err != nil {
+			t.Fatalf("create track %d: %v", index, err)
+		}
+		context := packetOwnershipTestTrackContext{
+			id:     fmt.Sprintf("track-%d", index),
+			ssrc:   webrtc.SSRC(30 + index),
+			writer: writer,
+		}
+		if _, err := track.Bind(context); err != nil {
+			t.Fatalf("bind track %d: %v", index, err)
+		}
+		if err := track.WriteRTP(queued.packet); err != nil {
+			t.Fatalf("write packet to track %d: %v", index, err)
+		}
+		if got := writer.header.SSRC; got != uint32(30+index) {
+			t.Fatalf("track %d SSRC = %d, want %d", index, got, 30+index)
+		}
+		if got := writer.header.GetExtension(1); !bytes.Equal(got, writer.extensionValue) {
+			t.Fatalf("track %d extension = %v, want %v", index, got, writer.extensionValue)
+		}
+		if !bytes.Equal(writer.payload, source.Payload) {
+			t.Fatalf("track %d payload = %v, want %v", index, writer.payload, source.Payload)
+		}
+	}
+	if source.Header.SSRC != 11 || source.Header.Extensions != nil ||
+		source.Header.CSRC != nil || source.Header.Extension ||
+		!bytes.Equal(source.Payload, []byte{1, 2, 3}) {
+		t.Fatal("Pion per-track header writes mutated the shared source packet")
+	}
+	releaseQueuedRTP(queued)
+}
+
+type packetOwnershipTestWriter struct {
+	extensionID    uint8
+	extensionValue []byte
+	header         rtp.Header
+	payload        []byte
+}
+
+func (w *packetOwnershipTestWriter) WriteRTP(header *rtp.Header, payload []byte) (int, error) {
+	if err := header.SetExtension(w.extensionID, w.extensionValue); err != nil {
+		return 0, err
+	}
+	w.header = header.Clone()
+	w.payload = append(w.payload[:0], payload...)
+	return len(payload), nil
+}
+
+func (*packetOwnershipTestWriter) Write(packet []byte) (int, error) {
+	return len(packet), nil
+}
+
+type packetOwnershipTestTrackContext struct {
+	id     string
+	ssrc   webrtc.SSRC
+	writer webrtc.TrackLocalWriter
+}
+
+func (c packetOwnershipTestTrackContext) ID() string                    { return c.id }
+func (packetOwnershipTestTrackContext) SSRCRetransmission() webrtc.SSRC { return 0 }
+func (packetOwnershipTestTrackContext) SSRCForwardErrorCorrection() webrtc.SSRC {
+	return 0
+}
+func (c packetOwnershipTestTrackContext) SSRC() webrtc.SSRC { return c.ssrc }
+func (c packetOwnershipTestTrackContext) WriteStream() webrtc.TrackLocalWriter {
+	return c.writer
+}
+func (packetOwnershipTestTrackContext) HeaderExtensions() []webrtc.RTPHeaderExtensionParameter {
+	return nil
+}
+func (packetOwnershipTestTrackContext) RTCPReader() interceptor.RTCPReader { return nil }
+func (packetOwnershipTestTrackContext) CodecParameters() []webrtc.RTPCodecParameters {
+	return []webrtc.RTPCodecParameters{{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType:  webrtc.MimeTypeVP8,
+			ClockRate: 90000,
+		},
+		PayloadType: 96,
+	}}
 }
 
 func TestH264IDRDetectionSupportsSingleNALAggregationAndFUStart(t *testing.T) {

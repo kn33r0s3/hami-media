@@ -130,10 +130,14 @@ func (*directMediaTrackContext) ID() string { return "hami-direct-multicast" }
 func (*directMediaTrackContext) RTCPReader() interceptor.RTCPReader { return nil }
 
 type directMulticastRTPWriter struct {
-	conn   *ipv4.PacketConn
+	conn   directMulticastPacketConn
 	group  *net.UDPAddr
 	mu     sync.Mutex
 	result directMediaPublisherResult
+}
+
+type directMulticastPacketConn interface {
+	WriteTo([]byte, *ipv4.ControlMessage, net.Addr) (int, error)
 }
 
 func (w *directMulticastRTPWriter) Write(b []byte) (int, error) {
@@ -141,7 +145,7 @@ func (w *directMulticastRTPWriter) Write(b []byte) (int, error) {
 	if err := packet.Unmarshal(b); err != nil {
 		return 0, fmt.Errorf("decode outbound RTP: %w", err)
 	}
-	return w.writePacket(packet)
+	return w.writeDatagram(b, packet)
 }
 
 func (w *directMulticastRTPWriter) WriteRTP(header *rtp.Header, payload []byte) (int, error) {
@@ -154,6 +158,10 @@ func (w *directMulticastRTPWriter) writePacket(packet *rtp.Packet) (int, error) 
 	if err != nil {
 		return 0, fmt.Errorf("marshal outbound RTP: %w", err)
 	}
+	return w.writeDatagram(raw, packet)
+}
+
+func (w *directMulticastRTPWriter) writeDatagram(raw []byte, packet *rtp.Packet) (int, error) {
 	at := time.Now().UTC()
 	n, err := w.conn.WriteTo(raw, nil, w.group)
 	if err != nil {

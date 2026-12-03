@@ -80,6 +80,16 @@ func readCoreProcessRSSBytes() (uint64, error) {
 	return residentKiB * 1024, nil
 }
 
+func readManagedProcessExecutable(pid int, processCommand string) (string, error) {
+	if pid <= 0 {
+		return "", errors.New("managed process PID is invalid")
+	}
+	if strings.TrimSpace(processCommand) == "" {
+		return "", errors.New("ps omitted the managed process executable")
+	}
+	return strings.TrimSpace(processCommand), nil
+}
+
 func readCorePlatformSnapshot(ctx context.Context, includeStatic bool) (corePlatformSnapshot, error) {
 	snapshot := corePlatformSnapshot{}
 	appendSysctl := func(metric, key string) {

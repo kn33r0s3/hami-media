@@ -68,6 +68,8 @@ const (
 	sfuDefaultEgressShardCount = 0
 	sfuEgressShardQueueSize    = 64
 	sfuHostNormalPressureLevel = 1
+	sfuRenditionFallbackWait   = 100 * time.Millisecond
+	sfuExpectedRenditionWait   = 500 * time.Millisecond
 	// sfuHostMaxUsedSwapMiB is the maximum swapped-out memory tolerated
 	// when macOS holds a swap pool. It replaces the old
 	// sfuHostMinFreeSwapMiB = 2048 floor (free swap >= 2,048 MiB).
@@ -5928,10 +5930,11 @@ type sfuSubscription struct {
 }
 
 type sfuRouter struct {
-	mu         sync.RWMutex
-	publishers map[string]*webrtc.PeerConnection
-	tracks     map[sfuTrackKey]*sfuPublishedTrack
-	viewers    map[string]*sfuViewer
+	mu           sync.RWMutex
+	publishers   map[string]*webrtc.PeerConnection
+	tracks       map[sfuTrackKey]*sfuPublishedTrack
+	viewers      map[string]*sfuViewer
+	expectedRIDs map[string][]string
 	// Non-zero queue capacities are used only by local proof experiments.
 	// Zero keeps the production constants below.
 	rtpQueueCapacity    int
@@ -5986,9 +5989,10 @@ type queuedNACK struct {
 }
 
 type queuedRTP struct {
-	packet     *rtp.Packet
-	enqueuedAt time.Time
-	layer      packetLayer
+	packet         *rtp.Packet
+	enqueuedAt     time.Time
+	layer          packetLayer
+	ownsPacketCopy bool
 }
 
 type sfuEgressJob struct {
@@ -6575,6 +6579,7 @@ func newSFURouter(api *webrtc.API) (*sfuRouter, error) {
 		publishers:                     make(map[string]*webrtc.PeerConnection),
 		tracks:                         make(map[sfuTrackKey]*sfuPublishedTrack),
 		viewers:                        make(map[string]*sfuViewer),
+		expectedRIDs:                   make(map[string][]string),
 		faultInjectors:                 make(map[string]*faultInjector),
 		nackProfile:                    nackProfile,
 		egressShardCount:               egressShardCount,
@@ -6646,6 +6651,149 @@ func (r *sfuRouter) resolveTrackKey(key sfuTrackKey) (sfuTrackKey, error) {
 	return r.resolveTrackKeyLocked(key)
 }
 
+func (r *sfuRouter) resolvePreferredRenditionLocked(
+	key sfuTrackKey,
+) (sfuTrackKey, bool, *hamicore.VideoRenditionSelection, error) {
+	if key.Layer == "" {
+		resolved, err := r.resolveTrackKeyLocked(key)
+		return resolved, true, nil, err
+	}
+	if _, exists := r.tracks[key]; exists {
+		if _, known := sfuRenditionRank(key.Layer); !known {
+			return key, true, nil, nil
+		}
+		decision, err := hamicore.SelectVideoRendition(key.Layer, []string{key.Layer})
+		if err != nil {
+			return sfuTrackKey{}, false, nil, err
+		}
+		return key, true, &decision, nil
+	}
+
+	var candidates []sfuTrackKey
+	for candidate := range r.tracks {
+		if candidate.PublisherID == key.PublisherID && candidate.TrackID == key.TrackID {
+			candidates = append(candidates, candidate)
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		return candidates[i].Layer < candidates[j].Layer
+	})
+	if len(candidates) == 0 {
+		return sfuTrackKey{}, false, nil, fmt.Errorf("publisher track %q is not registered", key.TrackID)
+	}
+	if len(candidates) == 1 {
+		if _, requestedKnown := sfuRenditionRank(key.Layer); requestedKnown {
+			if _, availableKnown := sfuRenditionRank(candidates[0].Layer); availableKnown {
+				decision, err := hamicore.SelectVideoRendition(key.Layer, []string{candidates[0].Layer})
+				if err != nil {
+					return sfuTrackKey{}, false, nil, err
+				}
+				return candidates[0], false, &decision, nil
+			}
+		}
+		return candidates[0], false, nil, nil
+	}
+
+	availableRIDs := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		availableRIDs = append(availableRIDs, candidate.Layer)
+	}
+	decision, err := hamicore.SelectVideoRendition(key.Layer, availableRIDs)
+	if err != nil {
+		return sfuTrackKey{}, false, nil, err
+	}
+	for _, candidate := range candidates {
+		if candidate.Layer == decision.SelectedRID {
+			return candidate, candidate.Layer == key.Layer, &decision, nil
+		}
+	}
+	return sfuTrackKey{}, false, nil, errors.New("Core-selected rendition is not registered")
+}
+
+func sfuRenditionRank(layer string) (int, bool) {
+	switch layer {
+	case "base":
+		return 0, true
+	case "middle":
+		return 1, true
+	case "top":
+		return 2, true
+	default:
+		return 0, false
+	}
+}
+
+func responseRenditionLayer(layer string) string {
+	if _, known := sfuRenditionRank(layer); !known {
+		return ""
+	}
+	return layer
+}
+
+func (r *sfuRouter) waitForPreferredRendition(
+	ctx context.Context,
+	key sfuTrackKey,
+) (sfuTrackKey, *hamicore.VideoRenditionSelection, error) {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	var fallbackSince time.Time
+	for {
+		r.mu.RLock()
+		available := false
+		availableRIDs := make(map[string]struct{}, len(r.expectedRIDs[key.PublisherID]))
+		for candidate := range r.tracks {
+			if candidate.PublisherID == key.PublisherID && candidate.TrackID == key.TrackID {
+				available = true
+				availableRIDs[candidate.Layer] = struct{}{}
+			}
+		}
+		expectedRIDs := r.expectedRIDs[key.PublisherID]
+		if !available {
+			r.mu.RUnlock()
+			fallbackSince = time.Time{}
+			select {
+			case <-ctx.Done():
+				return sfuTrackKey{}, nil, fmt.Errorf("wait for publisher rendition %q: %w", key.Layer, ctx.Err())
+			case <-ticker.C:
+			}
+			continue
+		}
+		selected, exact, decision, err := r.resolvePreferredRenditionLocked(key)
+		r.mu.RUnlock()
+		if err == nil {
+			if exact || selected.Layer == "" {
+				return selected, decision, nil
+			}
+			expectedReady := true
+			for _, rid := range expectedRIDs {
+				if _, exists := availableRIDs[rid]; !exists {
+					expectedReady = false
+					break
+				}
+			}
+			if expectedReady && len(expectedRIDs) > 0 {
+				return selected, decision, nil
+			}
+			fallbackWait := sfuRenditionFallbackWait
+			if len(expectedRIDs) > 0 {
+				fallbackWait = sfuExpectedRenditionWait
+			}
+			if fallbackSince.IsZero() {
+				fallbackSince = time.Now()
+			} else if time.Since(fallbackSince) >= fallbackWait {
+				return selected, decision, nil
+			}
+		} else {
+			return sfuTrackKey{}, nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return sfuTrackKey{}, nil, fmt.Errorf("wait for publisher rendition %q: %w", key.Layer, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
 // SetFaultInjector installs a deterministic fault injector for one
 // viewer (Job 4.6). New subscriptions inherit it; existing
 // subscriptions are updated atomically. A nil injector removes it.
@@ -6704,6 +6852,44 @@ func (r *sfuRouter) registerPublisher(
 		}
 	})
 	return peer, nil
+}
+
+func (r *sfuRouter) setPublisherRenditions(publisherID string, rids []string) error {
+	if publisherID == "" {
+		return errors.New("publisher identity is required")
+	}
+	if len(rids) != 0 && len(rids) != 3 {
+		return errors.New("simulcast must advertise exactly base, middle, and top RIDs")
+	}
+	seen := make(map[string]struct{}, len(rids))
+	for _, rid := range rids {
+		if _, known := sfuRenditionRank(rid); !known {
+			return fmt.Errorf("unsupported publisher rendition RID %q", rid)
+		}
+		if _, duplicate := seen[rid]; duplicate {
+			return fmt.Errorf("publisher rendition RID %q is duplicated", rid)
+		}
+		seen[rid] = struct{}{}
+	}
+	if len(rids) == 3 {
+		for _, required := range []string{"base", "middle", "top"} {
+			if _, exists := seen[required]; !exists {
+				return fmt.Errorf("simulcast offer is missing rendition RID %q", required)
+			}
+		}
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.publishers[publisherID]; !exists {
+		return fmt.Errorf("publisher %q is not registered", publisherID)
+	}
+	if len(rids) == 0 {
+		delete(r.expectedRIDs, publisherID)
+		return nil
+	}
+	r.expectedRIDs[publisherID] = append([]string(nil), rids...)
+	return nil
 }
 
 func (r *sfuRouter) registerTrack(publisherID string, remote *webrtc.TrackRemote) error {
@@ -6786,6 +6972,7 @@ func (r *sfuRouter) unregisterPublisher(publisherID string) error {
 	r.mu.Lock()
 	peer := r.publishers[publisherID]
 	delete(r.publishers, publisherID)
+	delete(r.expectedRIDs, publisherID)
 	r.mu.Unlock()
 	if peer == nil {
 		return nil
@@ -7123,9 +7310,10 @@ type m7hRemoteSFUClient struct {
 }
 
 type m7hRemoteSDPRequest struct {
-	RoomID      string `json:"room_id,omitempty"`
-	PublisherID string `json:"publisher_id"`
-	Offer       string `json:"offer"`
+	RoomID      string   `json:"room_id,omitempty"`
+	PublisherID string   `json:"publisher_id"`
+	Offer       string   `json:"offer"`
+	Renditions  []string `json:"renditions,omitempty"`
 	// Part 3: HMAC token granting the publish role in the SFU room.
 	Token string `json:"token,omitempty"`
 }
@@ -7136,6 +7324,7 @@ type m7hRemoteViewerRequest struct {
 	SubscriberID            string      `json:"subscriber_id,omitempty"`
 	Key                     sfuTrackKey `json:"key"`
 	Offer                   string      `json:"offer"`
+	Switching               bool        `json:"switching,omitempty"`
 	CheckUnauthorizedAccess bool        `json:"check_unauthorized_access"`
 	// Part 3: HMAC token granting the subscribe role in the SFU room.
 	Token string `json:"token,omitempty"`
@@ -7158,8 +7347,10 @@ func (request m7hRemoteViewerRequest) subscriberID() string {
 }
 
 type m7hRemoteSDPResponse struct {
-	Answer                   string `json:"answer"`
-	UnauthorizedAccessDenied bool   `json:"unauthorized_access_denied"`
+	Answer                   string                            `json:"answer"`
+	Layer                    string                            `json:"layer,omitempty"`
+	RenditionDecision        *hamicore.VideoRenditionSelection `json:"rendition_decision,omitempty"`
+	UnauthorizedAccessDenied bool                              `json:"unauthorized_access_denied"`
 }
 
 type m7hRemoteReadyRequest struct {
@@ -8944,6 +9135,11 @@ func (server *m7hRemoteSFUServer) handlePublisher(token string) http.HandlerFunc
 			writeM7HJSONError(w, http.StatusBadRequest, err)
 			return
 		}
+		if err := server.router.setPublisherRenditions(request.PublisherID, request.Renditions); err != nil {
+			server.discardFailedPublisher(request.PublisherID)
+			writeM7HJSONError(w, http.StatusBadRequest, err)
+			return
+		}
 		attachPCStateLogging(peer, "router-publisherPeer", request.PublisherID)
 		server.mu.Lock()
 		state := server.publishers[request.PublisherID]
@@ -9118,10 +9314,12 @@ func (server *m7hRemoteSFUServer) handleViewer(token string) http.HandlerFunc {
 		unlockEndpoint := server.lockEndpoint("viewer", subscriberID)
 		defer unlockEndpoint()
 		setPhase("wait-tracks")
-		if err := server.router.waitForTracks(r.Context(), []sfuMediaSource{{key: request.Key}}); err != nil {
+		selectedKey, renditionDecision, err := server.router.waitForPreferredRendition(r.Context(), request.Key)
+		if err != nil {
 			writeM7HJSONError(w, http.StatusRequestTimeout, err)
 			return
 		}
+		request.Key = selectedKey
 		setPhase("lookup-publisher")
 		server.mu.RLock()
 		publisher, exists := server.publishers[request.Key.PublisherID]
@@ -9196,6 +9394,22 @@ func (server *m7hRemoteSFUServer) handleViewer(token string) http.HandlerFunc {
 			writeM7HJSONError(w, http.StatusInternalServerError, err)
 			return
 		}
+		if request.Switching {
+			server.router.mu.RLock()
+			viewer := server.router.viewers[subscriberID]
+			var subscription *sfuSubscription
+			if viewer != nil {
+				subscription = viewer.subscriptions[request.Key]
+			}
+			server.router.mu.RUnlock()
+			if subscription == nil {
+				_ = server.router.removeViewer(subscriberID)
+				writeM7HJSONError(w, http.StatusInternalServerError, errors.New("rendition switch subscription is missing"))
+				return
+			}
+			subscription.markNeedsKeyframe()
+			server.router.requestRecoveryKeyframe(subscription)
+		}
 		setPhase("answer-gather")
 		answer, err := answerM7HRemoteOffer(r.Context(), serverPeer, request.Offer)
 		if err != nil {
@@ -9239,6 +9453,8 @@ func (server *m7hRemoteSFUServer) handleViewer(token string) http.HandlerFunc {
 		setPhase("write-response")
 		writeM7HJSON(w, http.StatusOK, m7hRemoteSDPResponse{
 			Answer:                   answer,
+			Layer:                    responseRenditionLayer(request.Key.Layer),
+			RenditionDecision:        renditionDecision,
 			UnauthorizedAccessDenied: unauthorizedDenied,
 		})
 	}
@@ -9991,12 +10207,12 @@ drain:
 		}
 	}
 	evicted := false
-	var evictedPacket *rtp.Packet
+	var evictedEntry queuedRTP
 	for i, entry := range drained {
 		if entry.layer != layerDelta {
 			continue
 		}
-		evictedPacket = entry.packet
+		evictedEntry = entry
 		drained = append(drained[:i], drained[i+1:]...)
 		evicted = true
 		break
@@ -10007,8 +10223,8 @@ drain:
 		default:
 		}
 	}
-	if evictedPacket != nil {
-		releaseRTPPacketCopy(evictedPacket)
+	if evictedEntry.packet != nil {
+		releaseQueuedRTP(evictedEntry)
 	}
 	return evicted
 }
@@ -10321,17 +10537,11 @@ func (t *sfuPublishedTrack) filterUpstreamForwardable(sequences []uint16, now ti
 	return out
 }
 
-// rtpPacketCopyPool reuses the packet structs handed to each viewer.
-// At 20x10000 a single RTP packet fans out to 10,000 copies; allocating
-// a fresh struct per copy is 10,000 heap allocs per packet. The pool
-// returns the struct to the free list once the consumer is done with it
-// (after the write, or on a drop path). The payload slice is shared,
-// never mutated, and never pooled — only the struct and its cloned
-// header are recycled. Ownership: the caller that receives a copy owns
-// it and must release it exactly once. The egress shard shares ONE copy
-// across its subscriptions, so the shard releases it after the fan-out
-// loop; the per-subscription queue owns its own copy and releases it
-// after forwardQueuedRTP returns.
+// rtpPacketCopyPool reuses packet structs when a queue needs isolated
+// mutable header slices. Headerless packets are shared as immutable
+// source packets instead. The payload slice is always shared, never
+// mutated, and never pooled. A copied packet's owner releases it exactly
+// once after the write or on a drop path.
 var rtpPacketCopyPool = sync.Pool{
 	New: func() any { return new(rtp.Packet) },
 }
@@ -10340,7 +10550,7 @@ var rtpPacketCopyPool = sync.Pool{
 // true, copyRTPPacketWithSharedPayload allocates a fresh packet
 // struct instead of reusing the pool, so benchmarks can measure the
 // pool's allocation-rate drop. Never set in production: the pool
-// exists because one packet fans out to thousands of copies.
+// serves packets whose headers require per-viewer isolation.
 // Benchmarks that set it restore it when they finish; tests run
 // serially, so no synchronisation guards it.
 var disableRTPPacketCopyPool = false
@@ -10372,6 +10582,27 @@ func releaseRTPPacketCopy(packet *rtp.Packet) {
 	// whole struct anyway; this only releases references early.
 	*packet = rtp.Packet{}
 	rtpPacketCopyPool.Put(packet)
+}
+
+func queuedRTPForViewer(packet *rtp.Packet, l packetLayer, enqueuedAt time.Time) queuedRTP {
+	queued := queuedRTP{
+		packet:     packet,
+		enqueuedAt: enqueuedAt,
+		layer:      l,
+	}
+	// Pion copies the packet struct before per-binding header changes.
+	// Clone when the source header has slices that would otherwise alias.
+	if packet.Header.Extension || packet.Header.CSRC != nil || packet.Header.Extensions != nil {
+		queued.packet = copyRTPPacketWithSharedPayload(packet)
+		queued.ownsPacketCopy = true
+	}
+	return queued
+}
+
+func releaseQueuedRTP(queued queuedRTP) {
+	if queued.ownsPacketCopy {
+		releaseRTPPacketCopy(queued.packet)
+	}
 }
 
 func (t *sfuPublishedTrack) latestSequence() uint16 {
@@ -10417,11 +10648,7 @@ func (s *sfuSubscription) enqueueRTP(packet *rtp.Packet, l packetLayer, enqueued
 		return false, errors.New("RTP queue is not initialized")
 	}
 
-	queued := queuedRTP{
-		packet:     copyRTPPacketWithSharedPayload(packet),
-		enqueuedAt: enqueuedAt,
-		layer:      l,
-	}
+	queued := queuedRTPForViewer(packet, l, enqueuedAt)
 	queueLimit := cap(s.rtpQueue)
 	if configured := int(s.rtpQueueLimit.Load()); configured > 0 && configured < queueLimit {
 		queueLimit = configured
@@ -10439,7 +10666,7 @@ func (s *sfuSubscription) enqueueRTP(packet *rtp.Packet, l packetLayer, enqueued
 	// The loss still breaks the P-frame chain, so the keyframe recovery
 	// flag is set exactly as for any other shed packet.
 	if l == layerDelta {
-		releaseRTPPacketCopy(queued.packet)
+		releaseQueuedRTP(queued)
 		s.rtpQueueDropped.Add(1)
 		s.markNeedsKeyframe()
 		return true, nil
@@ -10453,7 +10680,7 @@ func (s *sfuSubscription) enqueueRTP(packet *rtp.Packet, l packetLayer, enqueued
 		select {
 		case dropped := <-s.rtpQueue:
 			droppedOldest = true
-			releaseRTPPacketCopy(dropped.packet)
+			releaseQueuedRTP(dropped)
 		default:
 		}
 	}
@@ -10468,7 +10695,7 @@ func (s *sfuSubscription) enqueueRTP(packet *rtp.Packet, l packetLayer, enqueued
 		}
 		return evictedDelta || droppedOldest, nil
 	default:
-		releaseRTPPacketCopy(queued.packet)
+		releaseQueuedRTP(queued)
 		s.rtpQueueDropped.Add(1)
 		if evictedDelta {
 			return true, errors.New("RTP queue remained full after dropping its oldest delta packet")
@@ -11045,11 +11272,8 @@ func (r *sfuRouter) nackWorker(subscription *sfuSubscription) {
 				return
 			}
 			r.forwardQueuedRTP(subscription, queued)
-			// The per-subscription queue owns this copy; release it
-			// once forwardQueuedRTP is done. (The shard path shares
-			// one copy across subscriptions and releases it in
-			// shard.run instead — never release here.)
-			releaseRTPPacketCopy(queued.packet)
+			// Release only if enqueueRTP created an isolated header copy.
+			releaseQueuedRTP(queued)
 			continue
 		default:
 		}
@@ -11064,7 +11288,7 @@ func (r *sfuRouter) nackWorker(subscription *sfuSubscription) {
 				return
 			}
 			r.forwardQueuedRTP(subscription, queued)
-			releaseRTPPacketCopy(queued.packet)
+			releaseQueuedRTP(queued)
 		case entry, ok := <-nackQueue:
 			if !ok {
 				nackQueue = nil

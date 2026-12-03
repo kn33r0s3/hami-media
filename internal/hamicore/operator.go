@@ -1251,7 +1251,10 @@ func readManagedProcessIdentity(ctx context.Context, pid int) (managedProcessIde
 	if err != nil {
 		return managedProcessIdentity{}, fmt.Errorf("parse managed process start time: %w", err)
 	}
-	executable := strings.Join(fields[7:], " ")
+	executable, err := readManagedProcessExecutable(pid, strings.Join(fields[7:], " "))
+	if err != nil {
+		return managedProcessIdentity{}, fmt.Errorf("read executable for managed process PID %d: %w", pid, err)
+	}
 	if executable == "" {
 		return managedProcessIdentity{}, errors.New("process identity omitted its executable")
 	}

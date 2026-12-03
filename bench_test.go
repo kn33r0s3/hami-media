@@ -86,7 +86,8 @@ func BenchmarkCopyRTPPacketVideoShapeUnpooled(b *testing.B) {
 // same drain semantics. Each iteration fans one packet out to every
 // viewer and waits until every write lands, so ns/op is the true
 // end-to-end fan-out cost, not enqueue-only. Direct: one
-// copyRTPPacketWithSharedPayload per viewer (enqueueRTP) plus one
+// queued packet per viewer (shared when its header has no mutable
+// slices) plus one
 // nackWorker goroutine per subscription draining its own queue.
 // Shard: one copy per shard (shard.enqueue) plus one run() goroutine
 // per shard doing the fan-out serially. The downtrack is unbound, so
@@ -231,12 +232,15 @@ func BenchmarkEnqueueRTP(b *testing.B) {
 		Payload: []byte{1, 2, 3, 4, 5, 6, 7, 8},
 	}
 	now := time.Now()
+	if err := packet.Header.SetExtension(1, []byte{1}); err != nil {
+		b.Fatalf("set packet header extension: %v", err)
+	}
 	// Drain the queue in the background so enqueue never blocks, and
-	// release each copy so the pool is exercised end to end.
+	// release any isolated header copy.
 	done := make(chan struct{})
 	go func() {
 		for entry := range subscription.rtpQueue {
-			releaseRTPPacketCopy(entry.packet)
+			releaseQueuedRTP(entry)
 		}
 		close(done)
 	}()
@@ -253,22 +257,24 @@ func BenchmarkEnqueueRTP(b *testing.B) {
 }
 
 // BenchmarkEnqueueRTPUnpooled (Job 5.4) is the before half for the
-// forward enqueue path: the same enqueue loop with the packet-copy
-// pool bypassed, so allocs/op and ns/op show what the pool removes
-// from the forward path.
+// mutable-header fallback: the same enqueue loop with the packet-copy
+// pool bypassed.
 func BenchmarkEnqueueRTPUnpooled(b *testing.B) {
 	subscription := &sfuSubscription{active: true, rtpQueue: make(chan queuedRTP, 1024)}
 	packet := &rtp.Packet{
 		Header:  rtp.Header{SSRC: 11, SequenceNumber: 7},
 		Payload: []byte{1, 2, 3, 4, 5, 6, 7, 8},
 	}
+	if err := packet.Header.SetExtension(1, []byte{1}); err != nil {
+		b.Fatalf("set packet header extension: %v", err)
+	}
 	now := time.Now()
 	// Drain the queue in the background so enqueue never blocks, and
-	// release each copy so the pool is exercised end to end.
+	// release any isolated header copy.
 	done := make(chan struct{})
 	go func() {
 		for entry := range subscription.rtpQueue {
-			releaseRTPPacketCopy(entry.packet)
+			releaseQueuedRTP(entry)
 		}
 		close(done)
 	}()
@@ -284,6 +290,28 @@ func BenchmarkEnqueueRTPUnpooled(b *testing.B) {
 	b.StopTimer()
 	close(subscription.rtpQueue)
 	<-done
+}
+
+// This synthetic microbenchmark isolates queue packet ownership setup;
+// it does not measure network delivery or end-to-end SFU performance.
+func BenchmarkRTPQueuePacketPreparation(b *testing.B) {
+	packet := videoShapePacket()
+	b.Run("previous-header-copy", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			copy := copyRTPPacketWithSharedPayload(packet)
+			releaseRTPPacketCopy(copy)
+		}
+	})
+	b.Run("headerless-shared", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			queued := queuedRTPForViewer(packet, layerBase, time.Time{})
+			releaseQueuedRTP(queued)
+		}
+	})
 }
 
 func BenchmarkMultiroomRoomRuntimeLifecycle(b *testing.B) {

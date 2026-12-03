@@ -13,6 +13,13 @@ The mode is isolated from normal SFU routing. It requires the explicit
 unicast fallback, or claim to control Wi-Fi airtime. Use a disposable,
 authorized source and preserve the generated results directory.
 
+When Pion calls the writer with an already serialized RTP datagram, the worker
+parses it for packet-record metadata and sends those original bytes instead of
+marshalling the parsed packet a second time. `WriteRTP` still serializes its
+header and payload. The byte-preserving path has exact-datagram unit coverage;
+no performance gain has been measured, and this experiment is not the
+production WebRTC SFU forwarding path.
+
 The root `hami-media` executable and standalone `hami-core` use the same
 `internal/hamicore` worker-command registry and implementations. Before
 admission, Core probes `direct-media-contract` and invokes

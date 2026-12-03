@@ -85,6 +85,17 @@ func readCoreProcessPhysicalFootprint(_ context.Context, pid int) (uint64, error
 	return 0, errors.New("smaps_rollup omitted Pss")
 }
 
+func readManagedProcessExecutable(pid int, _ string) (string, error) {
+	if pid <= 0 {
+		return "", errors.New("managed process PID is invalid")
+	}
+	executable, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "exe"))
+	if err != nil {
+		return "", fmt.Errorf("read /proc/%d/exe: %w", pid, err)
+	}
+	return executable, nil
+}
+
 func readCorePlatformSnapshot(_ context.Context, includeStatic bool) (corePlatformSnapshot, error) {
 	snapshot := corePlatformSnapshot{}
 	physicalCPUs, err := readCoreLinuxPhysicalCPUCount()
