@@ -65,11 +65,11 @@ func SelectVideoRendition(preferredRID string, availableRIDs []string) (VideoRen
 		observedInputs = append(observedInputs, "router_registered_rid:"+rid)
 	}
 	return VideoRenditionSelection{
-		Version:            "hami-core-video-rendition/v1",
-		RequestedRID:       preferredRID,
-		SelectedRID:        selected,
-		Rationale:          rationale,
-		ObservedInputs:     observedInputs,
+		Version:        "hami-core-video-rendition/v1",
+		RequestedRID:   preferredRID,
+		SelectedRID:    selected,
+		Rationale:      rationale,
+		ObservedInputs: observedInputs,
 		Unknowns: []string{
 			"viewport dimensions and receive-bandwidth capacity were not supplied to this decision",
 			"selection observations are not linked to persisted ledger events",

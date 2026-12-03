@@ -182,7 +182,7 @@
     "internal/hamicore/platform_darwin.go": "031a1649cf99cdc664095b586594acef24bc89e0bf88f7ec7281f720d4b5de69",
     "internal/hamicore/platform_linux.go": "7fb2aa72e1a5a3755a750d58acdf7f92cd0f8e18a187fa3e969437752b6d33ba",
     "internal/hamicore/platform_other.go": "9cf811f4d971d2e5a012384c3d75343e4844ee491d748debf4851e74e1a5d685",
-    "internal/hamicore/rendition.go": "6b5123c2668548536cd78ae0d8ebda493253553da0639f4392933ddd14ed4d00",
+    "internal/hamicore/rendition.go": "b0c0d6a616f4d4c61bceee335decfcf3df608380cfee5563537de2c75c9b2dff",
     "internal/hamicore/rendition_test.go": "a4f433682ff93590d73fe19addff8daaf59b21f33f372dac67271d020f12d497",
     "isolation_forwarding_test.go": "17473a5b3dbb3a8ca1222d05f5566c9c712c01e32f50d4f8eca67cfb149834e2",
     "isolation_test.go": "e73232f1051b19e1ca45f4f710c83f975cb7c6ecf3abd316426451ec5fea0a84",
