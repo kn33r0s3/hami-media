@@ -101,7 +101,7 @@ func newIsolationViewer(t *testing.T, router *sfuRouter, source *sfuPublishedTra
 				time.Sleep(drainDelay)
 			}
 			router.forwardQueuedRTP(subscription, queued)
-			releaseRTPPacketCopy(queued.packet)
+			releaseQueuedRTP(queued)
 			viewer.recorder.record(time.Since(queued.enqueuedAt))
 		}
 	}()

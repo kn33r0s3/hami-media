@@ -185,7 +185,7 @@
     "internal/hamicore/rendition.go": "b0c0d6a616f4d4c61bceee335decfcf3df608380cfee5563537de2c75c9b2dff",
     "internal/hamicore/rendition_test.go": "a4f433682ff93590d73fe19addff8daaf59b21f33f372dac67271d020f12d497",
     "isolation_forwarding_test.go": "17473a5b3dbb3a8ca1222d05f5566c9c712c01e32f50d4f8eca67cfb149834e2",
-    "isolation_test.go": "e73232f1051b19e1ca45f4f710c83f975cb7c6ecf3abd316426451ec5fea0a84",
+    "isolation_test.go": "38b343ad4c19e0e4f38fe7f9d4049c314f3f3cc60b541777d4dfa9fcf2ea9742",
     "latency.go": "cc6a9ea3ab0d8fb152f91d92550e12e135da213886f49845d208f45ff51286c7",
     "latency_measure.go": "231db0dc524910f6cb1fd7308d1acd91b9f8eb68ee5fb6d3b3d83062bf00455f",
     "latency_test.go": "b06900685ba7aac7e3a9b4fae1bc3fa06285c3f4cd690e3bc9f2cec3227df384",
