@@ -793,11 +793,12 @@ func serveHandlePublisher(server *m7hRemoteSFUServer, state *serveState) http.Ha
 			return
 		}
 		var request struct {
-			RoomID      string `json:"room_id,omitempty"`
-			PublisherID string `json:"publisher_id"`
-			Offer       string `json:"offer"`
-			Token       string `json:"token"`
-			DisplayName string `json:"display_name"`
+			RoomID      string   `json:"room_id,omitempty"`
+			PublisherID string   `json:"publisher_id"`
+			Offer       string   `json:"offer"`
+			Renditions  []string `json:"renditions,omitempty"`
+			Token       string   `json:"token"`
+			DisplayName string   `json:"display_name"`
 		}
 		if err := decodeM7HJSON(w, r, &request); err != nil {
 			writeM7HJSONError(w, http.StatusBadRequest, err)
@@ -846,6 +847,11 @@ func serveHandlePublisher(server *m7hRemoteSFUServer, state *serveState) http.Ha
 		server.router.mu.Unlock()
 		peer, err := server.router.registerPublisher(server.apis[shard], request.PublisherID)
 		if err != nil {
+			server.discardFailedPublisher(request.PublisherID)
+			writeM7HJSONError(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := server.router.setPublisherRenditions(request.PublisherID, request.Renditions); err != nil {
 			server.discardFailedPublisher(request.PublisherID)
 			writeM7HJSONError(w, http.StatusBadRequest, err)
 			return
@@ -968,10 +974,12 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 		defer server.stateOps.RUnlock()
 		unlockEndpoint := server.lockEndpoint("viewer", subscriberID)
 		defer unlockEndpoint()
-		if err := server.router.waitForTracks(r.Context(), []sfuMediaSource{{key: request.Key}}); err != nil {
+		selectedKey, renditionDecision, err := server.router.waitForPreferredRendition(r.Context(), request.Key)
+		if err != nil {
 			writeM7HJSONError(w, http.StatusRequestTimeout, err)
 			return
 		}
+		request.Key = selectedKey
 		server.mu.RLock()
 		publisher, exists := server.publishers[request.Key.PublisherID]
 		server.mu.RUnlock()
@@ -999,6 +1007,22 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			_ = server.router.removeViewer(subscriberID)
 			writeM7HJSONError(w, http.StatusInternalServerError, err)
 			return
+		}
+		if request.Switching {
+			server.router.mu.RLock()
+			viewer := server.router.viewers[subscriberID]
+			var subscription *sfuSubscription
+			if viewer != nil {
+				subscription = viewer.subscriptions[request.Key]
+			}
+			server.router.mu.RUnlock()
+			if subscription == nil {
+				_ = server.router.removeViewer(subscriberID)
+				writeM7HJSONError(w, http.StatusInternalServerError, errors.New("rendition switch subscription is missing"))
+				return
+			}
+			subscription.markNeedsKeyframe()
+			server.router.requestRecoveryKeyframe(subscription)
 		}
 		answer, err := answerM7HRemoteOffer(r.Context(), serverPeer, request.Offer)
 		if err != nil {
@@ -1035,7 +1059,11 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			key:      request.Key,
 		}
 		server.mu.Unlock()
-		writeM7HJSON(w, http.StatusOK, m7hRemoteSDPResponse{Answer: answer})
+		writeM7HJSON(w, http.StatusOK, m7hRemoteSDPResponse{
+			Answer:            answer,
+			Layer:             responseRenditionLayer(request.Key.Layer),
+			RenditionDecision: renditionDecision,
+		})
 	}
 }
 

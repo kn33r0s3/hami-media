@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kn33r0s3/hami-media/internal/hamicore"
 	"github.com/pion/ice/v4"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -495,6 +496,124 @@ func TestResolveTrackKey(t *testing.T) {
 	}
 	if got, err := router.resolveTrackKey(high); err != nil || got != high {
 		t.Fatalf("resolveTrackKey exact high layer = %v, err = %v, want %v", got, err, high)
+	}
+}
+
+func TestResolvePreferredRendition(t *testing.T) {
+	base := sfuTrackKey{PublisherID: "pub-1", TrackID: "video-1", Layer: "base"}
+	middle := sfuTrackKey{PublisherID: "pub-1", TrackID: "video-1", Layer: "middle"}
+	top := sfuTrackKey{PublisherID: "pub-1", TrackID: "video-1", Layer: "top"}
+	numericRID := sfuTrackKey{PublisherID: "pub-3", TrackID: "video-3", Layer: "0"}
+	legacy := sfuTrackKey{PublisherID: "pub-2", TrackID: "video-2"}
+	router := &sfuRouter{
+		tracks: map[sfuTrackKey]*sfuPublishedTrack{
+			base:       {key: base},
+			middle:     {key: middle},
+			top:        {key: top},
+			numericRID: {key: numericRID},
+			legacy:     {key: legacy},
+		},
+	}
+	resolve := func(key sfuTrackKey) (sfuTrackKey, bool, *hamicore.VideoRenditionSelection, error) {
+		router.mu.RLock()
+		defer router.mu.RUnlock()
+		return router.resolvePreferredRenditionLocked(key)
+	}
+
+	if got, exact, decision, err := resolve(top); err != nil || got != top || !exact ||
+		decision == nil || decision.SelectedRID != "top" {
+		t.Fatalf("preferred top = %v, exact=%t, decision=%+v, err=%v; want exact top", got, exact, decision, err)
+	}
+	if got, exact, _, err := resolve(sfuTrackKey{PublisherID: "pub-1", TrackID: "video-1", Layer: "high"}); err == nil {
+		t.Fatalf("unknown preference resolved to %v (exact=%t)", got, exact)
+	}
+	router.mu.Lock()
+	delete(router.tracks, top)
+	router.mu.Unlock()
+	if got, exact, decision, err := resolve(top); err != nil || got != middle || exact ||
+		decision == nil || decision.SelectedRID != "middle" {
+		t.Fatalf("missing top fallback = %v, exact=%t, decision=%+v, err=%v; want middle fallback", got, exact, decision, err)
+	}
+	if got, exact, decision, err := resolve(legacy); err != nil || got != legacy || !exact || decision != nil {
+		t.Fatalf("legacy single-track fallback = %v, exact=%t, decision=%+v, err=%v; want the unlayered track", got, exact, decision, err)
+	}
+	if got, exact, decision, err := resolve(sfuTrackKey{
+		PublisherID: numericRID.PublisherID,
+		TrackID:     numericRID.TrackID,
+		Layer:       "top",
+	}); err != nil || got != numericRID || exact || decision != nil {
+		t.Fatalf("single numeric-RID fallback = %v, exact=%t, decision=%+v, err=%v; want the sole registered encoding", got, exact, decision, err)
+	}
+	if got, exact, decision, err := resolve(numericRID); err != nil || got != numericRID || !exact || decision != nil {
+		t.Fatalf("exact numeric RID = %v, exact=%t, decision=%+v, err=%v; want exact source without guessed quality", got, exact, decision, err)
+	}
+}
+
+func TestWaitForPreferredRenditionUsesBoundedFallback(t *testing.T) {
+	base := sfuTrackKey{PublisherID: "pub-1", TrackID: "video-1", Layer: "base"}
+	router := &sfuRouter{
+		tracks: map[sfuTrackKey]*sfuPublishedTrack{
+			base: {key: base},
+		},
+	}
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	selected, decision, err := router.waitForPreferredRendition(
+		ctx,
+		sfuTrackKey{PublisherID: "pub-1", TrackID: "video-1", Layer: "top"},
+	)
+	if err != nil {
+		t.Fatalf("waitForPreferredRendition() error = %v", err)
+	}
+	if selected != base || decision == nil || decision.SelectedRID != "base" {
+		t.Fatalf("fallback = %v, decision=%+v; want base", selected, decision)
+	}
+	if elapsed := time.Since(started); elapsed < sfuRenditionFallbackWait {
+		t.Fatalf("fallback selected after %s, before the %s arrival window", elapsed, sfuRenditionFallbackWait)
+	}
+}
+
+func TestWaitForPreferredRenditionHonorsAdvertisedRIDs(t *testing.T) {
+	base := sfuTrackKey{PublisherID: "pub-1", TrackID: "video-1", Layer: "base"}
+	top := sfuTrackKey{PublisherID: "pub-1", TrackID: "video-1", Layer: "top"}
+	router := &sfuRouter{
+		tracks: map[sfuTrackKey]*sfuPublishedTrack{
+			base: {key: base},
+		},
+		expectedRIDs: map[string][]string{
+			"pub-1": {"base", "middle", "top"},
+		},
+	}
+
+	type result struct {
+		selected sfuTrackKey
+		err      error
+	}
+	resultCh := make(chan result, 1)
+	go func() {
+		selected, _, err := router.waitForPreferredRendition(
+			context.Background(),
+			top,
+		)
+		resultCh <- result{selected: selected, err: err}
+	}()
+
+	time.Sleep(150 * time.Millisecond)
+	router.mu.Lock()
+	router.tracks[top] = &sfuPublishedTrack{key: top}
+	router.mu.Unlock()
+
+	select {
+	case got := <-resultCh:
+		if got.err != nil {
+			t.Fatalf("waitForPreferredRendition() error = %v", got.err)
+		}
+		if got.selected != top {
+			t.Fatalf("selected = %v; want newly arrived top RID %v", got.selected, top)
+		}
+	case <-time.After(sfuExpectedRenditionWait):
+		t.Fatal("waitForPreferredRendition() did not select the advertised top RID")
 	}
 }
 

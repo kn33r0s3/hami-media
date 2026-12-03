@@ -47,6 +47,17 @@ else
   overall=1
 fi
 
+echo "== browser SDK =="
+if node --test sdk/web/hami.test.js > "$TMPDIR_WORK/browser-sdk.txt" 2>&1; then
+  echo "browser SDK: PASS"
+  record_step browser_sdk PASS
+else
+  echo "browser SDK: FAIL"
+  cat "$TMPDIR_WORK/browser-sdk.txt"
+  record_step browser_sdk FAIL
+  overall=1
+fi
+
 echo "== gofmt =="
 if [ -z "$(gofmt -l .)" ]; then
   echo "gofmt: PASS"

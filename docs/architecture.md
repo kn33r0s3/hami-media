@@ -21,7 +21,7 @@ cloud service is needed. H.264 only; Opus audio on the audio rung.
 | Publisher / viewer clients | `main.go` (Pion peer connections) | WebRTC peer connections to the router; SRTP replay protection is currently OFF in three places (job 2.1, open) |
 | Frame assembler | `main.go` (`videoFrameAssembler`) | Reassembles RTP packets into frames; completes late frames on retransmit arrival (FIX 31); requires a known start boundary |
 | Retransmit / NACK | `main.go` (`rememberPacket`, packet cache, NACK workers) | Caches every layer incl. delta packets in the retransmit window (FIX 31); serves NACKs with aggregation (500 ms) and a per-NACK budget |
-| Subscriber queues | `main.go` (`sfuSubscription`, `enqueueRTP`) | Per-viewer bounded queues with shared-payload packet copies from `rtpPacketCopyPool`; drops oldest on full, counts drops once |
+| Subscriber queues | `main.go` (`sfuSubscription`, `enqueueRTP`) | Per-viewer bounded queues share immutable headerless source packets; packets with mutable CSRC/extension state receive pooled header-isolated copies. Drops oldest on full, counts drops once |
 | Audio mixer | `main.go` (`startAudioRTPMixer`) | In-process Opus mixing for the audio rung |
 | Auth | `auth.go` | HMAC-SHA256 join tokens (room, identity, roles, expiry); key >= 32 bytes from file (0600) or env; never logged. DONE (job 8.2) |
 | Room manager | `rooms.go`, `room_runtime.go` | Concurrent room registry, per-room media runtimes, lifecycle leases, and process-wide publisher/subscriber admission. |

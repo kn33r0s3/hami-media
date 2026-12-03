@@ -36,6 +36,11 @@ jobs:
         run: |
           python3 scripts/source-manifest.py --check
           python3 scripts/test_source_manifest.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: browser SDK tests
+        run: node --test sdk/web/hami.test.js
       - name: evidence summary
         run: python3 scripts/test_write_test_summary.py
       - name: gofmt

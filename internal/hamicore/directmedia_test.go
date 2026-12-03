@@ -16,7 +16,75 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/pion/rtp"
+	"golang.org/x/net/ipv4"
 )
+
+type directMediaPacketConnFunc func([]byte, *ipv4.ControlMessage, net.Addr) (int, error)
+
+func (f directMediaPacketConnFunc) WriteTo(packet []byte, control *ipv4.ControlMessage, addr net.Addr) (int, error) {
+	return f(packet, control, addr)
+}
+
+func TestDirectMulticastRTPWriterWritePreservesSerializedDatagram(t *testing.T) {
+	packet := &rtp.Packet{
+		Header: rtp.Header{
+			Version:          2,
+			Padding:          true,
+			PaddingSize:      2,
+			Extension:        true,
+			ExtensionProfile: 0xBEDE,
+			SequenceNumber:   0x1234,
+			Timestamp:        0x56789abc,
+			SSRC:             0x10203040,
+		},
+		Payload: []byte{0x65, 0xaa, 0xbb},
+	}
+	raw, err := packet.Marshal()
+	if err != nil {
+		t.Fatalf("marshal test RTP packet: %v", err)
+	}
+
+	var written []byte
+	writer := &directMulticastRTPWriter{
+		conn: directMediaPacketConnFunc(func(datagram []byte, _ *ipv4.ControlMessage, _ net.Addr) (int, error) {
+			written = append([]byte(nil), datagram...)
+			return len(datagram), nil
+		}),
+	}
+	n, err := writer.Write(raw)
+	if err != nil {
+		t.Fatalf("Write() error = %v", err)
+	}
+	if n != len(raw) || !bytes.Equal(written, raw) {
+		t.Fatalf("Write() sent %d bytes %x, want the exact %d-byte datagram %x", n, written, len(raw), raw)
+	}
+	if len(writer.result.PacketRecords) != 1 {
+		t.Fatalf("packet record count = %d, want 1", len(writer.result.PacketRecords))
+	}
+	record := writer.result.PacketRecords[0]
+	if record.SequenceNumber != packet.SequenceNumber || record.RTPTimestamp != packet.Timestamp ||
+		record.Marker != packet.Marker || record.DatagramBytes != len(raw) || record.PayloadBytes != len(packet.Payload) {
+		t.Fatalf("packet record = %+v, does not describe the parsed RTP datagram", record)
+	}
+}
+
+func TestDirectMulticastRTPWriterWriteRejectsMalformedDatagram(t *testing.T) {
+	writes := 0
+	writer := &directMulticastRTPWriter{
+		conn: directMediaPacketConnFunc(func([]byte, *ipv4.ControlMessage, net.Addr) (int, error) {
+			writes++
+			return 0, nil
+		}),
+	}
+	if _, err := writer.Write([]byte{0x80}); err == nil {
+		t.Fatal("Write() accepted a malformed RTP datagram")
+	}
+	if writes != 0 {
+		t.Fatalf("malformed RTP datagram was transmitted %d times", writes)
+	}
+}
 
 func TestWriteDirectH264PayloadReassemblesSingleAndSTAPA(t *testing.T) {
 	tests := []struct {

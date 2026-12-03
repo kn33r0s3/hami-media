@@ -46,6 +46,7 @@
 
 <div class="controls">
   <button id="btn-live">Go Live</button>
+  <label><input id="simulcast" type="checkbox"> Enable true 3-rendition H.264 simulcast (higher publisher CPU use)</label>
   <button id="btn-stop-live" disabled>Stop Going Live</button>
   <button id="btn-mic" disabled>Mute Mic</button>
   <button id="btn-cam" disabled>Mute Cam</button>
@@ -570,6 +571,7 @@ $('btn-live').onclick = async () => {
       room: $('room').value,
       publisherID: streamerID,
       displayName: $('display-name').value,
+      simulcast: $('simulcast').checked,
       onConnectionState: state => {
         if (state === 'failed') {
           setStatus('Signaling succeeded, but the media path failed. The client needs a route to the advertised ICE address and UDP port range, or a reachable TURN relay.');
