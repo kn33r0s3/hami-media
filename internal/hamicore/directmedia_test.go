@@ -346,14 +346,14 @@ func TestDirectMediaLifecycleWorkerHelper(t *testing.T) {
 		time.Sleep(30 * time.Second)
 		os.Exit(0)
 	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGTERM, os.Interrupt)
 	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
 		os.Exit(24)
 	}
 	if mode == "partial" {
 		fmt.Println(`{"ready":true}`)
 	}
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGTERM, os.Interrupt)
 	<-signals
 	os.Exit(0)
 }

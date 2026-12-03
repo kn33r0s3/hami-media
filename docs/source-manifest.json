@@ -170,7 +170,7 @@
     "internal/hamicore/core.go": "51da55b2c3db2b50327d8d6e6ae1eb3c0ae02e57f412b34393888a9bcfe39b1a",
     "internal/hamicore/core_test.go": "4b7131e18bba9ef80cf5bdee2ad10a6ebad421510053335de14312346c5dc4c6",
     "internal/hamicore/directmedia.go": "dc18a5bd43d285ea5104b62c8094db9356c0e48cae4a714b53be0c08367f5442",
-    "internal/hamicore/directmedia_test.go": "a2475075d6d6d583732b181f3916e59fc1957deb1eb27aa823b8aa871605947f",
+    "internal/hamicore/directmedia_test.go": "103763cb12e204fa910db6289a773b12d08c3b4c199637b4e7922fc6cde92092",
     "internal/hamicore/directmedia_worker.go": "cbdb92e8e31aa6854206cd420738b7c67bfe31fb0ae73f45412df936b4aa711d",
     "internal/hamicore/discovery.go": "a56d7ff496c58745dea10612e4f381d95abb76f8575f22aa77a68341c684376b",
     "internal/hamicore/discovery_evidence_test.go": "903090a51e057d0d4963c7e1ae622af71f5d27ba0cb30228a4bf9fcc4df8a3e4",
