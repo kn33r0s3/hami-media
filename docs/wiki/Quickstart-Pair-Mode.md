@@ -6,7 +6,7 @@
 
 ## What you need
 
-- Go 1.24 or newer.
+- Go 1.26 or newer.
 - FFmpeg with the `libx264` encoder for the sample-video command below. An existing small H.264 clip can be used instead.
 - A terminal and a clone of the repository.
 
@@ -63,7 +63,9 @@ The setup guide notes that the unit tests do not need a video file or network ac
 - [Capacity detector](Capacity-Detector.md)
 - [Try it in GitHub Codespaces](../../README.md#try-it-in-a-browser-github-codespaces)
 
-For more setup detail, see the repository [README quickstart](../../README.md#run-it-in-5-minutes) and [setup guide](../setup.md).
+For a real browser publisher/viewer flow, see the repository
+[browser quickstart](../../README.md#quickstart-real-browser-stream-on-this-machine)
+and [setup guide](../setup.md).
 
 ---
 

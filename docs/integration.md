@@ -118,7 +118,7 @@ router, and viewers inside one process on loopback. It does not need Cloud,
 an external SFU, Docker, credentials, or a paid service. Results are
 local `TEST` evidence, not production capacity or multi-machine routing.
 
-Requirements are Go (the module declares Go 1.24 or newer), the pinned Pion
+Requirements are Go (the module declares Go 1.26 or newer), the pinned Pion
 modules, and a local Annex-B H.264 file. A first build may need to download
 the modules; once cached, this pure-Go build works offline:
 

@@ -161,3 +161,37 @@ func TestIsLoopbackListener(t *testing.T) {
 	}
 
 }
+
+func TestBrowserServeStaticAssetsAreIndependentOfWorkingDirectory(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	mux := newBrowserServeMux(
+		&m7hRemoteSFUServer{},
+		newServeState(),
+		testSFUAuthVerifier(t),
+		false,
+	)
+	tests := []struct {
+		path string
+		want string
+	}{
+		{path: "/examples/streamer.html", want: "Hami Browser Streamer"},
+		{path: "/examples/viewer.html", want: "Hami Browser Viewer"},
+		{path: "/examples/browser-token.js", want: "requestBrowserToken"},
+		{path: "/sdk/web/hami.js", want: "HamiClient"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+tt.path, nil)
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, request)
+
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s status = %d, want %d", tt.path, response.Code, http.StatusOK)
+			}
+			if !strings.Contains(response.Body.String(), tt.want) {
+				t.Fatalf("GET %s body does not contain %q", tt.path, tt.want)
+			}
+		})
+	}
+}

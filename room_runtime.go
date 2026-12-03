@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"runtime"
-	runtimeMetrics "runtime/metrics"
 	"strings"
 	"sync"
 )
@@ -145,19 +144,21 @@ func (server *m7hRemoteSFUServer) createRoomRuntime(roomID string) (*m7hRemoteSF
 	}
 
 	return &m7hRemoteSFUServer{
-		router:          router,
-		apis:            root.apis,
-		muxByShard:      root.muxByShard,
-		settingsByShard: root.settingsByShard,
-		auth:            auth,
-		requireAuth:     root.requireAuth,
-		publishers:      make(map[string]m7hRemotePublisherState),
-		viewers:         make(map[string]viewerEndpoint),
-		maxPublishers:   maxRoomPublishers,
-		maxSubscribers:  maxRoomSubscribers,
-		roomID:          roomID,
-		parent:          root,
-		admission:       root.admission,
+		router:                      router,
+		apis:                        root.apis,
+		muxByShard:                  root.muxByShard,
+		settingsByShard:             root.settingsByShard,
+		auth:                        auth,
+		requireAuth:                 root.requireAuth,
+		allowTestFaultInjection:     root.allowTestFaultInjection,
+		allowManagedRuntimeControls: root.allowManagedRuntimeControls,
+		publishers:                  make(map[string]m7hRemotePublisherState),
+		viewers:                     make(map[string]viewerEndpoint),
+		maxPublishers:               maxRoomPublishers,
+		maxSubscribers:              maxRoomSubscribers,
+		roomID:                      roomID,
+		parent:                      root,
+		admission:                   root.admission,
 	}, nil
 }
 
@@ -487,6 +488,7 @@ type sfuServerStats struct {
 	Rooms         []sfuRoomStats `json:"rooms"`
 	sfuForwardingMetrics
 	ProcessCPUSeconds float64 `json:"process_cpu_seconds"`
+	ProcessCPUError   string  `json:"process_cpu_error,omitempty"`
 	ProcessHeapAlloc  uint64  `json:"process_heap_alloc_bytes"`
 	ProcessGoroutines int     `json:"process_goroutines"`
 }
@@ -498,10 +500,10 @@ func (server *m7hRemoteSFUServer) statsSnapshot() sfuServerStats {
 	runtime.ReadMemStats(&memory)
 	result.ProcessHeapAlloc = memory.HeapAlloc
 	result.ProcessGoroutines = runtime.NumGoroutine()
-	cpuSample := []runtimeMetrics.Sample{{Name: "/cpu/classes/total:cpu-seconds"}}
-	runtimeMetrics.Read(cpuSample)
-	if cpuSample[0].Value.Kind() == runtimeMetrics.KindFloat64 {
-		result.ProcessCPUSeconds = cpuSample[0].Value.Float64()
+	if cpuSeconds, err := m7hProcessCPUSeconds(); err != nil {
+		result.ProcessCPUError = err.Error()
+	} else {
+		result.ProcessCPUSeconds = cpuSeconds
 	}
 	if root.rooms == nil {
 		result.RoomCount = 1

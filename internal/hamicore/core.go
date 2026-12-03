@@ -131,6 +131,7 @@ type coreSFUObservation struct {
 	RTPQueueWaitSamples      uint64                   `json:"rtp_queue_wait_samples"`
 	RTPQueueWaitMeanNS       float64                  `json:"rtp_queue_wait_mean_ns"`
 	ProcessCPUSeconds        float64                  `json:"process_cpu_seconds"`
+	ProcessCPUError          string                   `json:"process_cpu_error,omitempty"`
 	ProcessHeapAlloc         uint64                   `json:"process_heap_alloc_bytes"`
 	ProcessGoroutines        int                      `json:"process_goroutines"`
 	Rooms                    []coreSFURoomObservation `json:"rooms"`
@@ -474,6 +475,8 @@ func Run(args []string) error {
 		return runCoreEvolveCommand(args[1:])
 	case "investigate":
 		return runCoreInvestigateCommand(args[1:])
+	case "operate":
+		return runCoreOperatorCommand(args[1:])
 	case "discover":
 		return runCoreDiscoverCommand(args[1:])
 	case "discovery-agent":
@@ -487,7 +490,7 @@ func Run(args []string) error {
 	case "verify":
 		return runCoreVerifyCommand(args[1:])
 	default:
-		return fmt.Errorf("unknown core command %q (want observe, observe-sfu, cycle, evolve, investigate, agent, prepare-livekit, probe-gpu, verify)", args[0])
+		return fmt.Errorf("unknown core command %q (want observe, observe-sfu, cycle, evolve, investigate, operate, discover, discovery-agent, agent, prepare-livekit, probe-gpu, verify)", args[0])
 	}
 }
 
@@ -499,6 +502,7 @@ func printHamiCoreUsage(out io.Writer) {
 	fmt.Fprintln(out, "  hami-media core cycle [-store PATH]")
 	fmt.Fprintln(out, "  hami-media core evolve [-store PATH]")
 	fmt.Fprintln(out, "  hami-media core investigate [-store PATH]")
+	fmt.Fprintln(out, "  hami-media core operate -authorize-managed-loopback [-store PATH] [-output PATH] [-media-duration 3s] [-repeats 3]")
 	fmt.Fprintln(out, "  hami-media core discover [-root PATH] [-store PATH] [-authorize-safe-experiment]")
 	fmt.Fprintln(out, "  hami-media core discovery-agent [-root PATH] [-store PATH] [-interval 1m] [-count 0] [-max-runtime 1h]")
 	fmt.Fprintln(out, "  hami-media core agent [-mode discovery|benchmark] [-root PATH] [-store PATH] [-interval 5m] [-count 1]")
@@ -577,7 +581,8 @@ func observeCoreSFU(ctx context.Context, endpoint, adminKey string) (coreSFUObse
 			return coreSFUObservation{}, errors.New("stats response contained a negative count")
 		}
 	}
-	if math.IsNaN(stats.ProcessCPUSeconds) || math.IsInf(stats.ProcessCPUSeconds, 0) || stats.ProcessCPUSeconds < 0 ||
+	if (stats.ProcessCPUError == "" &&
+		(math.IsNaN(stats.ProcessCPUSeconds) || math.IsInf(stats.ProcessCPUSeconds, 0) || stats.ProcessCPUSeconds < 0)) ||
 		math.IsNaN(stats.RTPForwardWriteMeanNS) || math.IsInf(stats.RTPForwardWriteMeanNS, 0) || stats.RTPForwardWriteMeanNS < 0 ||
 		math.IsNaN(stats.RTPQueueWaitMeanNS) || math.IsInf(stats.RTPQueueWaitMeanNS, 0) || stats.RTPQueueWaitMeanNS < 0 {
 		return coreSFUObservation{}, errors.New("stats response contained an invalid measurement")

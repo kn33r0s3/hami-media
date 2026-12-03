@@ -21,6 +21,7 @@ package main
 
 import (
 	"context"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,7 +30,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,6 +40,9 @@ import (
 	"github.com/pion/ice/v4"
 	"github.com/pion/webrtc/v4"
 )
+
+//go:embed examples sdk/web
+var browserAssets embed.FS
 
 // sseEvent is one event pushed to connected SSE clients.
 type sseEvent struct {
@@ -383,6 +386,13 @@ func runServeMode(
 	limits capacityLimits,
 	maxRoomPublishers, maxRoomSubscribers int,
 ) error {
+	managedRuntimeControls := os.Getenv("HAMI_ENABLE_MANAGED_OPERATOR_CONTROLS") == "1"
+	if value := os.Getenv("HAMI_ENABLE_MANAGED_OPERATOR_CONTROLS"); value != "" && value != "1" {
+		return errors.New("HAMI_ENABLE_MANAGED_OPERATOR_CONTROLS must be unset or 1")
+	}
+	if managedRuntimeControls && !isLoopbackListenAddress(listenAddr) {
+		return errors.New("managed runtime controls require an explicit loopback listen address")
+	}
 	authVerifier, err := loadSFUAuthVerifier()
 	if err != nil {
 		return fmt.Errorf("load token auth: %w", err)
@@ -390,18 +400,19 @@ func runServeMode(
 
 	shardCount := 1
 	server := &m7hRemoteSFUServer{
-		auth:               authVerifier,
-		requireAuth:        true,
-		apis:               make([]*webrtc.API, shardCount),
-		muxes:              make([]ice.UDPMux, 0, shardCount),
-		muxByShard:         make([]ice.UDPMux, shardCount),
-		settingsByShard:    make([]webrtc.SettingEngine, shardCount),
-		publishers:         make(map[string]m7hRemotePublisherState, 64),
-		viewers:            make(map[string]viewerEndpoint, 64),
-		maxPublishers:      limits.MaxPublishers,
-		maxSubscribers:     limits.MaxSubscribers,
-		maxRoomPublishers:  maxRoomPublishers,
-		maxRoomSubscribers: maxRoomSubscribers,
+		auth:                        authVerifier,
+		requireAuth:                 true,
+		apis:                        make([]*webrtc.API, shardCount),
+		muxes:                       make([]ice.UDPMux, 0, shardCount),
+		muxByShard:                  make([]ice.UDPMux, shardCount),
+		settingsByShard:             make([]webrtc.SettingEngine, shardCount),
+		publishers:                  make(map[string]m7hRemotePublisherState, 64),
+		viewers:                     make(map[string]viewerEndpoint, 64),
+		maxPublishers:               limits.MaxPublishers,
+		maxSubscribers:              limits.MaxSubscribers,
+		maxRoomPublishers:           maxRoomPublishers,
+		maxRoomSubscribers:          maxRoomSubscribers,
+		allowManagedRuntimeControls: managedRuntimeControls,
 	}
 
 	iceConfig, err := loadServeICEConfig()
@@ -438,6 +449,9 @@ func runServeMode(
 		return fmt.Errorf("listen on %s: %w", listenAddr, err)
 	}
 	defer listener.Close()
+	if managedRuntimeControls && !isLoopbackListener(listener.Addr()) {
+		return errors.New("managed runtime controls require a loopback listener")
+	}
 
 	state := newServeState()
 	server.onRoomCreated = state.openRoom
@@ -474,30 +488,34 @@ func runServeMode(
 // newBrowserServeMux extends the one shared SFU route table with browser-only
 // endpoints and overrides authentication/signaling where the browser contract differs.
 func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerifier *sfuAuthVerifier, allowLoopbackBrowserTokens bool) *http.ServeMux {
+	handlers := map[string]http.Handler{
+		"/": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, `<html><body><h1>Hami Media Server</h1><ul><li><a href="/examples/streamer.html">Streamer</a></li><li><a href="/examples/viewer.html">Viewer</a></li><li><a href="/health">Health</a></li><li><a href="/stats">Stats</a></li></ul></body></html>`)
+		}),
+		"/health": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeM7HJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+		}),
+		"/publisher":       serveHandlePublisher(server, state),
+		"/publisher/leave": serveHandlePublisherLeave(server, state),
+		"/viewer":          serveHandleViewer(server, state),
+		"/viewer/leave":    serveHandleViewerLeave(server),
+		"/stats":           browserStatsHandler(server),
+	}
 	return newM7HSFUMux(server, "", m7hSFURouteOverrides{
-		handlers: map[string]http.Handler{
-			"/": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/" {
-					http.NotFound(w, r)
-					return
-				}
-				w.Header().Set("Content-Type", "text/html")
-				fmt.Fprint(w, `<html><body><h1>Hami Media Server</h1><ul><li><a href="/examples/streamer.html">Streamer</a></li><li><a href="/examples/viewer.html">Viewer</a></li><li><a href="/health">Health</a></li><li><a href="/stats">Stats</a></li></ul></body></html>`)
-			}),
-			"/health": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				writeM7HJSON(w, http.StatusOK, map[string]string{"status": "ready"})
-			}),
-			"/publisher":       serveHandlePublisher(server, state),
-			"/publisher/leave": serveHandlePublisherLeave(server, state),
-			"/viewer":          serveHandleViewer(server, state),
-			"/viewer/leave":    serveHandleViewerLeave(server),
-			"/stats":           browserStatsHandler(server),
-		},
-		metrics: server.metricsHandler(),
+		handlers: handlers,
+		metrics:  server.metricsHandler(),
 		register: func(mux *http.ServeMux) {
 			mux.Handle("/publisher/leave", serveHandlePublisherLeave(server, state))
 			mux.Handle("/viewer/leave", serveHandleViewerLeave(server))
 			mux.Handle("/browser-token", browserTokenMintHandlerForServer(server, authVerifier, allowLoopbackBrowserTokens))
+			if server.allowManagedRuntimeControls {
+				mux.Handle("/admin/operator/subscriber-control", server.handleManagedSubscriberControl())
+			}
 			mux.HandleFunc("/rooms/", func(w http.ResponseWriter, r *http.Request) {
 				path := strings.TrimPrefix(r.URL.Path, "/rooms/")
 				parts := strings.SplitN(path, "/", 2)
@@ -538,15 +556,105 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 					writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("unknown route"))
 				}
 			})
-			examplesDir, sdkDir := "examples", "sdk/web"
-			mux.HandleFunc("/examples/", func(w http.ResponseWriter, r *http.Request) {
-				http.StripPrefix("/examples/", http.FileServer(http.Dir(examplesDir))).ServeHTTP(w, r)
-			})
-			mux.HandleFunc("/sdk/web/", func(w http.ResponseWriter, r *http.Request) {
-				http.StripPrefix("/sdk/web/", http.FileServer(http.Dir(sdkDir))).ServeHTTP(w, r)
-			})
+			assetServer := http.FileServer(http.FS(browserAssets))
+			mux.Handle("/examples/", assetServer)
+			mux.Handle("/sdk/web/", assetServer)
 		},
 	})
+}
+
+type managedSubscriberControlRequest struct {
+	RoomID       string `json:"room_id"`
+	SubscriberID string `json:"subscriber_id"`
+	QueueLimit   *int   `json:"queue_limit,omitempty"`
+	WriteDelayMS *int   `json:"write_delay_ms,omitempty"`
+}
+
+func isLoopbackListenAddress(address string) bool {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+func (server *m7hRemoteSFUServer) handleManagedSubscriberControl() http.HandlerFunc {
+	root := server.rootServer()
+	return func(w http.ResponseWriter, r *http.Request) {
+		if root.admin == nil {
+			writeM7HJSONError(w, http.StatusServiceUnavailable, errors.New("managed admin authorization is unavailable"))
+			return
+		}
+		if !root.admin.requireAdmin(w, r) {
+			return
+		}
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		ip := net.ParseIP(strings.Trim(host, "[]"))
+		if err != nil || ip == nil || !ip.IsLoopback() {
+			writeM7HJSONError(w, http.StatusForbidden, errors.New("managed subscriber controls accept loopback clients only"))
+			return
+		}
+		var request managedSubscriberControlRequest
+		switch r.Method {
+		case http.MethodGet:
+			request.RoomID = r.URL.Query().Get("room_id")
+			request.SubscriberID = r.URL.Query().Get("subscriber_id")
+		case http.MethodPost:
+			if err := decodeM7HJSON(w, r, &request); err != nil {
+				writeM7HJSONError(w, http.StatusBadRequest, err)
+				return
+			}
+		default:
+			w.Header().Set("Allow", "GET, POST")
+			writeM7HJSONError(w, http.StatusMethodNotAllowed, errors.New("GET or POST required"))
+			return
+		}
+		if strings.TrimSpace(request.RoomID) == "" || strings.TrimSpace(request.SubscriberID) == "" {
+			writeM7HJSONError(w, http.StatusBadRequest, errors.New("room_id and subscriber_id are required"))
+			return
+		}
+		if request.WriteDelayMS != nil && (*request.WriteDelayMS < 0 || *request.WriteDelayMS > 100) {
+			writeM7HJSONError(w, http.StatusBadRequest, errors.New("write_delay_ms must be between 0 and 100"))
+			return
+		}
+		scoped, releaseRoom, err := root.acquireRoom(request.RoomID)
+		if err != nil {
+			writeRoomScopeError(w, err)
+			return
+		}
+		defer releaseRoom()
+		scoped.stateOps.RLock()
+		defer scoped.stateOps.RUnlock()
+		scoped.mu.RLock()
+		viewer, exists := scoped.viewers[request.SubscriberID]
+		scoped.mu.RUnlock()
+		if !exists {
+			writeM7HJSONError(w, http.StatusNotFound, errors.New("subscriber is not registered"))
+			return
+		}
+		var snapshot sfuRTPForwardingSnapshot
+		if request.QueueLimit == nil && request.WriteDelayMS == nil {
+			var ok bool
+			snapshot, ok = scoped.router.subscriptionRTPForwarding(request.SubscriberID, viewer.key)
+			if !ok {
+				writeM7HJSONError(w, http.StatusConflict, errors.New("viewer track subscription is not active"))
+				return
+			}
+		} else {
+			var delay *time.Duration
+			if request.WriteDelayMS != nil {
+				value := time.Duration(*request.WriteDelayMS) * time.Millisecond
+				delay = &value
+			}
+			snapshot, err = scoped.router.updateManagedSubscriberControl(request.SubscriberID, viewer.key, request.QueueLimit, delay)
+			if err != nil {
+				writeM7HJSONError(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		writeM7HJSON(w, http.StatusOK, snapshot)
+	}
 }
 
 const browserTokenDefaultTTL = 10 * time.Minute
@@ -1121,16 +1229,3 @@ func serveHandleChat(w http.ResponseWriter, r *http.Request, server *m7hRemoteSF
 // viewerEndpointServe is a minimal version of viewerEndpoint for serve mode.
 // (The full viewerEndpoint is in main.go; this comment clarifies the serve
 // mode reuses it.)
-
-// findExamplesDir returns the directory for examples files, relative to the binary.
-func findExamplesDir() string {
-	ex, err := os.Executable()
-	if err != nil {
-		return "examples"
-	}
-	dir := filepath.Dir(ex)
-	if _, err := os.Stat(filepath.Join(dir, "examples")); err == nil {
-		return filepath.Join(dir, "examples")
-	}
-	return "examples"
-}

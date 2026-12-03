@@ -15,6 +15,25 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
+func TestSFUServerStatsCPUUsesProcessUsage(t *testing.T) {
+	before, err := m7hProcessCPUSeconds()
+	if err != nil {
+		t.Fatalf("read process CPU before snapshot: %v", err)
+	}
+	stats := (&m7hRemoteSFUServer{}).statsSnapshot()
+	after, err := m7hProcessCPUSeconds()
+	if err != nil {
+		t.Fatalf("read process CPU after snapshot: %v", err)
+	}
+	if stats.ProcessCPUError != "" {
+		t.Fatalf("stats snapshot could not read process CPU: %s", stats.ProcessCPUError)
+	}
+	if stats.ProcessCPUSeconds < before || stats.ProcessCPUSeconds > after {
+		t.Fatalf("stats process CPU seconds = %f, want within [%f, %f]",
+			stats.ProcessCPUSeconds, before, after)
+	}
+}
+
 func TestRoomManagerConcurrentCreateIsUnique(t *testing.T) {
 	manager := newRoomManager()
 	cfg, err := loadProfileConfig("")

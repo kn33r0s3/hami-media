@@ -1,11 +1,26 @@
 # Known limitations
 
-Status: written 25 Nov 2026 for job 17.4. Updated each release.
+Status: updated 2 Dec 2026.
 Every failing test and every disabled feature is listed here. If a
 limitation is not in this file, it is either fixed or it was missed
 — report the miss, do not assume it away.
 
-## Failing tests (VM, 25 Nov 2026)
+## Current local validation snapshot (2 Dec 2026)
+
+On macOS arm64 with Go 1.27.4, `go test ./...`, `go test -race ./...`,
+and `go vet ./...` passed. The production browser E2E script also passed
+its S4–S11 and S13–S14 scenarios in headless Chromium using browser-generated
+audio/video sources, including two-room media, room isolation, and cleanup.
+Both rooms reported audio and video reception and zero queue drops in this
+short correctness run. This is local `TEST` evidence, not physical-device,
+remote-network, sustained-load, or capacity evidence.
+
+## Historical verification snapshot (VM, 25 Nov 2026)
+
+The following failures describe that specific VM run, not the current test
+status. That environment blocked unconnected UDP sends, so six loopback ICE
+tests failed there with sent=0 and received=0. Use the current CI and local
+validation results for present status.
 
 Full suite: **150 pass, 6 fail** (`go test ./...`,
 `main.go` sha `9b253faf…`). All six fail for one reason: the VM
@@ -30,8 +45,16 @@ runners. They are sandbox failures, not code failures.
 - **H.264 only** — VP8/VP9/AV1 neither tested nor listed as
   supported (job 6.9). Simulcast layers collide on track keys
   (job 2.6).
-- **No slow-viewer policy** — no step-down, no throttle, no
-  isolation test (jobs 4.7, 5.11).
+- **Slow-viewer handling is bounded, not full congestion control.** The
+  per-subscription queue policy steps down after eight consecutive queue-full
+  drops and eventually stops a viewer that remains stalled. Its layer filter
+  is unit-tested, and a local Pion comparison was repeated three times with
+  11 viewers and one injected 80 ms write delay. Healthy direct-path p99 was
+  0.551–0.863 ms with no queue drops; the two-shard path measured
+  160.512–160.813 ms p99 and 5.93% healthy queue drops in all three runs.
+  Egress sharding is disabled by default. This synthetic loopback result is not
+  a WAN or browser measurement, but it does not support enabling shards as a
+  slow-viewer performance improvement.
 - **Multi-room verification is incomplete.** The server now has a room
   registry and distinct per-room media runtimes, room-scoped tokens, and
   process/per-room publisher and subscriber admission limits. An empty-room
@@ -49,30 +72,43 @@ runners. They are sandbox failures, not code failures.
   viewers received audio and video; each room's member list contained only
   its own publisher(s). The room-local admission check also rejected a third
   publisher in the full room while audio/video continued in the other room.
-  This verifies admission isolation, not sustained noisy-neighbor behavior
-  under packet, CPU, or queue pressure. Reproduce with
+  A bounded local Pion overload test was also run for 3 seconds: one room with
+  four viewers and an injected 80 ms slow write accumulated 41 queue drops;
+  the concurrent healthy room received 1,212 packets with zero drops and
+  0.529 ms p99 forwarding latency (the two-viewer baseline was 0.358 ms).
+  A new room created after the overload received 1,212 packets with zero drops.
+  This verifies only a short, deterministic queue-pressure case. The test
+  connects peers directly to room-manager-created routers; it does not exercise
+  HTTP signaling, browser clients, or production admission endpoints. Reproduce
+  it with
+  `HAMI_RUN_MULTIROOM_OVERLOAD=1 HAMI_MULTIROOM_OVERLOAD_DURATION=3s go test . -run '^TestMultiroomNoisyNeighborProof$' -count=1 -v`.
+  Reproduce the slow-viewer comparison with
+  `go test . -run '^TestLocalSFUSlowViewerIsolationDirectVsEgressShards$' -count=3 -v`.
+  The original browser test can be reproduced with
   `go build -o /tmp/hami-media-multiroom-e2e .` followed by
   `HAMI_E2E_BINARY=/tmp/hami-media-multiroom-e2e node test/browser_e2e.mjs`.
   The raw run and structured result are
   `test/multiroom_browser_run_3.txt` and
   `test/multiroom_browser_results-2026-12-01T21-49-04-114Z.json`.
-  The tests use browser-generated media, not physical devices. Sustained
-  noisy-neighbor stress remains unverified. CPU utilization, process RSS,
-  throughput, media latency distributions, packet drops, and matched old-vs-new
-  performance were not measured. `-max-rooms` remains a software ceiling,
-  not a measured safe capacity.
+  The browser tests use generated media, not physical devices. Sustained,
+  production-signaling, and remote-network noisy-neighbor behavior remain
+  unverified. The short queue-pressure test does not measure CPU utilization,
+  process RSS, throughput, or matched old-vs-new performance. `-max-rooms`
+  remains a software ceiling, not a measured safe capacity.
 - **No independent track, subscription, or bandwidth admission limits.**
   Existing per-subscription queues are bounded, but ingress/egress
   bandwidth, socket/file-descriptor pressure, and per-room CPU/memory
   budgets are not yet separately controlled or measured.
 - **No multi-node** (§11), packager (§13.1), supported SDKs (§10),
   webhooks, or wired data channel.
-- **No public signaling service or wired rate limits.** The current
-  `/publisher` and `/viewer` API is private to the loopback M7-H proof
-  harness. `limits.go` contains tested helpers but no endpoint middleware;
-  per-IP limits on this listener would group every simulated client as
-  `127.0.0.1`. Do not expose these routes as a public service. The fuzz
-  targets are tracked separately (job 8.6).
+- **No hardened public browser deployment.** The `serve` mode is a
+  browser-facing HTTP service and can bind to a non-loopback address, but it
+  does not terminate TLS. Its automatic `/browser-token` endpoint is
+  loopback-only; remote clients require operator-minted room/role tokens.
+  Public ICE address and UDP-range settings exist, but remote-network media
+  and NAT/TURN behavior have not passed an end-to-end test. Put signaling
+  behind trusted HTTPS, expose only required UDP ranges, and do not treat this
+  mode as production-ready without independent security and network review.
 - **No packager** — no HLS/CMAF output (jobs 13.1/13.2). No
   recording, no RTMP/WHIP ingest.
 - **No multi-node** (§11) and no device matrix (§10.5, blocked on

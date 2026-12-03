@@ -12,6 +12,7 @@ One binary, several public modes. `-mode` picks the job.
 | `sfu` | Local SFU proof run. |
 | `sfu-single` | The scale proof: N publishers, M viewers each, one room. |
 | `sfu-cascade` | SFU proof across worker processes. |
+| `serve` | Browser-facing HTTP/WebRTC server with a room registry and built-in example pages. |
 | `mint-token` | Print one client token and exit. |
 | `mint-browser-token` | Print one short-lived browser token and exit. |
 | `turn-server` | Run the standalone TURN relay until stopped. |
@@ -89,8 +90,19 @@ only.
 |---|---|---|
 | `-serve-listen` | `127.0.0.1:8080` | HTTP listen address. |
 | `-serve-public-ip` | — | Explicit public ICE candidate address (IPv4 or IPv6); equivalent to `HAMI_SFU_ICE_PUBLIC_IP`. Configure the matching UDP port range and firewall separately. |
+| `-max-publishers` | 100 | Process-wide publisher admission cap. |
+| `-max-subscribers` | 500 | Process-wide subscriber admission cap. |
+| `-max-rooms` | 1024 | Maximum room count. This is a software ceiling, not a measured safe capacity. |
+| `-max-room-publishers` | inherit | Optional per-room publisher cap. |
+| `-max-room-subscribers` | inherit | Optional per-room subscriber cap. |
 
-`serve` remains loopback-only unless a public ICE address and both UDP port bounds are configured.
+These are admission limits, not capacity claims. `serve` remains
+loopback-only for media unless a globally routable ICE address and both UDP
+port bounds are configured. The operator must also route the entire UDP range
+to the server. `-mode=serve` does not provide TLS termination; put its HTTP
+listener behind a trusted HTTPS reverse proxy before using remote browsers.
+The automatic `/browser-token` endpoint is available only when the server
+listens on loopback; remote clients need operator-minted tokens.
 
 ## Token flags (`-mode mint-token`)
 

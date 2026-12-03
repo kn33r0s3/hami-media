@@ -511,6 +511,27 @@ func TestCoreObserveSFUReadsOnlyAuthenticatedLoopbackStats(t *testing.T) {
 	}
 }
 
+func TestCoreObserveSFUPreservesProcessCPUReadError(t *testing.T) {
+	const adminKey = "hami-core-observer-admin-key-at-least-32-bytes"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer "+adminKey {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"process_cpu_error":"getrusage unavailable"}`))
+	}))
+	defer server.Close()
+
+	observation, err := observeCoreSFU(context.Background(), server.URL+"/stats", adminKey)
+	if err != nil {
+		t.Fatalf("observe SFU with unavailable process CPU metric: %v", err)
+	}
+	if observation.ProcessCPUError != "getrusage unavailable" {
+		t.Fatalf("process CPU error = %q, want it preserved", observation.ProcessCPUError)
+	}
+}
+
 func TestCoreInvestigationUsesLiveSFUAndPriorBenchmarkEvidence(t *testing.T) {
 	root := t.TempDir()
 	source := []byte(`package main

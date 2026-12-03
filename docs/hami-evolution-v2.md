@@ -325,3 +325,66 @@ runtime implementations; the experiment subset is deliberately narrow; and
 step counts are measurements of Hami's interpreter, not native runtime
 performance, memory use, or production behavior. The mechanism is evidence-
 grounded discovery within this declared domain, not general intelligence.
+
+## Managed machine operation
+
+`core operate -authorize-managed-loopback` builds and launches one isolated
+Hami-media child on an ephemeral `127.0.0.1` port. It drives two local Pion
+publishers and viewers across two rooms, checks room-token isolation, measures
+receiver-delivered RTP, queue counters, process CPU/RSS/heap/goroutines, process
+nice value, and RTP publisher-to-viewer timing, then stops only the child it
+owns. The authorization expires within 15 minutes. Managed subscriber controls
+are opt-in, bearer-authenticated, loopback-only, and bounded to the active
+subscriber's physical queue capacity and a maximum 100 ms controlled writer
+delay. The operator does not modify the shared service, firewall, interfaces,
+or firmware.
+
+The earlier scheduler intervention remains historical evidence: on the
+10-logical-CPU machine, three matched trials at GOMAXPROCS 10 versus 7 delivered
+all 720/720 RTP packets in each configuration, with zero queue drops, verified
+two-room isolation, and p99 below 1.1 ms. The first cycle measured median
+managed-process CPU of 0.111689 s at baseline and 0.102512 s at the candidate
+(8.2% lower); median RTP p99 was 0.981 ms and 0.915 ms respectively. A fresh
+process later failed to reproduce the 5% CPU threshold, rejected that setting,
+and verified its scheduler rollback.
+
+The current action path derives a live per-subscriber queue limit from baseline
+receiver p99, the 150 ms ceiling, and the measured physical queue capacity; it
+does not select from a fixed candidate list. Three baseline trials used a
+controlled 40 ms slow-consumer delay. With a 64-packet physical queue, baseline
+receiver p99 was about 514–518 ms and receiver delivery was 144–145 of 240 RTP
+packets. Core derived a limit of 18, applied it to the active subscriber, and
+read the setting back. Candidate p99 fell to about 365–370 ms, but delivery
+fell to 138/240 and remained above the 150 ms limit. Core rejected the action
+and verified recovery with the default queue/delay settings: 240/240 packets,
+zero queue drops, and p99 below 4 ms.
+
+The trials also exposed an unresolved accounting gap: the SFU reported 242
+ingress packets (240 sent plus two track-registration packets), while only
+144–145 were forwarded/received in baseline trials; the reported queue-drop
+count was one, intentional shedding and write errors were zero, and the slow
+subscription remained active. Candidate trials likewise had a much larger
+ingress-to-delivery gap than their recorded drop counters explain. This result
+is therefore a rejection, not an optimization or proof that the queue limit
+alone caused every missing packet. Hami will not repeat the rejected limit
+under matching machine/build/load conditions; the next investigation is to
+trace this mismatch across ingress, dequeue, writes, and receiver delivery.
+Frames are not decoded, and network socket queues and OS scheduling delay are
+not measured by this cycle.
+
+The queue-action cycle and subsequent fresh-process non-repeat decision are
+stored in the existing `results/hami-core-operator-v1/` artifact set and
+hash-linked `knowledge.jsonl` ledger. Verify the ledger with:
+
+```sh
+go run ./cmd/hami-core verify \
+  -store results/hami-core-operator-v1/knowledge.jsonl
+```
+
+This demonstrates a bounded live intervention, automatic rejection, verified
+rollback, persistence, and suppression of a repeated harmful action. It does
+not meet the breakthrough standard: no repeatable improvement in useful media
+delivery was demonstrated, and the unexplained packet-accounting gap must be
+resolved first. The workload is local synthetic RTP and does not decode video
+frames or operate the shared service. OS scheduling changes, network-interface
+control, wireless, GPU, and other physical hardware remain unavailable.

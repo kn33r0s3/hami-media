@@ -55,6 +55,7 @@ type faultInjector struct {
 	droppedBySeq     atomic.Uint64
 	droppedByOrdinal atomic.Uint64
 	droppedByFrame   atomic.Uint64
+	droppedSequences []uint16
 	allowed          atomic.Uint64
 	writeDelayNanos  atomic.Int64
 	delayedWrites    atomic.Uint64
@@ -173,6 +174,7 @@ func (f *faultInjector) shouldDrop(packet *rtp.Packet) bool {
 		f.droppedOnce[packet.SequenceNumber] = true
 	}
 	f.droppedTotal.Add(1)
+	f.droppedSequences = append(f.droppedSequences, packet.SequenceNumber)
 	switch matched {
 	case "sequence":
 		f.droppedBySeq.Add(1)
@@ -182,6 +184,15 @@ func (f *faultInjector) shouldDrop(packet *rtp.Packet) bool {
 		f.droppedByFrame.Add(1)
 	}
 	return true
+}
+
+func (f *faultInjector) droppedSequencesSnapshot() []uint16 {
+	if f == nil {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]uint16(nil), f.droppedSequences...)
 }
 
 // faultInjectorStats is a point-in-time snapshot of an injector's

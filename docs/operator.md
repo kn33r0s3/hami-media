@@ -5,10 +5,12 @@ someone who did not write it) is still owed.
 
 ## Install
 
-- From source: `go build -trimpath -o hami-media .` (Go 1.24+).
+- From source: `go build -trimpath -o hami-media .` (Go 1.26+).
   No binary is tracked in the repo.
-- As a service: see `docs/systemd-install-17.2.md` (socket + service
-  + Go launcher; token on fd 4, HMAC key from file).
+- For a local browser demo: use the loopback-only `serve` path in
+  [setup](setup.md#first-browser-stream-loopback).
+- The socket-activated service in `docs/systemd-install-17.2.md` is
+  the M7-H proof-harness server, not the browser-facing `serve` mode.
 - As a container: see `docs/archive/docker-image-17.1.md` (proof runs only;
   no image build has been done yet — no Docker daemon in the VM).
 

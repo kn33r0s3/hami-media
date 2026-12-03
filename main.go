@@ -434,15 +434,39 @@ type sfuFeedbackCounts struct {
 	FIRReceived           uint64 `json:"fir_received"`
 }
 
+type sfuRTPForwardingSnapshot struct {
+	RoomID                string   `json:"room_id,omitempty"`
+	Active                bool     `json:"active"`
+	PublisherID           string   `json:"publisher_id"`
+	TrackID               string   `json:"track_id"`
+	StreamID              string   `json:"stream_id"`
+	SourcePacketsRead     uint64   `json:"source_packets_read"`
+	QueueEnqueued         uint64   `json:"queue_enqueued"`
+	QueueDequeued         uint64   `json:"queue_dequeued"`
+	QueueDropped          uint64   `json:"queue_dropped"`
+	QueueDepth            int      `json:"queue_depth"`
+	QueueCapacity         int      `json:"queue_capacity"`
+	QueueLimit            int      `json:"queue_limit"`
+	WriteSucceeded        uint64   `json:"write_succeeded"`
+	WriteErrors           uint64   `json:"write_errors"`
+	WriteDelayNanos       uint64   `json:"write_delay_ns"`
+	LastSequence          uint16   `json:"last_sequence"`
+	FaultDroppedSequences []uint16 `json:"fault_dropped_sequences,omitempty"`
+}
+
 type sfuViewerResult struct {
-	ViewerID             string         `json:"viewer_id"`
-	RequestedTrackID     string         `json:"requested_track_id"`
-	ReceivedTrackIDs     []string       `json:"received_track_ids"`
-	Received             streamSnapshot `json:"rtp_received"`
-	Latency              *Summary       `json:"latency,omitempty"`
-	LatencyJSONLPath     string         `json:"latency_jsonl_path,omitempty"`
-	LatencySummaryPath   string         `json:"latency_summary_path,omitempty"`
-	RetransmittedPackets uint64         `json:"retransmitted_packets_received"`
+	ViewerID               string                   `json:"viewer_id"`
+	RequestedTrackID       string                   `json:"requested_track_id"`
+	ReceivedTrackIDs       []string                 `json:"received_track_ids"`
+	ReceivedStreamIDs      map[string]string        `json:"received_stream_ids"`
+	Received               streamSnapshot           `json:"rtp_received"`
+	NACKSequences          []uint16                 `json:"nack_sequences_sent,omitempty"`
+	NACKRecoveredSequences []uint16                 `json:"nack_recovered_sequences,omitempty"`
+	RTPForwarding          sfuRTPForwardingSnapshot `json:"rtp_forwarding"`
+	Latency                *Summary                 `json:"latency,omitempty"`
+	LatencyJSONLPath       string                   `json:"latency_jsonl_path,omitempty"`
+	LatencySummaryPath     string                   `json:"latency_summary_path,omitempty"`
+	RetransmittedPackets   uint64                   `json:"retransmitted_packets_received"`
 	// FIX 31: mid-run NACK recovery sent by this viewer (gap
 	// detection in the read loop): sequences named in NACKs and
 	// NACK RTCP packets written. Zero on a lossless run.
@@ -553,12 +577,14 @@ func sfuMeasurementPass(result sfuProofResult, expectedViewers int, exerciseRTCP
 		}
 		if exerciseRTCP &&
 			(viewer.FeedbackForwarded.NACKReceived == 0 ||
-				viewer.FeedbackForwarded.NACKRetransmitted == 0 ||
 				viewer.FeedbackForwarded.NACKForwarded == 0 ||
 				viewer.FeedbackForwarded.PLIForwarded == 0 ||
 				viewer.FeedbackForwarded.FIRForwarded == 0) {
 			pass = false
 		}
+	}
+	if exerciseRTCP && !sfuProofHasNACKRecovery(result.Viewers) {
+		pass = false
 	}
 	// Job 5.6: the stall gate — the median viewer p99 must stay at or
 	// below 50 ms. Control A (104.91 ms) fails it; every passing run
@@ -567,6 +593,45 @@ func sfuMeasurementPass(result sfuProofResult, expectedViewers int, exerciseRTCP
 		pass = false
 	}
 	return pass
+}
+
+func sfuProofHasNACKRecovery(viewers []sfuViewerResult) bool {
+	for _, viewer := range viewers {
+		if viewer.FeedbackForwarded.NACKRetransmitted == 0 {
+			continue
+		}
+		if hasNACKRecoverySequences(
+			viewer.RTPForwarding.FaultDroppedSequences,
+			viewer.NACKSequences,
+			viewer.NACKRecoveredSequences,
+		) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasNACKRecoverySequences(dropped, nacked, recovered []uint16) bool {
+	for _, sequence := range dropped {
+		hasNACKed := false
+		hasRecovered := false
+		for _, nackedSequence := range nacked {
+			if nackedSequence == sequence {
+				hasNACKed = true
+				break
+			}
+		}
+		for _, recoveredSequence := range recovered {
+			if recoveredSequence == sequence {
+				hasRecovered = true
+				break
+			}
+		}
+		if hasNACKed && hasRecovered {
+			return true
+		}
+	}
+	return false
 }
 
 func applySFUDissolveMetrics(result *sfuProofResult) {
@@ -627,12 +692,14 @@ func sfuDissolveMeasurementPass(
 		}
 		if exerciseRTCP &&
 			(viewer.FeedbackForwarded.NACKReceived == 0 ||
-				viewer.FeedbackForwarded.NACKRetransmitted == 0 ||
 				viewer.FeedbackForwarded.NACKForwarded == 0 ||
 				viewer.FeedbackForwarded.PLIForwarded == 0 ||
 				viewer.FeedbackForwarded.FIRForwarded == 0) {
 			pass = false
 		}
+	}
+	if exerciseRTCP && !sfuProofHasNACKRecovery(result.Viewers) {
+		pass = false
 	}
 	// Job 5.6 (corrected): the stall gate does NOT apply here. The
 	// gate was proven for the strict measurement pass (control A +
@@ -1268,7 +1335,7 @@ func main() {
 		if roomSubscribers == 0 {
 			roomSubscribers = capacityLimitsResolved.MaxSubscribers
 		}
-		if err := runM7HSFUServer(token, *maxHeapBytes, capacityLimitsResolved, *maxRooms, roomPublishers, roomSubscribers); err != nil {
+		if err := runM7HSFUServer(token, *maxHeapBytes, capacityLimitsResolved, *maxRooms, roomPublishers, roomSubscribers, *dev); err != nil {
 			fail("run local M7-H SFU process: %v", err)
 		}
 		return
@@ -5874,9 +5941,12 @@ type sfuSubscription struct {
 	// nackQueueClosed records that nackQueue was closed; guarded by mu.
 	nackQueueClosed    bool
 	rtpQueueEnqueued   atomic.Uint64
+	rtpQueueDequeued   atomic.Uint64
 	rtpQueueDropped    atomic.Uint64
 	rtpIntentionalShed atomic.Uint64
 	rtpWriteSucceeded  atomic.Uint64
+	rtpWriteFailed     atomic.Uint64
+	rtpQueueLimit      atomic.Int64
 	forwardingSample   func(time.Duration)
 }
 
@@ -6203,19 +6273,18 @@ type sfuProofConfig struct {
 	videoInterval       time.Duration
 	// LADDER FIX 3: 0-based cell index (see sfuCellIndex); a publisher's
 	// global IDR phase offset is cellIndex*publishersPerCell + local index.
-	cellIndex        int
-	logRTPPath       bool
-	frameDiagnostics *sfuFrameDiagnosticRecorder
-	remoteSFU        *m7hRemoteSFUClient
+	cellIndex                    int
+	logRTPPath                   bool
+	frameDiagnostics             *sfuFrameDiagnosticRecorder
+	remoteSFU                    *m7hRemoteSFUClient
+	dropFirstEgressPacketForTest bool
 	// localRouter lets lifecycle tests drive a room-manager-owned router
 	// without replacing its per-room runtime.
 	localRouter *sfuRouter
-	// Job 4.6: deterministic fault injection for the proof, keyed by
-	// viewer ID ("hami-sfu-viewer-%d"). Installed on the router before
-	// viewers subscribe; a viewer's injector drops selected packets
-	// at writeRTP so the proof can exercise NACK retransmission and
-	// keyframe recovery under loss. Nil (the default) means no
-	// injection — existing proofs are unaffected.
+	// Job 4.6: deterministic local fault injection, keyed by viewer ID.
+	// Split-process proofs arm it after negotiation so the first dropped
+	// RTP packet is guaranteed to be sent on an established subscription.
+	// Nil (the default) means no injection.
 	faultInjection map[string]*faultInjector
 	// These hooks are used only by local forwarding experiments.
 	observeSubscription func(*sfuSubscription)
@@ -6267,19 +6336,22 @@ type sfuCascadeProofResult struct {
 }
 
 type sfuViewerCapture struct {
-	mu               sync.Mutex
-	tracks           map[string]*streamCounter
-	sequenceCounts   map[string]map[uint16]uint64
-	duplicates       map[string]uint64
-	recovered        map[string]uint64
-	terminalErr      error
-	viewerID         string
-	latencyClock     *FrameClock
-	latencyRecorder  *LatencyRecorder
-	frameDiagnostics *sfuFrameDiagnosticRecorder
-	readTiming       *m7hRTPReadTiming
-	errors           chan error
-	received         chan struct{}
+	mu                       sync.Mutex
+	tracks                   map[string]*streamCounter
+	streamIDs                map[string]string
+	sequenceCounts           map[string]map[uint16]uint64
+	duplicates               map[string]uint64
+	recovered                map[string]uint64
+	recoveredSequences       map[string][]uint16
+	nackSequencesSentByTrack map[string][]uint16
+	terminalErr              error
+	viewerID                 string
+	latencyClock             *FrameClock
+	latencyRecorder          *LatencyRecorder
+	frameDiagnostics         *sfuFrameDiagnosticRecorder
+	readTiming               *m7hRTPReadTiming
+	errors                   chan error
+	received                 chan struct{}
 	// FIX 31: mid-run NACK recovery counts (per viewer, all tracks).
 	// nackSequencesSent counts the sequences named in NACKs the
 	// viewer sent; nackPacketsSent counts the NACK RTCP packets;
@@ -6597,8 +6669,8 @@ func (r *sfuRouter) resolveTrackKey(key sfuTrackKey) (sfuTrackKey, error) {
 }
 
 // SetFaultInjector installs a deterministic fault injector for one
-// viewer (Job 4.6). subscribe() attaches it when the viewer
-// subscribes; a nil injector removes the viewer's injection.
+// viewer (Job 4.6). New subscriptions inherit it; existing
+// subscriptions are updated atomically. A nil injector removes it.
 func (r *sfuRouter) SetFaultInjector(viewerID string, injector *faultInjector) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -6607,9 +6679,16 @@ func (r *sfuRouter) SetFaultInjector(viewerID string, injector *faultInjector) {
 	}
 	if injector == nil {
 		delete(r.faultInjectors, viewerID)
-		return
+	} else {
+		r.faultInjectors[viewerID] = injector
 	}
-	r.faultInjectors[viewerID] = injector
+	if viewer := r.viewers[viewerID]; viewer != nil {
+		for _, subscription := range viewer.subscriptions {
+			subscription.mu.Lock()
+			subscription.faultInjector = injector
+			subscription.mu.Unlock()
+		}
+	}
 }
 
 func (r *sfuRouter) registerPublisher(
@@ -6964,6 +7043,7 @@ func (r *sfuRouter) removeViewer(viewerID string) error {
 		return fmt.Errorf("viewer %q is not registered", viewerID)
 	}
 	delete(r.viewers, viewerID)
+	delete(r.faultInjectors, viewerID)
 	subscriptions := make([]*sfuSubscription, 0, len(viewer.subscriptions))
 	for key, subscription := range viewer.subscriptions {
 		subscriptions = append(subscriptions, subscription)
@@ -7083,6 +7163,15 @@ type m7hRemoteViewerRequest struct {
 	Token string `json:"token,omitempty"`
 }
 
+type m7hRemoteFaultInjectionRequest struct {
+	RoomID   string `json:"room_id,omitempty"`
+	ViewerID string `json:"viewer_id"`
+}
+
+type m7hRemoteFaultInjectionResponse struct {
+	Armed bool `json:"armed"`
+}
+
 func (request m7hRemoteViewerRequest) subscriberID() string {
 	if id := strings.TrimSpace(request.SubscriberID); id != "" {
 		return id
@@ -7111,16 +7200,17 @@ type m7hRemoteStatsRequest struct {
 }
 
 type m7hRemoteSFUStats struct {
-	FeedbackByViewer            map[string]sfuFeedbackCounts `json:"feedback_by_viewer"`
-	ICECandidatePairsByViewer   map[string]string            `json:"ice_candidate_pairs_by_viewer,omitempty"`
-	RTPQueueDrops               uint64                       `json:"rtp_queue_drops"`
-	RTPIntentionalShed          uint64                       `json:"rtp_intentional_shed"`
-	RTPWriteErrors              uint64                       `json:"rtp_write_errors"`
-	RTPKeyframeRecoverySamples  uint64                       `json:"rtp_keyframe_recovery_samples"`
-	RTPKeyframeRecoveryNanos    uint64                       `json:"rtp_keyframe_recovery_nanos"`
-	RTPKeyframeRecoveryMaxNanos uint64                       `json:"rtp_keyframe_recovery_max_nanos"`
-	ForwardingErrors            []string                     `json:"forwarding_errors"`
-	Sockets                     m7hRemoteSocketAggregates    `json:"socket_aggregates"`
+	FeedbackByViewer            map[string]sfuFeedbackCounts        `json:"feedback_by_viewer"`
+	ForwardingByViewer          map[string]sfuRTPForwardingSnapshot `json:"forwarding_by_viewer"`
+	ICECandidatePairsByViewer   map[string]string                   `json:"ice_candidate_pairs_by_viewer,omitempty"`
+	RTPQueueDrops               uint64                              `json:"rtp_queue_drops"`
+	RTPIntentionalShed          uint64                              `json:"rtp_intentional_shed"`
+	RTPWriteErrors              uint64                              `json:"rtp_write_errors"`
+	RTPKeyframeRecoverySamples  uint64                              `json:"rtp_keyframe_recovery_samples"`
+	RTPKeyframeRecoveryNanos    uint64                              `json:"rtp_keyframe_recovery_nanos"`
+	RTPKeyframeRecoveryMaxNanos uint64                              `json:"rtp_keyframe_recovery_max_nanos"`
+	ForwardingErrors            []string                            `json:"forwarding_errors"`
+	Sockets                     m7hRemoteSocketAggregates           `json:"socket_aggregates"`
 }
 
 // m7hRemoteReceiveStats is the SFU's last M7-H publisher receive sample
@@ -7237,7 +7327,23 @@ func newM7HRemoteSFUCommand(ctx context.Context, executable string, maxHeapBytes
 	return command
 }
 
+func newM7HSFUAuthKey() ([]byte, string, error) {
+	var randomKey [32]byte
+	if _, err := rand.Read(randomKey[:]); err != nil {
+		return nil, "", err
+	}
+	keyText := hex.EncodeToString(randomKey[:])
+	return []byte(keyText), keyText, nil
+}
+
 func startM7HRemoteSFU(ctx context.Context) (*m7hRemoteSFUClient, error) {
+	return startM7HRemoteSFUWithCommand(ctx, newM7HRemoteSFUCommand)
+}
+
+func startM7HRemoteSFUWithCommand(
+	ctx context.Context,
+	commandFactory func(context.Context, string, uint64, string, *os.File, *os.File) *exec.Cmd,
+) (*m7hRemoteSFUClient, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("reserve loopback listener for M7-H SFU process: %w", err)
@@ -7266,13 +7372,11 @@ func startM7HRemoteSFU(ctx context.Context) (*m7hRemoteSFUClient, error) {
 	// server requires it (HAMI_SFU_HMAC_KEY) and the harness mints
 	// publish/subscribe tokens from it; the key itself is never
 	// written to a file or a log.
-	var authKeyBytes [32]byte
-	if _, err := rand.Read(authKeyBytes[:]); err != nil {
+	authKey, keyText, err := newM7HSFUAuthKey()
+	if err != nil {
 		_ = listenerFile.Close()
 		return nil, fmt.Errorf("create M7-H SFU HMAC key: %w", err)
 	}
-	authKey := authKeyBytes[:]
-	keyText := hex.EncodeToString(authKey)
 	executable, err := os.Executable()
 	if err != nil {
 		_ = listenerFile.Close()
@@ -7287,7 +7391,7 @@ func startM7HRemoteSFU(ctx context.Context) (*m7hRemoteSFUClient, error) {
 		_ = listenerFile.Close()
 		return nil, err
 	}
-	command := newM7HRemoteSFUCommand(ctx, executable, *maxHeapBytes, keyText, listenerFile, tokenPipe)
+	command := commandFactory(ctx, executable, *maxHeapBytes, keyText, listenerFile, tokenPipe)
 	command.Stdout = io.Discard
 	var sfuLog *os.File
 	if logPath := os.Getenv("M7H_SFU_LOG"); logPath != "" {
@@ -8483,6 +8587,24 @@ func (remote *m7hRemoteSFUClient) negotiateViewers(
 	return unauthorizedDenied, errors.Join(errs...)
 }
 
+func (remote *m7hRemoteSFUClient) armFirstEgressDropForTest(ctx context.Context, viewerID string) error {
+	var response m7hRemoteFaultInjectionResponse
+	err := remote.request(ctx, http.MethodPost, "/viewer/fault-injection",
+		m7hRemoteFaultInjectionRequest{
+			RoomID:   remote.authRoom,
+			ViewerID: viewerID,
+		},
+		&response,
+	)
+	if err != nil {
+		return err
+	}
+	if !response.Armed {
+		return fmt.Errorf("test fault injection was not armed for viewer %s", viewerID)
+	}
+	return nil
+}
+
 func (remote *m7hRemoteSFUClient) stats(
 	ctx context.Context,
 	viewerIDs []string,
@@ -8551,11 +8673,13 @@ type m7hRemoteSFUServer struct {
 	// Capacity limits for this server (capacity.go). 0 = unlimited;
 	// that value only ever comes from an explicit operator override
 	// (-max-publishers=0 / -max-subscribers=0).
-	maxPublishers      int
-	maxSubscribers     int
-	maxRoomPublishers  int
-	maxRoomSubscribers int
-	httpServer         *http.Server
+	maxPublishers               int
+	maxSubscribers              int
+	maxRoomPublishers           int
+	maxRoomSubscribers          int
+	allowTestFaultInjection     bool
+	allowManagedRuntimeControls bool
+	httpServer                  *http.Server
 }
 
 func runM7HSFUServer(
@@ -8563,6 +8687,7 @@ func runM7HSFUServer(
 	heapBudgetBytes uint64,
 	limits capacityLimits,
 	maxRooms, maxRoomPublishers, maxRoomSubscribers int,
+	allowTestFaultInjection bool,
 ) (returnErr error) {
 	listenerFile := os.NewFile(3, "m7h-sfu-listener")
 	if listenerFile == nil {
@@ -8615,18 +8740,19 @@ func runM7HSFUServer(
 	}
 	shardCount := min(peerNegotiationConcurrency, 3000)
 	server := &m7hRemoteSFUServer{
-		auth:               authVerifier,
-		requireAuth:        true,
-		apis:               make([]*webrtc.API, shardCount),
-		muxes:              make([]ice.UDPMux, 0, shardCount),
-		muxByShard:         make([]ice.UDPMux, shardCount),
-		settingsByShard:    make([]webrtc.SettingEngine, shardCount),
-		publishers:         make(map[string]m7hRemotePublisherState, 3000),
-		viewers:            make(map[string]viewerEndpoint, 3000),
-		maxPublishers:      limits.MaxPublishers,
-		maxSubscribers:     limits.MaxSubscribers,
-		maxRoomPublishers:  maxRoomPublishers,
-		maxRoomSubscribers: maxRoomSubscribers,
+		auth:                    authVerifier,
+		requireAuth:             true,
+		apis:                    make([]*webrtc.API, shardCount),
+		muxes:                   make([]ice.UDPMux, 0, shardCount),
+		muxByShard:              make([]ice.UDPMux, shardCount),
+		settingsByShard:         make([]webrtc.SettingEngine, shardCount),
+		publishers:              make(map[string]m7hRemotePublisherState, 3000),
+		viewers:                 make(map[string]viewerEndpoint, 3000),
+		maxPublishers:           limits.MaxPublishers,
+		maxSubscribers:          limits.MaxSubscribers,
+		maxRoomPublishers:       maxRoomPublishers,
+		maxRoomSubscribers:      maxRoomSubscribers,
+		allowTestFaultInjection: allowTestFaultInjection,
 	}
 	defer func() {
 		if closeErr := server.closeRooms(); closeErr != nil {
@@ -9140,6 +9266,58 @@ func (server *m7hRemoteSFUServer) handleViewer(token string) http.HandlerFunc {
 	}
 }
 
+func (server *m7hRemoteSFUServer) handleTestFaultInjection(token string) http.HandlerFunc {
+	root := server
+	return func(w http.ResponseWriter, r *http.Request) {
+		server := root
+		if !server.authorized(w, r, token) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeM7HJSONError(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
+			return
+		}
+		if !server.allowTestFaultInjection {
+			writeM7HJSONError(w, http.StatusForbidden, errors.New("test-only RTP fault injection is disabled"))
+			return
+		}
+		var request m7hRemoteFaultInjectionRequest
+		if err := decodeM7HJSON(w, r, &request); err != nil {
+			writeM7HJSONError(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(request.ViewerID) == "" {
+			writeM7HJSONError(w, http.StatusBadRequest, errors.New("viewer identity is required"))
+			return
+		}
+		scoped, releaseRoom, err := server.acquireRoom(request.RoomID)
+		if err != nil {
+			writeRoomScopeError(w, err)
+			return
+		}
+		defer releaseRoom()
+		server = scoped
+		server.stateOps.RLock()
+		defer server.stateOps.RUnlock()
+		server.mu.RLock()
+		viewer, exists := server.viewers[request.ViewerID]
+		server.mu.RUnlock()
+		if !exists {
+			writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("viewer %s is not registered", request.ViewerID))
+			return
+		}
+		if _, exists := server.router.subscriptionRTPForwarding(viewer.id, viewer.key); !exists {
+			writeM7HJSONError(w, http.StatusConflict, fmt.Errorf("viewer %s has no active track subscription", request.ViewerID))
+			return
+		}
+		server.router.SetFaultInjector(request.ViewerID, newFaultInjector().DropOrdinal(1))
+		fmt.Fprintf(os.Stderr, "m7h test fault injection armed: viewer=%s track=%s drop=second-egress-write\n",
+			request.ViewerID, viewer.key.TrackID)
+		writeM7HJSON(w, http.StatusOK, m7hRemoteFaultInjectionResponse{Armed: true})
+	}
+}
+
 func clientSocketReadBufferBytesValue() int {
 	value, _ := strconv.Atoi(clientSocketReadBufferSize)
 	return value
@@ -9199,11 +9377,20 @@ func (server *m7hRemoteSFUServer) handleStats(token string) http.HandlerFunc {
 		}
 		feedbackStarted := time.Now()
 		feedback := make(map[string]sfuFeedbackCounts, len(viewers))
+		forwarding := make(map[string]sfuRTPForwardingSnapshot, len(viewers))
 		for _, viewer := range viewers {
 			if r.Context().Err() != nil {
 				return
 			}
 			feedback[viewer.id] = server.router.subscriptionFeedback(viewer.id, viewer.key)
+			path, exists := server.router.subscriptionRTPForwarding(viewer.id, viewer.key)
+			if !exists {
+				writeM7HJSONError(w, http.StatusInternalServerError,
+					fmt.Errorf("viewer %s subscription for track %s is missing", viewer.id, viewer.key.TrackID))
+				return
+			}
+			path.RoomID = server.roomID
+			forwarding[viewer.id] = path
 		}
 		fmt.Fprintf(os.Stderr, "m7h SFU stats request: phase=feedback-snapshot at=%s elapsedMs=%d viewers=%d contextErr=%v\n",
 			time.Now().Format(time.RFC3339Nano), time.Since(feedbackStarted).Milliseconds(), len(viewers), r.Context().Err())
@@ -9241,6 +9428,7 @@ func (server *m7hRemoteSFUServer) handleStats(token string) http.HandlerFunc {
 		}
 		stats := m7hRemoteSFUStats{
 			FeedbackByViewer:            feedback,
+			ForwardingByViewer:          forwarding,
 			ICECandidatePairsByViewer:   candidatePairs,
 			RTPQueueDrops:               server.router.rtpQueueDropped.Load(),
 			RTPIntentionalShed:          server.router.rtpIntentionalShed.Load(),
@@ -9568,11 +9756,9 @@ func (r *sfuRouter) writePrometheusMetrics(w io.Writer) error {
 
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
-	cpuSample := []runtimemetrics.Sample{{Name: "/cpu/classes/total:cpu-seconds"}}
-	runtimemetrics.Read(cpuSample)
-	var cpuSeconds float64
-	if cpuSample[0].Value.Kind() == runtimemetrics.KindFloat64 {
-		cpuSeconds = cpuSample[0].Value.Float64()
+	cpuSeconds, err := m7hProcessCPUSeconds()
+	if err != nil {
+		return fmt.Errorf("read process CPU usage for metrics: %w", err)
 	}
 
 	var output strings.Builder
@@ -9651,7 +9837,7 @@ func (r *sfuRouter) writePrometheusMetrics(w io.Writer) error {
 	fmt.Fprintf(&output, "# TYPE go_memstats_heap_alloc_bytes gauge\ngo_memstats_heap_alloc_bytes %d\n", memory.HeapAlloc)
 	fmt.Fprintf(&output, "# TYPE go_memstats_sys_bytes gauge\ngo_memstats_sys_bytes %d\n", memory.Sys)
 	fmt.Fprintf(&output, "# TYPE go_goroutines gauge\ngo_goroutines %d\n", runtime.NumGoroutine())
-	_, err := io.WriteString(w, output.String())
+	_, err = io.WriteString(w, output.String())
 	return err
 }
 
@@ -10233,6 +10419,7 @@ func (s *sfuSubscription) writeRTP(packet *rtp.Packet) (bool, error) {
 		s.faultInjector.delayWrite()
 	}
 	if err := s.downTrack.WriteRTP(packet); err != nil {
+		s.rtpWriteFailed.Add(1)
 		return false, err
 	}
 	s.rtpWriteSucceeded.Add(1)
@@ -10257,11 +10444,17 @@ func (s *sfuSubscription) enqueueRTP(packet *rtp.Packet, l packetLayer, enqueued
 		enqueuedAt: enqueuedAt,
 		layer:      l,
 	}
-	select {
-	case s.rtpQueue <- queued:
-		s.rtpQueueEnqueued.Add(1)
-		return false, nil
-	default:
+	queueLimit := cap(s.rtpQueue)
+	if configured := int(s.rtpQueueLimit.Load()); configured > 0 && configured < queueLimit {
+		queueLimit = configured
+	}
+	if len(s.rtpQueue) < queueLimit {
+		select {
+		case s.rtpQueue <- queued:
+			s.rtpQueueEnqueued.Add(1)
+			return false, nil
+		default:
+		}
 	}
 	// Queue is full. Layer 2 goes first: a delta arriving at a full
 	// queue is shed at once — it never evicts a base/keyframe packet.
@@ -10917,6 +11110,7 @@ func (r *sfuRouter) nackWorker(subscription *sfuSubscription) {
 }
 
 func (r *sfuRouter) forwardQueuedRTP(subscription *sfuSubscription, queued queuedRTP) {
+	subscription.rtpQueueDequeued.Add(1)
 	// FIX 23a: record the nackWorker queue WAIT (enqueue->dequeue).
 	// The forward histogram only measures dequeue->write (mean 1.35 ms
 	// in runs 147/149), so the systematic ~112 ms p50 frame latency is
@@ -11919,6 +12113,16 @@ func runLocalM7HProof(
 	duration time.Duration,
 	pairCount int,
 ) (sfuProofResult, error) {
+	return runLocalM7HProofWithSFUStarter(ctx, videoFrames, duration, pairCount, startM7HRemoteSFU)
+}
+
+func runLocalM7HProofWithSFUStarter(
+	ctx context.Context,
+	videoFrames []media.Sample,
+	duration time.Duration,
+	pairCount int,
+	startSFU func(context.Context) (*m7hRemoteSFUClient, error),
+) (sfuProofResult, error) {
 	if duration < MinDuration {
 		return sfuProofResult{}, fmt.Errorf("M7-H duration must be at least %s", MinDuration)
 	}
@@ -11944,9 +12148,10 @@ func runLocalM7HProof(
 		// M7-H acceptance is 5 fps, same as M6-H. The interval comes
 		// from -frame-rate via proofVideoInterval(); the historical
 		// 200 ms keeps the load comparable with the M0–M6 ladder.
-		videoInterval: proofVideoInterval(),
+		videoInterval:                proofVideoInterval(),
+		dropFirstEgressPacketForTest: true,
 	}
-	remoteSFU, err := startM7HRemoteSFU(ctx)
+	remoteSFU, err := startSFU(ctx)
 	if err != nil {
 		return sfuProofResult{}, err
 	}
@@ -12891,6 +13096,7 @@ func runLocalSFUCascadeProof(
 	); err != nil {
 		return result, err
 	}
+	childRouter.SetFaultInjector(viewerID, newFaultInjector().DropOrdinal(1))
 
 	sendTicker := time.NewTicker(100 * time.Millisecond)
 	sendTimer := time.NewTimer(duration)
@@ -12947,7 +13153,9 @@ sendFrames:
 		result.NACKReceived = childFeedback.NACKReceived
 		result.NACKForwarded = childFeedback.NACKForwarded
 		result.NACKRetransmitted = childFeedback.NACKRetransmitted
-		result.NACKRetransmissionSeenByView = capture.duplicatePackets(trackID) > 0
+		recoveredSequences := capture.recoveredSequencesSnapshot(trackID)
+		nackedSequences := capture.nackSequencesSentSnapshot(trackID)
+		result.NACKRetransmissionSeenByView = capture.recoveredPackets(trackID) > 0
 		result.PLIForwarded = parentFeedback.PLIForwarded
 		result.FIRForwarded = parentFeedback.FIRForwarded
 		result.PLIReachedPublisher = sourcePLI.Load() > 0 && sourcePLIMatched.Load() > 0
@@ -12959,9 +13167,12 @@ sendFrames:
 		trackIsolation := relayTrackCount.Load() == 1 &&
 			len(result.RelayTrackIDs) == 1 && result.RelayTrackIDs[0] == trackID &&
 			len(result.ViewerTrackIDs) == 1 && result.ViewerTrackIDs[0] == trackID
+		forwarding, hasForwarding := childRouter.subscriptionRTPForwarding(viewerID, relayKey)
 		if childFeedback.NACKReceived > 0 &&
 			childFeedback.NACKForwarded > 0 &&
 			childFeedback.NACKRetransmitted > 0 &&
+			hasForwarding &&
+			hasNACKRecoverySequences(forwarding.FaultDroppedSequences, nackedSequences, recoveredSequences) &&
 			result.PLIForwarded > 0 &&
 			result.FIRForwarded > 0 &&
 			result.PLIReachedPublisher &&
@@ -12975,10 +13186,12 @@ sendFrames:
 			return result, asyncErr
 		case <-feedbackCtx.Done():
 			return result, fmt.Errorf(
-				"cascade feedback gate incomplete: child=%+v parent=%+v duplicatePackets=%d sourcePLI=%d sourceFIR=%d",
+				"cascade feedback gate incomplete: child=%+v parent=%+v dropped=%v nacked=%v recovered=%v sourcePLI=%d sourceFIR=%d",
 				childFeedback,
 				parentFeedback,
-				capture.duplicatePackets(trackID),
+				forwarding.FaultDroppedSequences,
+				nackedSequences,
+				recoveredSequences,
 				sourcePLI.Load(),
 				sourceFIR.Load(),
 			)
@@ -13483,6 +13696,20 @@ func runLocalSFUProofWithConfig(
 	routerViewerAPIs := make([]*webrtc.API, routerMuxCount)
 	routerAPIByPublisher := make(map[string]*webrtc.API, len(publishers))
 	var router *sfuRouter
+	// Viewer clients need a per-peer UDP socket. In the split-process M7-H
+	// path, publisher and viewer clients can target the same SFU shard
+	// address; sharing the publisher mux would make Pion's address-based
+	// demultiplexing ambiguous.
+	if clientSocketReadMode == "disabled" {
+		clientLightSettings, _, settingsErr := loopbackSettings(false, 0)
+		if settingsErr != nil {
+			return sfuProofResult{}, settingsErr
+		}
+		clientViewerLightAPI, err = newLocalSFULightAPI(clientLightSettings)
+		if err != nil {
+			return sfuProofResult{}, err
+		}
+	}
 	if config.remoteSFU == nil {
 		for index, publisherID := range publishers {
 			shard := index % routerMuxCount
@@ -13532,19 +13759,6 @@ func runLocalSFUProofWithConfig(
 			}
 			routerAPIByPublisher[publisherID] = routerAPIs[shard]
 			routerShardByPublisher[publisherID] = shard
-		}
-		// FIX 2c: one light API (no NACK generator, no NACK responder)
-		// for the viewer clientPeers, built on per-PC settings (no
-		// shared UDP mux). See the FIX 2c note at the declaration.
-		if clientSocketReadMode == "disabled" {
-			clientLightSettings, _, settingsErr := loopbackSettings(false, 0)
-			if settingsErr != nil {
-				return sfuProofResult{}, settingsErr
-			}
-			clientViewerLightAPI, err = newLocalSFULightAPI(clientLightSettings)
-			if err != nil {
-				return sfuProofResult{}, err
-			}
 		}
 		if config.localRouter != nil {
 			router = config.localRouter
@@ -13746,6 +13960,9 @@ func runLocalSFUProofWithConfig(
 		viewerID := fmt.Sprintf("hami-sfu-viewer-%d", index+1)
 		if router == nil {
 			viewerClientAPI := clientAPI
+			if clientViewerLightAPI != nil {
+				viewerClientAPI = clientViewerLightAPI
+			}
 			var socketConn *packetReadCountingConn
 			if clientSocketReadMode == "enabled" {
 				socketMux, muxErr := newSinglePeerUDPMux()
@@ -14029,6 +14246,14 @@ func runLocalSFUProofWithConfig(
 			return sfuProofResult{}, fmt.Errorf("negotiate remote viewer pairs: %w", err)
 		}
 		unauthorizedSubscriptionDenied = unauthorizedDenied[remoteViewerPairs[0].viewerID]
+		if config.dropFirstEgressPacketForTest {
+			armCtx, cancel := context.WithTimeout(ctx, peerPairNegotiationTimeout)
+			err := config.remoteSFU.armFirstEgressDropForTest(armCtx, remoteViewerPairs[0].viewerID)
+			cancel()
+			if err != nil {
+				return sfuProofResult{}, fmt.Errorf("arm remote viewer loss injection: %w", err)
+			}
+		}
 	} else if err := negotiateLoopbackPairsBounded(ctx, viewerPairs, peerNegotiationConcurrency); err != nil {
 		return sfuProofResult{}, fmt.Errorf("negotiate viewer pairs: %w", err)
 	}
@@ -14798,16 +15023,32 @@ func runLocalSFUProofWithConfig(
 			len(trackIDsReceived) == 1 &&
 			trackIDsReceived[0] == viewer.key.TrackID
 		viewerResult := sfuViewerResult{
-			ViewerID:         viewer.id,
-			RequestedTrackID: viewer.key.TrackID,
-			ReceivedTrackIDs: trackIDsReceived,
-			Received:         snapshot,
+			ViewerID:               viewer.id,
+			RequestedTrackID:       viewer.key.TrackID,
+			ReceivedTrackIDs:       trackIDsReceived,
+			ReceivedStreamIDs:      viewer.capture.streamIDsSnapshot(),
+			Received:               snapshot,
+			NACKSequences:          viewer.capture.nackSequencesSentSnapshot(viewer.key.TrackID),
+			NACKRecoveredSequences: viewer.capture.recoveredSequencesSnapshot(viewer.key.TrackID),
 			RetransmittedPackets: viewer.capture.duplicatePackets(viewer.key.TrackID) +
 				viewer.capture.recoveredPackets(viewer.key.TrackID),
 			NACKSequencesSent: viewer.capture.nackSequencesSent.Load(),
 			NACKPacketsSent:   viewer.capture.nackPacketsSent.Load(),
 			PeerConnection:    viewer.client.ConnectionState().String(),
 			OnlyRequested:     onlyRequested,
+		}
+		if router != nil {
+			path, exists := router.subscriptionRTPForwarding(viewer.id, viewer.key)
+			if !exists {
+				return sfuProofResult{}, fmt.Errorf("viewer %s subscription forwarding stats are missing", viewer.id)
+			}
+			viewerResult.RTPForwarding = path
+		} else {
+			path, exists := remoteStats.ForwardingByViewer[viewer.id]
+			if !exists {
+				return sfuProofResult{}, fmt.Errorf("viewer %s remote subscription forwarding stats are missing", viewer.id)
+			}
+			viewerResult.RTPForwarding = path
 		}
 		if config.exerciseRTCP {
 			if router != nil {
@@ -14975,15 +15216,14 @@ func runLocalSFUProofWithConfig(
 		if config.exerciseRTCP {
 			if viewer.FeedbackForwarded.NACKForwarded == 0 ||
 				viewer.FeedbackForwarded.NACKReceived == 0 ||
-				viewer.FeedbackForwarded.NACKRetransmitted == 0 ||
 				viewer.FeedbackForwarded.PLIForwarded == 0 ||
 				viewer.FeedbackForwarded.FIRForwarded == 0 {
 				return sfuProofResult{}, fmt.Errorf("viewer %s RTCP feedback was not fully forwarded", viewer.ViewerID)
 			}
-			if viewer.RetransmittedPackets == 0 {
-				return sfuProofResult{}, fmt.Errorf("viewer %s did not receive a NACK retransmission", viewer.ViewerID)
-			}
 		}
+	}
+	if config.exerciseRTCP && !sfuProofHasNACKRecovery(result.Viewers) {
+		return sfuProofResult{}, errors.New("M7-H did not recover an actually dropped RTP sequence after viewer NACK")
 	}
 	return result, nil
 }
@@ -15075,14 +15315,17 @@ func newSFUViewerCapture(
 	measureReadTiming bool,
 ) *sfuViewerCapture {
 	capture := &sfuViewerCapture{
-		tracks:          make(map[string]*streamCounter),
-		sequenceCounts:  make(map[string]map[uint16]uint64),
-		duplicates:      make(map[string]uint64),
-		recovered:       make(map[string]uint64),
-		latencyClock:    clock,
-		latencyRecorder: recorder,
-		errors:          make(chan error, 8),
-		received:        make(chan struct{}, 64),
+		tracks:                   make(map[string]*streamCounter),
+		streamIDs:                make(map[string]string),
+		sequenceCounts:           make(map[string]map[uint16]uint64),
+		duplicates:               make(map[string]uint64),
+		recovered:                make(map[string]uint64),
+		recoveredSequences:       make(map[string][]uint16),
+		nackSequencesSentByTrack: make(map[string][]uint16),
+		latencyClock:             clock,
+		latencyRecorder:          recorder,
+		errors:                   make(chan error, 8),
+		received:                 make(chan struct{}, 64),
 	}
 	if measureReadTiming {
 		capture.readTiming = &m7hRTPReadTiming{}
@@ -15105,6 +15348,7 @@ func newSFUViewerCapture(
 			return
 		}
 		capture.tracks[track.ID()] = counter
+		capture.streamIDs[track.ID()] = track.StreamID()
 		capture.sequenceCounts[track.ID()] = make(map[uint16]uint64)
 		capture.mu.Unlock()
 		// FIX 31: mid-run NACK recovery, video only. The viewer
@@ -15130,6 +15374,7 @@ func newSFUViewerCapture(
 						if err := writeViewerNACK(peer, job.snapshot, job.sequences); err != nil {
 							capture.nackSendErrors.Add(1)
 						} else {
+							capture.recordNACKSequences(track.ID(), job.sequences)
 							capture.nackSequencesSent.Add(uint64(len(job.sequences)))
 							capture.nackPacketsSent.Add(1)
 						}
@@ -15180,6 +15425,10 @@ func newSFUViewerCapture(
 					if recovered {
 						capture.mu.Lock()
 						capture.recovered[track.ID()]++
+						capture.recoveredSequences[track.ID()] = append(
+							capture.recoveredSequences[track.ID()],
+							packet.SequenceNumber,
+						)
 						capture.mu.Unlock()
 					}
 					if len(nackBatch) != 0 {
@@ -16108,6 +16357,34 @@ func (c *sfuViewerCapture) trackIDs() []string {
 	return ids
 }
 
+func (c *sfuViewerCapture) streamIDsSnapshot() map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ids := make(map[string]string, len(c.streamIDs))
+	for trackID, streamID := range c.streamIDs {
+		ids[trackID] = streamID
+	}
+	return ids
+}
+
+func (c *sfuViewerCapture) recordNACKSequences(trackID string, sequences []uint16) {
+	c.mu.Lock()
+	c.nackSequencesSentByTrack[trackID] = append(c.nackSequencesSentByTrack[trackID], sequences...)
+	c.mu.Unlock()
+}
+
+func (c *sfuViewerCapture) nackSequencesSentSnapshot(trackID string) []uint16 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]uint16(nil), c.nackSequencesSentByTrack[trackID]...)
+}
+
+func (c *sfuViewerCapture) recoveredSequencesSnapshot(trackID string) []uint16 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]uint16(nil), c.recoveredSequences[trackID]...)
+}
+
 func (c *sfuViewerCapture) duplicatePackets(trackID string) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -16138,10 +16415,10 @@ func (r *sfuRouter) subscriptionFeedback(viewerID string, key sfuTrackKey) sfuFe
 	return subscription.feedbackSnapshot()
 }
 
-func (r *sfuRouter) subscriptionPacketPath(
+func (r *sfuRouter) subscriptionRTPForwarding(
 	viewerID string,
 	key sfuTrackKey,
-) (uint64, uint64, uint64, uint64, uint16) {
+) (sfuRTPForwardingSnapshot, bool) {
 	r.mu.RLock()
 	viewer := r.viewers[viewerID]
 	var subscription *sfuSubscription
@@ -16151,13 +16428,94 @@ func (r *sfuRouter) subscriptionPacketPath(
 	source := r.tracks[key]
 	r.mu.RUnlock()
 	if subscription == nil || source == nil {
-		return 0, 0, 0, 0, 0
+		return sfuRTPForwardingSnapshot{}, false
 	}
-	return source.rtpPacketsRead.Load(),
-		subscription.rtpQueueEnqueued.Load(),
-		subscription.rtpQueueDropped.Load(),
-		subscription.rtpWriteSucceeded.Load(),
-		source.latestSequence()
+	subscription.mu.RLock()
+	injector := subscription.faultInjector
+	subscription.mu.RUnlock()
+	var writeDelayNanos uint64
+	if injector != nil {
+		writeDelayNanos = uint64(injector.writeDelayNanos.Load())
+	}
+	streamID := ""
+	if source.remote != nil {
+		streamID = source.remote.StreamID()
+	}
+	return sfuRTPForwardingSnapshot{
+		PublisherID:           source.key.PublisherID,
+		TrackID:               source.key.TrackID,
+		StreamID:              streamID,
+		Active:                subscription.isActive(),
+		SourcePacketsRead:     source.rtpPacketsRead.Load(),
+		QueueEnqueued:         subscription.rtpQueueEnqueued.Load(),
+		QueueDequeued:         subscription.rtpQueueDequeued.Load(),
+		QueueDropped:          subscription.rtpQueueDropped.Load(),
+		QueueDepth:            len(subscription.rtpQueue),
+		QueueCapacity:         cap(subscription.rtpQueue),
+		QueueLimit:            int(subscription.rtpQueueLimit.Load()),
+		WriteSucceeded:        subscription.rtpWriteSucceeded.Load(),
+		WriteErrors:           subscription.rtpWriteFailed.Load(),
+		WriteDelayNanos:       writeDelayNanos,
+		LastSequence:          source.latestSequence(),
+		FaultDroppedSequences: injector.droppedSequencesSnapshot(),
+	}, true
+}
+
+func (r *sfuRouter) updateManagedSubscriberControl(
+	viewerID string,
+	key sfuTrackKey,
+	queueLimit *int,
+	writeDelay *time.Duration,
+) (sfuRTPForwardingSnapshot, error) {
+	if queueLimit != nil && *queueLimit < 0 {
+		return sfuRTPForwardingSnapshot{}, errors.New("queue limit cannot be negative")
+	}
+	if writeDelay != nil && (*writeDelay < 0 || *writeDelay > 100*time.Millisecond) {
+		return sfuRTPForwardingSnapshot{}, errors.New("managed slow-consumer delay must be between 0 and 100ms")
+	}
+	r.mu.Lock()
+	viewer := r.viewers[viewerID]
+	var subscription *sfuSubscription
+	if viewer != nil {
+		subscription = viewer.subscriptions[key]
+	}
+	source := r.tracks[key]
+	if subscription == nil || source == nil {
+		r.mu.Unlock()
+		return sfuRTPForwardingSnapshot{}, errors.New("viewer track subscription is not active")
+	}
+	if queueLimit != nil {
+		if *queueLimit > cap(subscription.rtpQueue) {
+			r.mu.Unlock()
+			return sfuRTPForwardingSnapshot{}, fmt.Errorf("queue limit must be between 0 and %d", cap(subscription.rtpQueue))
+		}
+		subscription.rtpQueueLimit.Store(int64(*queueLimit))
+	}
+	if writeDelay != nil {
+		subscription.mu.Lock()
+		if *writeDelay == 0 {
+			subscription.faultInjector = nil
+			delete(r.faultInjectors, viewerID)
+		} else {
+			injector := subscription.faultInjector
+			if injector == nil {
+				injector = newFaultInjector()
+				subscription.faultInjector = injector
+				if r.faultInjectors == nil {
+					r.faultInjectors = make(map[string]*faultInjector)
+				}
+				r.faultInjectors[viewerID] = injector
+			}
+			injector.SetWriteDelay(*writeDelay)
+		}
+		subscription.mu.Unlock()
+	}
+	r.mu.Unlock()
+	snapshot, ok := r.subscriptionRTPForwarding(viewerID, key)
+	if !ok {
+		return sfuRTPForwardingSnapshot{}, errors.New("viewer track subscription disappeared during control update")
+	}
+	return snapshot, nil
 }
 
 func (r *sfuRouter) viewerPeer(viewerID string) *webrtc.PeerConnection {
@@ -16389,11 +16747,7 @@ func sendViewerFeedback(peer *webrtc.PeerConnection, received streamSnapshot) (u
 	if err := peer.WriteRTCP(controlPackets); err != nil {
 		return 0, err
 	}
-	if err := writeViewerNACK(peer, received, []uint16{
-		received.FirstSequenceNumber,
-		received.LastSequenceNumber,
-		missingSequence,
-	}); err != nil {
+	if err := writeViewerNACK(peer, received, []uint16{missingSequence}); err != nil {
 		return 0, err
 	}
 	return missingSequence, nil
@@ -16910,8 +17264,8 @@ func logViewerRTPPathDiagnosis(router *sfuRouter, viewers []viewerEndpoint, fail
 		if viewer.id != failed.id {
 			continue
 		}
-		sourceRead, queued, queueDropped, writeSucceeded, sourceLastSequence :=
-			router.subscriptionPacketPath(viewer.id, viewer.key)
+		path, pathExists := router.subscriptionRTPForwarding(viewer.id, viewer.key)
+		sourceLastSequence := path.LastSequence
 		received, exists := viewer.capture.snapshot(viewer.key.TrackID)
 		serverPeerStats := "missing"
 		if peer := router.viewerPeer(viewer.id); peer != nil {
@@ -16953,13 +17307,17 @@ func logViewerRTPPathDiagnosis(router *sfuRouter, viewers []viewerEndpoint, fail
 		}
 		fmt.Fprintf(
 			os.Stderr,
-			"viewer RTP path: viewer=%s track=%s sourceRead=%d enqueued=%d queueDropped=%d writeSucceeded=%d remoteReceived=%d routerSocketWrites=%d routerSocketWriteSTUN=%d routerSocketWriteNonSTUN=%d routerSocketWriteBytes=%d routerSocketDestination=%s clientSocketLocalAddress=%s routerSocketWriteCounted=%t socketReadPackets=%d socketReadNonSTUN=%d socketReadSTUN=%d socketReadCounted=%t clientCandidatePairsLast=[%s] routerCandidatePairsLast=[%s] trackBound=%t sourceLastSeq=%d remoteLastSeq=%d clientPeerStats={%s} serverPeerStats={%s}\n",
+			"viewer RTP path: viewer=%s registered=%t publisher=%s track=%s sourceRead=%d enqueued=%d dequeued=%d queueDropped=%d writeSucceeded=%d writeErrors=%d remoteReceived=%d routerSocketWrites=%d routerSocketWriteSTUN=%d routerSocketWriteNonSTUN=%d routerSocketWriteBytes=%d routerSocketDestination=%s clientSocketLocalAddress=%s routerSocketWriteCounted=%t socketReadPackets=%d socketReadNonSTUN=%d socketReadSTUN=%d socketReadCounted=%t clientCandidatePairsLast=[%s] routerCandidatePairsLast=[%s] trackBound=%t sourceLastSeq=%d remoteLastSeq=%d clientPeerStats={%s} serverPeerStats={%s}\n",
 			viewer.id,
-			viewer.key.TrackID,
-			sourceRead,
-			queued,
-			queueDropped,
-			writeSucceeded,
+			pathExists,
+			path.PublisherID,
+			path.TrackID,
+			path.SourcePacketsRead,
+			path.QueueEnqueued,
+			path.QueueDequeued,
+			path.QueueDropped,
+			path.WriteSucceeded,
+			path.WriteErrors,
 			received.PacketsReceived,
 			routerSocketWrites,
 			routerSocketSTUNWrites,

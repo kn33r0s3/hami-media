@@ -42,6 +42,33 @@ One publisher, one viewer, on your own machine:
 
 You should see a short report saying the frames arrived. If it prints an error instead, see [troubleshooting.md](troubleshooting.md).
 
+## First browser stream (loopback)
+
+The built-in browser pages exercise the browser `serve` mode, not the
+simulated `pair` mode. From the repository root, build the binary and start a
+local-only server (macOS/Linux shell):
+
+```sh
+go build -trimpath -o hami-media .
+HAMI_SFU_HMAC_KEY="$(openssl rand -hex 32)" HAMI_SFU_ROOM=demo \
+  ./hami-media -mode serve -serve-listen 127.0.0.1:8080
+```
+
+In the same machine's browser, open
+`http://127.0.0.1:8080/examples/streamer.html` and
+`http://127.0.0.1:8080/examples/viewer.html`. Use room `demo`; choose distinct
+publisher and viewer IDs. Click **Go Live** and allow camera/microphone access,
+then click **Watch Room**. The pages request short-lived role-scoped tokens
+from the loopback-only `/browser-token` endpoint. Stop the server with Ctrl-C.
+
+This is a real browser-to-browser WebRTC path over loopback. It does not prove
+remote reachability, NAT/TURN behavior, sustained multi-room isolation, or
+production capacity. The example pages are not a supported SDK; see
+[SDK status](sdk.md). For remote clients, use HTTPS for the page/signaling and
+configure a reachable ICE address and UDP port range; an HTTPS tunnel alone
+does not carry media. See [configuration](configuration.md) and
+[share-demo limitations](share-demo.md).
+
 ## Run the tests
 
 ```sh

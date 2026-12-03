@@ -52,6 +52,39 @@ func TestSFUTokenMintVerifyRoundTrip(t *testing.T) {
 	}
 }
 
+func TestM7HRemoteSFUAuthKeyMatchesChildEnvironment(t *testing.T) {
+	harnessKey, keyText, err := newM7HSFUAuthKey()
+	if err != nil {
+		t.Fatalf("newM7HSFUAuthKey: %v", err)
+	}
+	var childKeyText string
+	for _, entry := range sfuChildEnv(keyText) {
+		if strings.HasPrefix(entry, "HAMI_SFU_HMAC_KEY=") {
+			childKeyText = strings.TrimPrefix(entry, "HAMI_SFU_HMAC_KEY=")
+			break
+		}
+	}
+	if childKeyText == "" {
+		t.Fatal("child environment has no HAMI_SFU_HMAC_KEY")
+	}
+
+	harnessVerifier, err := newSFUAuthVerifier(harnessKey, "default")
+	if err != nil {
+		t.Fatalf("new harness auth verifier: %v", err)
+	}
+	childVerifier, err := newSFUAuthVerifier([]byte(childKeyText), "default")
+	if err != nil {
+		t.Fatalf("new child auth verifier: %v", err)
+	}
+	token, err := harnessVerifier.mintSFUToken("default", "publisher-1", []string{sfuTokenRolePublish}, time.Minute)
+	if err != nil {
+		t.Fatalf("mint harness token: %v", err)
+	}
+	if _, err := childVerifier.verify(token, sfuTokenRolePublish); err != nil {
+		t.Fatalf("child rejected token minted by harness: %v", err)
+	}
+}
+
 func TestBrowserSFUTokenCarriesOnlyShortLivedTURNRESTCredentials(t *testing.T) {
 	verifier := testSFUAuthVerifier(t)
 	verifier.turnURL = "turn:turn.example.invalid:3478"

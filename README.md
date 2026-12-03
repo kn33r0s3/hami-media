@@ -27,10 +27,15 @@ and [docs/stop-rules.md](docs/stop-rules.md).
 
 - One room, many viewers. A publisher sends one video stream. The server copies it to every viewer.
 - It speaks WebRTC. Viewers watch in a normal browser. No plug-in is needed.
+- One server process can host multiple isolated rooms. Multi-room browser
+  media has synthetic-device coverage; sustained noisy-neighbour capacity is
+  not established.
 - It recovers lost frames. If a video packet is lost on the way, the server asks for it again.
 - It checks who you are. Publishers and viewers need a short-lived token. No token, no stream.
-- It works behind a home router too. A built-in TURN server relays video when a direct connection is blocked.
-- It measures itself. Every run reports how many frames arrived and how late they were.
+- It includes optional public ICE and standalone TURN components. Real NAT/TURN
+  deployment has not passed an end-to-end test.
+- It provides telemetry. Proof modes report frame delivery and latency; the
+  browser server exposes RTP and resource metrics.
 
 ## Try it in a browser (GitHub Codespaces)
 
@@ -63,30 +68,31 @@ This exercises a local simulated publisher/viewer path and prints its run report
 - Do not use Codespaces results as comparable capacity benchmarks for the reference machine.
 - Codespaces availability, quotas, and prebuild configuration depend on GitHub account and repository settings; check GitHub's current Codespaces documentation for applicable limits.
 
-## Run it in 5 minutes
+## Quickstart: real browser stream on this machine
 
-You need Go 1.24 or newer. macOS, Linux, and Windows all work.
+You need Go 1.26 or newer and OpenSSL. This starts one loopback-only server:
 
 ```sh
 git clone https://github.com/kn33r0s3/hami-media.git
 cd hami-media
-go build -o hami-media .
+go build -trimpath -o hami-media .
+HAMI_SFU_HMAC_KEY="$(openssl rand -hex 32)" HAMI_SFU_ROOM=demo \
+  ./hami-media -mode serve -serve-listen 127.0.0.1:8080
 ```
 
-Make a short test video (needs `ffmpeg`, any small clip works):
+Open these pages in the same machine's browser:
 
 ```sh
-ffmpeg -f lavfi -i testsrc=duration=3:size=640x360:rate=5 \
-  -c:v libx264 -f h264 test.h264
+http://127.0.0.1:8080/examples/streamer.html
+http://127.0.0.1:8080/examples/viewer.html
 ```
 
-Run one publisher and one viewer on your own machine:
-
-```sh
-./hami-media -mode pair -video-file test.h264 -duration 3s
-```
-
-If it works, you will see a short report that says the frames arrived. That is the whole proof: video went in one side and came out the other.
+Use room `demo`, click **Go Live** on the streamer page, allow camera/mic
+access, then click **Watch Room** on the viewer page. Both pages mint
+short-lived local tokens automatically. Press Ctrl-C in the terminal to stop
+the server. This verifies a real browser media path on loopback; it does not
+verify remote networking, NAT traversal, or production capacity. For the
+simulated Pion smoke test and more setup notes, see [Setup](docs/setup.md).
 
 Run the tests:
 
@@ -94,11 +100,17 @@ Run the tests:
 go test ./...
 ```
 
-## The auto capacity detector
+## Capacity and safety limits
 
-hami-media looks at your machine before it runs a big stream. It reads memory pressure, used swap, free memory, and free disk. If the machine is not healthy enough, it refuses to start the run instead of failing halfway through. While a run is going, a watchdog keeps watching and stops the run if the machine runs out of room.
+Scale-proof modes check host health before a large run and stop if resource
+budgets are exceeded. Their auto-capacity detector uses measured proof anchors;
+that recommendation is not a production deployment capacity guarantee.
 
-At server startup the detector also sets the limits for you. It takes the biggest audience ever measured (20 publishers, 8,000 viewers, six strict passes — T0, T1, T4, FINAL, verify-s005, stall-capture; REPORT.md §2.7) and scales it down for weaker machines by one rule: the smaller of cores/10 and RAM GiB/24. A stronger machine never gets more than the measured maximum — the coded maxima are still 20 publishers / 7,500 viewers until the derivation is re-run with the new 8,000 anchor. See what your machine gets with `./hami-media capacity`. You can always override it. See [docs/capacity.md](docs/capacity.md).
+The browser-facing `serve` mode currently defaults to 100 process-wide
+publishers, 500 subscribers, and 1,024 rooms; per-room participant limits
+inherit the process limits unless configured. These are admission ceilings,
+not measured safe capacity. See [docs/configuration.md](docs/configuration.md)
+and [docs/capacity.md](docs/capacity.md).
 
 ## How to override limits
 
@@ -120,22 +132,26 @@ Flags beat the detector. The main ones:
   -max-heap-bytes 4000000000 -duration 65s
 ```
 
-Hard caps in the code: 500 viewers per publisher, 10,000 viewers total, and a delivered-frame p99 latency of 150 ms. See [docs/configuration.md](docs/configuration.md) for every flag and setting.
+The scale-proof harness has separate limits, including a 500-viewer-per-
+publisher cap, 10,000 total viewers, and a 150 ms delivered-frame p99 gate.
+They do not describe the browser `serve` defaults. See
+[docs/configuration.md](docs/configuration.md) for every flag and setting.
 
 ## Use it in your own code
 
-Today hami-media is a program you run, not a library you import. That is deliberate for this first release: the server core still lives in one `package main` (see [Known limits](#known-limits)). You use it in three ways:
+Today hami-media is a program you run, not a library you import. The
+server-facing browser pages are examples, not a supported client SDK. You can:
 
-1. **Run the binary.** Build it and run the modes above. This is the supported path.
-2. **Talk to its HTTP API.** The server has endpoints for health, publish, view, stats, and shutdown. They all need a Bearer token plus a per-client token. See [docs/api-auth.md](docs/api-auth.md).
-3. **Run its TURN server.** `./hami-media -mode turn-server` relays video for viewers behind strict routers. See [docs/turn.md](docs/turn.md).
+1. **Run the browser `serve` mode** for the built-in loopback demo. See the
+   [browser quickstart](docs/setup.md#first-browser-stream-loopback).
+2. **Use the internal M7-H signaling API only for its proof harness.** It is
+   not a supported public SDK or integration gateway; the browser `serve` mode
+   has a separate HMAC-token contract. See [API and auth](docs/api-auth.md).
+3. **Run the optional TURN relay.** Its real-NAT browser path remains
+   unverified; see [TURN](docs/turn.md).
 
-Client SDKs (JavaScript/TypeScript, Kotlin/Java, Swift, Dart,
-React Native) are planned, not built. The API contract they will
-target is documented in [docs/integration.md](docs/integration.md)
-from the actual endpoints in the code — the hami-media serve
-path and the hami-sfu `/api/publish`, `/api/subscribe`,
-`/api/rooms` endpoints.
+JavaScript/TypeScript, Kotlin/Java, Swift, Dart, and React Native
+client SDKs are not supported or implemented.
 
 Splitting the server core into an importable Go package is planned work. It is listed under [Known limits](#known-limits).
 
@@ -153,6 +169,8 @@ Splitting the server core into an importable Go package is planned work. It is l
 - [Run a load test](docs/load-test.md) — build, run, and keep evidence with one command.
 - [Configuration](docs/configuration.md) — every flag and setting.
 - [Capacity](docs/capacity.md) — measured limits, and the detector.
+- [Cost comparison](docs/cost-comparison.md) — an explicit LiveKit Cloud
+  scenario and why Hami's cost advantage is not yet measurable.
 - [API and auth](docs/api-auth.md) — endpoints and tokens.
 - [TURN](docs/turn.md) — relaying for viewers behind strict routers.
 - [Troubleshooting](docs/troubleshooting.md) — common failures.
@@ -163,7 +181,10 @@ Splitting the server core into an importable Go package is planned work. It is l
 
 - **No library package yet.** The server core is one `package main`. A split into an importable package with a thin command is the next structural job. It was left out of this release on purpose: a second change to the same files is landing now, and the split must be done against the finished files, not a snapshot.
 - **The detector only knows what was measured.** Its recommendation comes from the anchor table (20 x 5,000, 20 x 6,000, 20 x 7,000, 20 x 7,200, 20 x 7,500 and 20 x 8,000 passed; 20 x 10,000 failed at the Mac loopback wall). A pending 10 x 6,000 row is not used until its measurement lands. See [docs/capacity.md](docs/capacity.md).
-- **One room per server process.** That is the design, not a bug.
+- **Production multi-room capacity is unknown.** Room isolation has
+  synthetic-browser coverage and one bounded local Pion overload test, but
+  sustained remote-network noisy-neighbour load and production-safe room
+  limits have not been measured.
 - **10,000 viewers is a measured wall on one Mac.** At 20 publishers x 10,000 viewers the macOS loopback path itself runs out, not this code. See [docs/capacity.md](docs/capacity.md).
 
 ## Where to get help

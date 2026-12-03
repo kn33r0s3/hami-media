@@ -25,6 +25,7 @@ func newM7HSFUMux(server *m7hRemoteSFUServer, token string, overrides m7hSFURout
 	register("/publisher", server.handlePublisher(token))
 	register("/publisher/ready", server.handlePublisherReady(token))
 	register("/viewer", server.handleViewer(token))
+	register("/viewer/fault-injection", server.handleTestFaultInjection(token))
 	register("/stats", server.handleStats(token))
 	register("/receive-stats", server.handleReceiveStats(token))
 	register("/heap-profile", server.handleHeapProfile(token))
@@ -54,7 +55,7 @@ func newM7HSFUMux(server *m7hRemoteSFUServer, token string, overrides m7hSFURout
 }
 
 var m7HSFURoutePaths = []string{
-	"/health", "/publisher", "/publisher/ready", "/viewer", "/stats",
+	"/health", "/publisher", "/publisher/ready", "/viewer", "/viewer/fault-injection", "/stats",
 	"/receive-stats", "/heap-profile", "/goroutine-profile", "/cpu-profile",
 	"/cleanup", "/shutdown", "/metrics",
 }

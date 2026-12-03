@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -398,6 +399,226 @@ func TestLocalSFURoutesAuthorizedStreamsAndRTCP(t *testing.T) {
 			t.Fatalf("publisher did not receive track-mapped NACK/PLI/FIR: %+v", feedback)
 		}
 	}
+}
+
+func TestM7HRemoteSFUChildProcess(t *testing.T) {
+	if os.Getenv("HAMI_M7H_SFU_TEST_PROCESS") != "1" {
+		return
+	}
+	token, err := readM7HSFUTokenFromFD()
+	if err != nil {
+		t.Fatalf("read M7-H SFU child token: %v", err)
+	}
+	limits := capacityLimits{MaxPublishers: 20, MaxSubscribers: 20}
+	if err := runM7HSFUServer(token, defaultGoMemoryLimitBytes, limits, 1, 20, 20, true); err != nil {
+		t.Fatalf("run M7-H SFU child process: %v", err)
+	}
+}
+
+func newM7HRemoteSFUTestCommand(
+	ctx context.Context,
+	executable string,
+	_ uint64,
+	keyText string,
+	listenerFile, tokenPipe *os.File,
+) *exec.Cmd {
+	command := exec.CommandContext(ctx, executable, "-test.run=^TestM7HRemoteSFUChildProcess$")
+	command.Env = append(sfuChildEnv(keyText), "HAMI_M7H_SFU_TEST_PROCESS=1")
+	command.ExtraFiles = []*os.File{listenerFile, tokenPipe}
+	return command
+}
+
+func TestSplitM7HPublisherViewerScaleReceivesRTP(t *testing.T) {
+	fixture, err := base64.StdEncoding.DecodeString(testH264AccessUnit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames, err := readH264Frames(bytes.NewReader(fixture))
+	if err != nil {
+		t.Fatalf("read embedded H.264 test frame: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	defer cancel()
+	remoteSFU, err := startM7HRemoteSFUWithCommand(ctx, newM7HRemoteSFUTestCommand)
+	if err != nil {
+		t.Fatalf("start split-process M7-H SFU: %v", err)
+	}
+	defer func() {
+		if err := remoteSFU.Close(); err != nil {
+			t.Errorf("close split-process M7-H SFU: %v", err)
+		}
+	}()
+
+	for _, pairCount := range []int{1, 2, 5, 10} {
+		t.Run(fmt.Sprintf("%d-publisher-viewer-pairs", pairCount), func(t *testing.T) {
+			tracks := make([]sfuTrackSpec, pairCount)
+			viewerTrackIndexes := make([]int, pairCount)
+			publisherByTrack := make(map[string]string, pairCount)
+			for index := range tracks {
+				tracks[index] = sfuTrackSpec{
+					publisherID: fmt.Sprintf("hami-m7h-regression-publisher-%02d-%02d", pairCount, index+1),
+					trackID:     fmt.Sprintf("stream-regression-%02d-%02d", pairCount, index+1),
+				}
+				publisherByTrack[tracks[index].trackID] = tracks[index].publisherID
+				viewerTrackIndexes[index] = index
+			}
+			result, err := runLocalSFUProofWithConfig(ctx, frames, 20*time.Second, sfuProofConfig{
+				proofID:            "m7h",
+				tracks:             tracks,
+				viewerTrackIndexes: viewerTrackIndexes,
+				measureLatency:     true,
+				videoInterval:      200 * time.Millisecond,
+				remoteSFU:          remoteSFU,
+			})
+			if err != nil {
+				t.Fatalf("run split-process M7-H proof: %v", err)
+			}
+			if !result.CleanupVerified {
+				t.Fatal("split-process M7-H proof did not verify cleanup")
+			}
+			if len(result.Viewers) != pairCount {
+				t.Fatalf("got %d viewers, want %d", len(result.Viewers), pairCount)
+			}
+			var totalPackets, totalBytes, totalFrames uint64
+			var totalSourceRead, totalEnqueued, totalDequeued, totalWritten uint64
+			for _, viewer := range result.Viewers {
+				if viewer.Received.PacketsReceived == 0 || !viewer.OnlyRequested {
+					t.Fatalf("viewer %s did not receive its requested RTP stream: %+v", viewer.ViewerID, viewer)
+				}
+				path := viewer.RTPForwarding
+				if path.RoomID != "default" ||
+					path.PublisherID != publisherByTrack[viewer.RequestedTrackID] ||
+					path.TrackID != viewer.RequestedTrackID ||
+					path.StreamID != viewer.RequestedTrackID ||
+					len(viewer.ReceivedStreamIDs) != 1 ||
+					viewer.ReceivedStreamIDs[viewer.RequestedTrackID] != path.StreamID {
+					t.Fatalf("viewer %s forwarding identity mismatch: requested=%s path=%+v receivedStreamIDs=%v",
+						viewer.ViewerID, viewer.RequestedTrackID, path, viewer.ReceivedStreamIDs)
+				}
+				if path.SourcePacketsRead == 0 || path.QueueEnqueued == 0 ||
+					path.QueueDequeued == 0 || path.WriteSucceeded == 0 {
+					t.Fatalf("viewer %s did not traverse every RTP forwarding boundary: %+v",
+						viewer.ViewerID, path)
+				}
+				if path.QueueDropped != 0 || path.WriteErrors != 0 {
+					t.Fatalf("viewer %s forwarding reported drops or write errors: %+v",
+						viewer.ViewerID, path)
+				}
+				t.Logf("forwarding path: room=%s publisher=%s track=%s stream=%s sourceRead=%d enqueued=%d dequeued=%d writesSucceeded=%d received=%d",
+					path.RoomID,
+					path.PublisherID,
+					path.TrackID,
+					path.StreamID,
+					path.SourcePacketsRead,
+					path.QueueEnqueued,
+					path.QueueDequeued,
+					path.WriteSucceeded,
+					viewer.Received.PacketsReceived,
+				)
+				totalPackets += viewer.Received.PacketsReceived
+				totalBytes += viewer.Received.BytesReceived
+				totalSourceRead += path.SourcePacketsRead
+				totalEnqueued += path.QueueEnqueued
+				totalDequeued += path.QueueDequeued
+				totalWritten += path.WriteSucceeded
+				if viewer.Latency != nil {
+					totalFrames += uint64(viewer.Latency.Frames)
+				}
+			}
+			t.Logf("split-process delivery: pairs=%d rtpPackets=%d rtpBytes=%d receivedFrames=%d sourceRead=%d enqueued=%d dequeued=%d writesSucceeded=%d",
+				pairCount, totalPackets, totalBytes, totalFrames, totalSourceRead, totalEnqueued, totalDequeued, totalWritten)
+		})
+	}
+}
+
+func TestSplitM7HM7HProofRecoversActualLossAndNoLossControlStaysQuiet(t *testing.T) {
+	fixture, err := base64.StdEncoding.DecodeString(testH264AccessUnit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames, err := readH264Frames(bytes.NewReader(fixture))
+	if err != nil {
+		t.Fatalf("read embedded H.264 test frame: %v", err)
+	}
+
+	startTestSFU := func(ctx context.Context) (*m7hRemoteSFUClient, error) {
+		return startM7HRemoteSFUWithCommand(ctx, newM7HRemoteSFUTestCommand)
+	}
+	controlCtx, cancelControl := context.WithTimeout(context.Background(), 30*time.Second)
+	controlSFU, err := startTestSFU(controlCtx)
+	if err != nil {
+		cancelControl()
+		t.Fatalf("start split-process no-loss control SFU: %v", err)
+	}
+	control, err := runLocalSFUProofWithConfig(controlCtx, frames, 5*time.Second, sfuProofConfig{
+		proofID: "m7h",
+		tracks: []sfuTrackSpec{{
+			publisherID: "hami-m7h-control-publisher",
+			trackID:     "stream-m7h-control",
+		}},
+		viewerTrackIndexes: []int{0},
+		measureLatency:     true,
+		videoInterval:      200 * time.Millisecond,
+		remoteSFU:          controlSFU,
+	})
+	if err != nil {
+		cancelControl()
+		t.Fatalf("run split-process no-loss control: %v", err)
+	}
+	if err := controlSFU.Close(); err != nil {
+		cancelControl()
+		t.Fatalf("close split-process no-loss control SFU: %v", err)
+	}
+	cancelControl()
+	if len(control.Viewers) != 1 {
+		t.Fatalf("no-loss control viewers = %d, want 1", len(control.Viewers))
+	}
+	controlViewer := control.Viewers[0]
+	if controlViewer.Received.PacketsReceived == 0 ||
+		len(controlViewer.RTPForwarding.FaultDroppedSequences) != 0 ||
+		len(controlViewer.NACKSequences) != 0 ||
+		len(controlViewer.NACKRecoveredSequences) != 0 ||
+		controlViewer.NACKPacketsSent != 0 {
+		t.Fatalf("no-loss control triggered loss recovery: %+v", controlViewer)
+	}
+
+	proofCtx, cancelProof := context.WithTimeout(context.Background(), 150*time.Second)
+	defer cancelProof()
+	result, err := runLocalM7HProofWithSFUStarter(
+		proofCtx,
+		frames,
+		MinDuration,
+		1,
+		startTestSFU,
+	)
+	if err != nil {
+		t.Fatalf("run 60-second split-process M7-H proof with deterministic loss: %v", err)
+	}
+	if len(result.Viewers) != 1 {
+		t.Fatalf("M7-H viewers = %d, want 1", len(result.Viewers))
+	}
+	viewer := result.Viewers[0]
+	if !sfuProofHasNACKRecovery(result.Viewers) {
+		t.Fatalf("M7-H proof did not NACK and recover its injected packet: %+v", viewer)
+	}
+	if len(viewer.RTPForwarding.FaultDroppedSequences) != 1 ||
+		len(viewer.NACKRecoveredSequences) != 1 ||
+		viewer.NACKPacketsSent == 0 ||
+		viewer.FeedbackForwarded.NACKReceived == 0 ||
+		viewer.FeedbackForwarded.NACKRetransmitted == 0 {
+		t.Fatalf("M7-H genuine-loss evidence incomplete: %+v", viewer)
+	}
+	if got, want := viewer.RTPForwarding.FaultDroppedSequences[0], viewer.NACKRecoveredSequences[0]; got != want {
+		t.Fatalf("recovered RTP sequence = %d, injected dropped sequence = %d", want, got)
+	}
+	t.Logf("split-process M7-H genuine-loss recovery: duration=%dms droppedAndRecoveredSequence=%d viewerRTP=%d NACKsSent=%d SFURetransmitted=%d",
+		result.MediaDurationMS,
+		viewer.NACKRecoveredSequences[0],
+		viewer.Received.PacketsReceived,
+		viewer.NACKPacketsSent,
+		viewer.FeedbackForwarded.NACKRetransmitted,
+	)
 }
 
 func TestLocalSFUCascadeRoutesRTCPAcrossWorkers(t *testing.T) {
@@ -1176,6 +1397,9 @@ func TestMeasurementPassAllowsIntentionalRTPSheddingButRejectsWriteErrors(t *tes
 				PLIForwarded:      1,
 				FIRForwarded:      1,
 			},
+			NACKSequences:          []uint16{7},
+			NACKRecoveredSequences: []uint16{7},
+			RTPForwarding:          sfuRTPForwardingSnapshot{FaultDroppedSequences: []uint16{7}},
 		}},
 	}
 	if !sfuMeasurementPass(result, 1, true) {
@@ -1220,6 +1444,9 @@ func TestSFUDissolveScoringUsesSyntheticDeliveredLatencyAndConfiguredLimits(t *t
 				PLIForwarded:      1,
 				FIRForwarded:      1,
 			},
+			NACKSequences:          []uint16{7},
+			NACKRecoveredSequences: []uint16{7},
+			RTPForwarding:          sfuRTPForwardingSnapshot{FaultDroppedSequences: []uint16{7}},
 		}},
 	}
 	applySFUDissolveMetrics(&result)
@@ -2065,9 +2292,35 @@ func TestPrometheusMetricsExposeForwardingAndResourceSignals(t *testing.T) {
 	router.rtpForwardNanos.Store(uint64(25 * time.Millisecond))
 	router.rtpForwardSamples.Store(12)
 
+	cpuBefore, err := m7hProcessCPUSeconds()
+	if err != nil {
+		t.Fatalf("read process CPU before metrics: %v", err)
+	}
 	var output strings.Builder
 	if err := router.writePrometheusMetrics(&output); err != nil {
 		t.Fatalf("write Prometheus metrics: %v", err)
+	}
+	cpuAfter, err := m7hProcessCPUSeconds()
+	if err != nil {
+		t.Fatalf("read process CPU after metrics: %v", err)
+	}
+	var reportedCPU float64
+	foundCPU := false
+	for _, line := range strings.Split(output.String(), "\n") {
+		if strings.HasPrefix(line, "hami_process_cpu_seconds_total ") {
+			if _, err := fmt.Sscanf(line, "hami_process_cpu_seconds_total %f", &reportedCPU); err != nil {
+				t.Fatalf("parse process CPU metric %q: %v", line, err)
+			}
+			foundCPU = true
+			break
+		}
+	}
+	if !foundCPU {
+		t.Fatal("Prometheus output omitted process CPU metric")
+	}
+	if reportedCPU < cpuBefore || reportedCPU > cpuAfter {
+		t.Fatalf("Prometheus process CPU seconds = %f, want within [%f, %f]",
+			reportedCPU, cpuBefore, cpuAfter)
 	}
 	for _, metric := range []string{
 		"hami_sfu_rtp_forward_seconds_sum",

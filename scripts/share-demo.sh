@@ -169,8 +169,15 @@ printf 'Streamer: %s/examples/streamer.html#token=%s\n\n' "$PUBLIC_URL" "$STREAM
 printf 'Viewer:   %s/examples/viewer.html#token=%s\n\n' "$PUBLIC_URL" "$VIEWER_TOKEN"
 printf 'Links expire in 30 minutes or when you stop this command (Ctrl-C).\n'
 printf 'Treat each link like a password; only share it with the intended person.\n'
-printf 'The page is reachable remotely, but this build advertises loopback-only\n'
-printf 'WebRTC candidates, so live video between separate devices will not connect.\n'
+if [ -n "${HAMI_SFU_ICE_PUBLIC_IP:-}" ] &&
+  [ -n "${HAMI_SFU_ICE_PORT_MIN:-}" ] &&
+  [ -n "${HAMI_SFU_ICE_PORT_MAX:-}" ]; then
+  printf 'Public ICE is configured. Route the full UDP range to this host; this\n'
+  printf 'launcher checks HTTP only and does not verify remote media connectivity.\n'
+else
+  printf 'This launcher advertises loopback-only ICE, so remote browsers can load\n'
+  printf 'the page but cannot receive media. The HTTPS tunnel does not carry WebRTC.\n'
+fi
 if [ "$TUNNEL" = ngrok ]; then
   printf 'ngrok may show a first-visit warning; after accepting it, reopen the original role link.\n'
 fi
