@@ -397,7 +397,8 @@ func TestCoreEvaluationRetainsPerModeMetricDeltas(t *testing.T) {
 
 func TestCoreMachineModelIncludesHumanAndApplicationRelationships(t *testing.T) {
 	observation := coreObservation{OS: "darwin", Architecture: "arm64", GoVersion: "go1.27.4"}
-	model := buildCoreMachineModel(observation, "event-000001")
+	observationEventID := "event-000001"
+	model := buildCoreMachineModel(observation, observationEventID)
 	kinds := make(map[string]coreEntity)
 	for _, entity := range model.Entities {
 		kinds[entity.ID] = entity
@@ -423,6 +424,379 @@ func TestCoreMachineModelIncludesHumanAndApplicationRelationships(t *testing.T) 
 	if !foundConstraint {
 		t.Fatal("machine model omitted the built-in operator safety policy")
 	}
+	capabilityID := "capability:observe-machine-resource-telemetry"
+	actionID := "action:machine-observation:" + observationEventID
+	if kinds[capabilityID].Kind != "capability" || kinds[actionID].Kind != "action" {
+		t.Fatalf("machine observation capability/action missing from the six-primitive model: capability=%+v action=%+v", kinds[capabilityID], kinds[actionID])
+	}
+	foundCapabilityLink, foundActionEvidence := false, false
+	for _, relation := range model.Relations {
+		if relation.From == capabilityID && relation.Relation == "enables" && relation.To == actionID &&
+			relation.EvidenceID == observationEventID {
+			foundCapabilityLink = true
+		}
+		if relation.From == actionID && relation.Relation == "observes" && relation.To == "machine" &&
+			relation.EvidenceID == observationEventID {
+			foundActionEvidence = true
+		}
+	}
+	if !foundCapabilityLink || !foundActionEvidence {
+		t.Fatalf("machine observation action lacks capability/evidence links: capability=%v action=%v", foundCapabilityLink, foundActionEvidence)
+	}
+}
+
+func TestCoreDarwinResourceParsers(t *testing.T) {
+	vmStat := `Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free: 2.
+Pages active: 3.
+Pages inactive: 4.
+Pages speculative: 5.
+Pages wired down: 6.
+Pages purgeable: 7.
+File-backed pages: 8.
+Anonymous pages: 9.
+Pages stored in compressor: 10.
+Pages occupied by compressor: 11.
+Translation faults: 12.
+Pageins: 13.
+Pageouts: 14.
+Swapins: 15.
+Swapouts: 16.
+`
+	pageSize, counters, err := parseCoreDarwinVMStat(vmStat)
+	if err != nil {
+		t.Fatalf("parse vm_stat: %v", err)
+	}
+	if pageSize != 16384 || counters["Pages inactive"] != 4 || counters["Swapouts"] != 16 {
+		t.Fatalf("page size/counters = %d, %+v", pageSize, counters)
+	}
+
+	user, system, idle, err := parseCoreTopCPUUsage("CPU usage: 8.00% user, 2.00% sys, 90.00% idle\n")
+	if err != nil || user != 8 || system != 2 || idle != 90 {
+		t.Fatalf("parse top CPU = (%v, %v, %v), err=%v", user, system, idle, err)
+	}
+	load, err := parseCoreLoadAverage("{ 1.25 2.50 3.75 }\n")
+	if err != nil || load != [3]float64{1.25, 2.5, 3.75} {
+		t.Fatalf("parse load average = %v, err=%v", load, err)
+	}
+	transfers, megabytes, err := parseCoreDarwinIOStat("disk0\nKB/t tps MB/s\n1.0 2.0 0.10\n3.0 4.0 0.20\n")
+	if err != nil || transfers != 4 || megabytes != 0.2 {
+		t.Fatalf("parse iostat = (%v, %v), err=%v", transfers, megabytes, err)
+	}
+	cpuSeconds, err := parseCoreDarwinCPUTime("1-02:03:04.05")
+	if err != nil || cpuSeconds != 93784.05 {
+		t.Fatalf("parse cumulative process CPU time = (%v, %v)", cpuSeconds, err)
+	}
+	if _, err := parseCoreDarwinCPUTime("bad"); err == nil {
+		t.Fatal("invalid cumulative process CPU time was accepted")
+	}
+	footprint, err := parseCorePhysicalFootprint("pid: 123\nphys_footprint: 4096\n")
+	if err != nil || footprint != 4096 {
+		t.Fatalf("parse physical footprint = (%d, %v)", footprint, err)
+	}
+	if _, err := parseCorePhysicalFootprint("pid: 123\n"); err == nil {
+		t.Fatal("footprint output without phys_footprint was accepted")
+	}
+}
+
+func TestCoreResourceAssessmentDistinguishesSwapOccupancyFromActivity(t *testing.T) {
+	now := time.Now().UTC()
+	previous := coreObservation{
+		OS: "darwin", ResourceCountersAt: now,
+		Measurements: []coreReading{
+			{Name: "swap_used_bytes", Value: float64(3 << 30), Status: "available"},
+			{Name: "swap_free_bytes", Value: float64(1 << 30), Status: "available"},
+			{Name: "swapins_total", Value: 45, Status: "available"},
+			{Name: "swapouts_total", Value: 100, Status: "available"},
+			{Name: "pageouts_total", Value: 200, Status: "available"},
+		},
+	}
+	current := coreObservation{
+		OS: "darwin", ObservedAt: now.Add(20 * time.Second), ResourceCountersAt: now.Add(20 * time.Second),
+		Observer: coreObserverCost{Duration: 2 * time.Second, AllocatedBytes: 4096},
+		Measurements: []coreReading{
+			{Name: "memory_pressure_level", Value: 1, Status: "available"},
+			{Name: "memory_available_bytes", Value: float64(9 << 30), Status: "available"},
+			{Name: "swap_used_bytes", Value: float64(3 << 30), Status: "available"},
+			{Name: "swap_free_bytes", Value: float64(1 << 30), Status: "available"},
+			{Name: "swapouts_total", Value: 100, Status: "available"},
+			{Name: "pageouts_total", Value: 203, Status: "available"},
+			{Name: "pageins_total", Value: 500, Status: "available"},
+			{Name: "swapins_total", Value: 50, Status: "available"},
+			{Name: "page_faults_total", Value: 1000, Status: "available"},
+			{Name: "system_cpu_idle_percent", Value: 85, Status: "available"},
+			{Name: "storage_available_bytes", Value: float64(600 << 30), Status: "available"},
+		},
+	}
+	addCoreResourceDeltas(&current, previous)
+	assessment := assessCoreResourceObservation(current, previous, true)
+	if assessment.State != "normal_pressure_high_swap_occupancy_no_swapout_observed" ||
+		assessment.MemoryPressureState != "normal" ||
+		assessment.SwapActivityState != "no_swapouts_during_interval" ||
+		assessment.SwapInActivityState != "activity_observed" ||
+		assessment.PageoutActivityState != "activity_observed" ||
+		!strings.Contains(assessment.Hypothesis, "likely historical") ||
+		!strings.Contains(assessment.Diagnosis, "page-in, page-out, or swap-in activity is recorded separately") {
+		t.Fatalf("high historical swap assessment = %+v", assessment)
+	}
+	if !strings.Contains(assessment.ExistingMediaGate, "512 MiB") ||
+		!strings.Contains(assessment.MediaPerformance, "existing Hami-media preflight gate") ||
+		assessment.Rollback != "not_applicable_no_action" {
+		t.Fatalf("assessment did not preserve the media stop rule and no-action outcome: %+v", assessment)
+	}
+	swapRate := coreReadingValue(current.Measurements, "swapouts_per_second")
+	pageoutRate := coreReadingValue(current.Measurements, "pageouts_per_second")
+	if swapRate == nil || *swapRate != 0 || pageoutRate == nil || *pageoutRate != 0.15 {
+		t.Fatalf("swap/pageout rates = %v/%v, want 0/0.15", swapRate, pageoutRate)
+	}
+
+	activeCurrent := coreObservation{
+		OS: "darwin", ObservedAt: now.Add(20 * time.Second), ResourceCountersAt: now.Add(20 * time.Second),
+		Measurements: []coreReading{
+			{Name: "memory_pressure_level", Value: 1, Status: "available"},
+			{Name: "memory_available_bytes", Value: float64(9 << 30), Status: "available"},
+			{Name: "swap_used_bytes", Value: float64(3 << 30), Status: "available"},
+			{Name: "swap_free_bytes", Value: float64(1 << 30), Status: "available"},
+			{Name: "swapouts_total", Value: 110, Status: "available"},
+			{Name: "pageouts_total", Value: 203, Status: "available"},
+			{Name: "pageins_total", Value: 500, Status: "available"},
+			{Name: "swapins_total", Value: 50, Status: "available"},
+			{Name: "page_faults_total", Value: 1000, Status: "available"},
+			{Name: "system_cpu_idle_percent", Value: 85, Status: "available"},
+			{Name: "storage_available_bytes", Value: float64(600 << 30), Status: "available"},
+		},
+	}
+	addCoreResourceDeltas(&activeCurrent, previous)
+	active := assessCoreResourceObservation(activeCurrent, previous, true)
+	if active.State != "active_swap_out" || active.SwapActivityState != "active_swap_out" ||
+		!strings.Contains(active.Hypothesis, "increased during the sample interval") {
+		t.Fatalf("active swap-out assessment = %+v", active)
+	}
+
+	atSwapLimit := coreObservation{
+		OS: "darwin",
+		Measurements: []coreReading{
+			{Name: "memory_pressure_level", Value: 1, Status: "available"},
+			{Name: "memory_available_bytes", Value: float64(9 << 30), Status: "available"},
+			{Name: "swap_used_bytes", Value: float64(coreResourceMaxUsedSwapBytes), Status: "available"},
+			{Name: "swap_free_bytes", Value: float64(1 << 30), Status: "available"},
+			{Name: "storage_available_bytes", Value: float64(600 << 30), Status: "available"},
+		},
+	}
+	boundary := assessCoreResourceObservation(atSwapLimit, coreObservation{}, false)
+	if boundary.ExistingMediaGate != "meets_observed_existing_gates" {
+		t.Fatalf("exact 512 MiB boundary should retain the existing pass behavior: %+v", boundary)
+	}
+}
+
+func TestCoreResourceAssessmentFlagsPressureNoSwapCPUAndDiskStops(t *testing.T) {
+	now := time.Now().UTC()
+	previous := coreObservation{
+		OS: "darwin", ResourceCountersAt: now,
+		Measurements: []coreReading{{Name: "swapouts_total", Value: 10, Status: "available"}},
+	}
+	current := coreObservation{
+		OS: "darwin", ObservedAt: now.Add(time.Second), ResourceCountersAt: now.Add(time.Second),
+		Measurements: []coreReading{
+			{Name: "memory_pressure_level", Value: 2, Status: "available"},
+			{Name: "memory_available_bytes", Value: float64(7 << 30), Status: "available"},
+			{Name: "swap_used_bytes", Value: 0, Status: "available"},
+			{Name: "swap_free_bytes", Value: 0, Status: "available"},
+			{Name: "swapouts_total", Value: 10, Status: "available"},
+			{Name: "system_cpu_idle_percent", Value: 0, Status: "available"},
+			{Name: "storage_available_bytes", Value: float64(9 << 30), Status: "available"},
+		},
+	}
+	addCoreResourceDeltas(&current, previous)
+	assessment := assessCoreResourceObservation(current, previous, true)
+	if assessment.State != "non_normal_memory_pressure" ||
+		assessment.MemoryPressureState != "non_normal" ||
+		assessment.ReclaimableMemoryState != "insufficient_for_existing_no_swap_gate" ||
+		assessment.CPUState != "saturated" ||
+		assessment.DiskState != "capacity_below_existing_10_gib_gate" {
+		t.Fatalf("resource risk assessment = %+v", assessment)
+	}
+	for _, expected := range []string{
+		"not NORMAL", "8 GiB", "10 GiB",
+	} {
+		if !strings.Contains(assessment.ExistingMediaGate, expected) {
+			t.Errorf("existing gate %q omitted %q", assessment.ExistingMediaGate, expected)
+		}
+	}
+}
+
+func TestCoreResourceAssessmentUsesPressureAndPagingTrends(t *testing.T) {
+	now := time.Now().UTC()
+	previous := coreObservation{
+		OS: "darwin", ObservedAt: now, ResourceCountersAt: now,
+		Measurements: []coreReading{
+			{Name: "physical_memory_bytes", Value: float64(32 << 30), Status: "available"},
+			{Name: "memory_pressure_level", Value: 2, Status: "available"},
+			{Name: "memory_available_bytes", Value: float64(6 << 30), Status: "available"},
+			{Name: "system_cpu_utilization", Value: 20, Status: "available"},
+			{Name: "swapins_total", Value: 10, Status: "available"},
+			{Name: "swapouts_total", Value: 20, Status: "available"},
+			{Name: "pageins_total", Value: 30, Status: "available"},
+			{Name: "pageouts_total", Value: 40, Status: "available"},
+		},
+	}
+	current := coreObservation{
+		OS: "darwin", ObservedAt: now.Add(10 * time.Second), ResourceCountersAt: now.Add(10 * time.Second),
+		Measurements: []coreReading{
+			{Name: "physical_memory_bytes", Value: float64(32 << 30), Status: "available"},
+			{Name: "memory_pressure_level", Value: 2, Status: "available"},
+			{Name: "memory_available_bytes", Value: float64(6 << 30), Status: "available"},
+			{Name: "system_cpu_utilization", Value: 35, Status: "available"},
+			{Name: "swapins_total", Value: 10, Status: "available"},
+			{Name: "swapouts_total", Value: 20, Status: "available"},
+			{Name: "pageins_total", Value: 30, Status: "available"},
+			{Name: "pageouts_total", Value: 40, Status: "available"},
+		},
+	}
+	addCoreResourceDeltas(&current, previous)
+	assessment := assessCoreResourceObservation(current, previous, true)
+	if assessment.MemoryPressureTrend != "stable" ||
+		assessment.CPUTrend != "increasing" ||
+		assessment.PageinActivityState != "no_activity_during_interval" ||
+		assessment.PageoutActivityState != "no_activity_during_interval" ||
+		!strings.Contains(assessment.Diagnosis, "counters were stable") ||
+		!strings.Contains(assessment.Diagnosis, "cause remains unattributed") {
+		t.Fatalf("stable paging diagnosis = %+v", assessment)
+	}
+
+	active := current
+	active.Measurements = append([]coreReading(nil), current.Measurements...)
+	setCoreTestReading(&active, "pageins_per_second", 0.1)
+	assessment = assessCoreResourceObservation(active, previous, true)
+	if assessment.PageinActivityState != "activity_observed" ||
+		!strings.Contains(assessment.Diagnosis, "paging activity increased") ||
+		!strings.Contains(assessment.Diagnosis, "does not establish which process caused") {
+		t.Fatalf("active paging diagnosis = %+v", assessment)
+	}
+}
+
+func TestAppendDerivedCoreMemoryMetricsReportsResidualAndUnknowns(t *testing.T) {
+	measurements := []coreReading{
+		{Name: "physical_memory_bytes", Value: 16 << 30, Status: "available"},
+		{Name: "memory_available_bytes", Value: 5 << 30, Status: "available"},
+	}
+	appendDerivedCoreMemoryMetrics(&measurements)
+	used := coreReadingValue(measurements, "memory_used_bytes")
+	if used == nil || *used != 11<<30 {
+		t.Fatalf("derived used-memory residual = %v, want 11 GiB", used)
+	}
+	if reading := measurements[len(measurements)-1]; !strings.Contains(reading.Reason, "not an application-attributed working set") {
+		t.Fatalf("derived memory metric omitted its limitation: %+v", reading)
+	}
+
+	measurements = []coreReading{
+		{Name: "physical_memory_bytes", Value: 4 << 30, Status: "available"},
+		{Name: "memory_available_bytes", Value: 5 << 30, Status: "available"},
+	}
+	appendDerivedCoreMemoryMetrics(&measurements)
+	if used := coreReadingValue(measurements, "memory_used_bytes"); used != nil ||
+		measurements[len(measurements)-1].Status != "unavailable" {
+		t.Fatalf("inconsistent memory readings were accepted: %+v", measurements[len(measurements)-1])
+	}
+}
+
+func TestCoreProcessInventoryUsesSnapshotAliasesAndParentRelations(t *testing.T) {
+	output := strings.Join([]string{
+		"1 0 501 0.0 10 0:00.00 Thu Dec 3 19:09:48 2026 /sbin/launchd",
+		"2 1 501 1.5 20 0:00.25 Thu Dec 3 19:10:01 2026 /Applications/Hami Core.app/Contents/MacOS/hami-core",
+		"3 2 501 2.0 30 0:01.50 Thu 26 Nov 17:34:35 2026 /Applications/Hami Media.app/Contents/MacOS/hami-media",
+		"4 2 502 0.0 40 0:00.00 Thu Dec 3 19:10:03 2026 /System/Library/PrivateFrameworks/worker",
+	}, "\n")
+	processes, err := parseCoreDarwinProcessList(output, 501, 2)
+	if err != nil {
+		t.Fatalf("parse process inventory: %v", err)
+	}
+	if len(processes) != 4 || processes[1].Name != "hami-core" ||
+		processes[1].ManagementScope != "core_self" ||
+		processes[2].ParentID != processes[1].ID ||
+		processes[2].ManagementScope != "current_core_descendant_unregistered" ||
+		processes[3].OwnerScope != "other_user" ||
+		processes[2].CPUTimeSeconds != 1.5 ||
+		processes[2].startedAt.Month() != time.November || processes[2].startedAt.Day() != 26 ||
+		processes[2].PhysicalFootprintStatus != "not_collected" {
+		t.Fatalf("process inventory = %+v", processes)
+	}
+	encoded, err := json.Marshal(processes)
+	if err != nil {
+		t.Fatalf("marshal process inventory: %v", err)
+	}
+	if strings.Contains(string(encoded), `"pid"`) ||
+		strings.Contains(string(encoded), `"uid"`) ||
+		strings.Contains(string(encoded), "501") ||
+		strings.Contains(string(encoded), "502") {
+		t.Fatalf("process inventory retained raw identifiers: %s", encoded)
+	}
+
+	model := buildCoreMachineModel(coreObservation{
+		OS: "darwin", Processes: processes,
+	}, "observation-1")
+	var foundParentRelation bool
+	for _, relation := range model.Relations {
+		if relation.From == processes[2].ID && relation.Relation == "child_of" &&
+			relation.To == processes[1].ID && relation.EvidenceID == "observation-1" {
+			foundParentRelation = true
+		}
+	}
+	if !foundParentRelation {
+		t.Fatalf("machine model omitted process ancestry: %+v", model.Relations)
+	}
+}
+
+func TestRetainCoreProcessSamplesExcludesUnrelatedAndOtherUserDetails(t *testing.T) {
+	retained := retainCoreProcessSamples([]coreProcessSample{
+		{ID: "process-1", Name: "core", ManagementScope: "core_self", OwnerScope: "same_user"},
+		{ID: "process-2", ParentID: "process-1", Name: "managed-worker", ManagementScope: "current_core_descendant_unregistered", OwnerScope: "same_user"},
+		{ID: "process-3", ParentID: "process-1", Name: "other-user-child", ManagementScope: "current_core_descendant_unregistered", OwnerScope: "other_user"},
+		{ID: "process-4", Name: "unrelated-app", ManagementScope: "unmanaged", OwnerScope: "same_user"},
+	})
+	if len(retained) != 2 || retained[0].Name != "core" || retained[1].Name != "managed-worker" {
+		t.Fatalf("retained process observations = %+v", retained)
+	}
+	if retained[1].ID != "process-2" || retained[1].ParentID != "process-1" {
+		t.Fatalf("retained process aliases/ancestry = %+v", retained)
+	}
+}
+
+func TestCoreProcessCPUDeltaMatchesPIDAndStartTime(t *testing.T) {
+	now := time.Now().UTC()
+	previous := coreObservation{
+		ResourceCountersAt: now,
+		Processes: []coreProcessSample{{
+			ID: "process-1", Name: "hami-media", CPUTimeSeconds: 10,
+			pid: 44, startedAt: now.Add(-time.Minute),
+		}},
+	}
+	current := coreObservation{
+		ResourceCountersAt: now.Add(5 * time.Second),
+		Processes: []coreProcessSample{
+			{ID: "process-1", Name: "hami-media", CPUTimeSeconds: 11, pid: 44, startedAt: now.Add(-time.Minute)},
+			{ID: "process-2", Name: "hami-media", CPUTimeSeconds: 2, pid: 45, startedAt: now.Add(-time.Second)},
+		},
+	}
+	addCoreProcessDeltas(&current, previous, 5*time.Second)
+	if current.Processes[0].CPUIntervalStatus != "available" ||
+		current.Processes[0].CPUPercentInterval != 20 {
+		t.Fatalf("matched process CPU delta = %+v", current.Processes[0])
+	}
+	if current.Processes[1].CPUIntervalStatus != "new_or_restarted_process" {
+		t.Fatalf("new process should not inherit prior CPU: %+v", current.Processes[1])
+	}
+}
+
+func TestAggregateCoreProcessFootprintExcludesUnregisteredDescendants(t *testing.T) {
+	reading := aggregateCoreProcessFootprint([]coreProcessSample{
+		{ManagementScope: "core_self", PhysicalFootprintStatus: "available", PhysicalFootprintBytes: 1200},
+		{ManagementScope: "current_core_descendant_unregistered", PhysicalFootprintStatus: "available", PhysicalFootprintBytes: 3000},
+		{ManagementScope: "unmanaged", PhysicalFootprintStatus: "available", PhysicalFootprintBytes: 9000},
+	})
+	if reading.Status != "available" || reading.Value != 1200 {
+		t.Fatalf("Hami Core process footprint aggregate = %+v", reading)
+	}
 }
 
 func TestCoreObservationDoesNotPersistInterfaceIdentifiers(t *testing.T) {
@@ -431,6 +805,55 @@ func TestCoreObservationDoesNotPersistInterfaceIdentifiers(t *testing.T) {
 	observation, err := observeCoreMachine(ctx, false)
 	if err != nil {
 		t.Fatalf("observe machine: %v", err)
+	}
+	if observation.OS == "darwin" {
+		for _, name := range []string{
+			"memory_pressure_level", "memory_available_bytes", "memory_free_bytes",
+			"memory_inactive_bytes", "memory_wired_bytes", "memory_purgeable_bytes",
+			"memory_file_backed_bytes", "memory_compressed_occupied_bytes",
+			"swap_used_bytes", "swapins_total", "swapouts_total", "pageins_total",
+			"pageouts_total", "system_cpu_utilization", "system_cpu_idle_percent",
+			"system_load_1m", "storage_available_bytes", "disk_transfers_per_second",
+			"disk_megabytes_per_second", "process_inventory",
+		} {
+			if coreReadingValue(observation.Measurements, name) == nil {
+				t.Errorf("macOS resource observation omitted available %q", name)
+			}
+		}
+		for _, name := range []string{"disk_io_pressure", "process_memory_footprint_bytes"} {
+			var found bool
+			for _, reading := range observation.Measurements {
+				if reading.Name == name {
+					found = true
+					if reading.Status != "unavailable" || reading.Reason == "" {
+						t.Errorf("%s must be explicitly unavailable with a reason: %+v", name, reading)
+					}
+					break
+				}
+			}
+			if !found {
+				t.Errorf("macOS observer omitted explicit unsupported metric %q", name)
+			}
+		}
+		if observation.ResourceCountersAt.IsZero() || len(observation.Processes) == 0 {
+			t.Fatalf("macOS observation omitted timestamped VM counters or process inventory: %+v", observation)
+		}
+		var foundCoreFootprint bool
+		for _, process := range observation.Processes {
+			if process.ManagementScope == "core_self" {
+				foundCoreFootprint = true
+				if process.PhysicalFootprintStatus != "available" || process.PhysicalFootprintBytes == 0 {
+					t.Errorf("Hami Core process physical footprint = %+v", process)
+				}
+			}
+		}
+		if !foundCoreFootprint {
+			t.Error("macOS observation omitted Hami Core's own process footprint")
+		}
+		managedFootprint := coreReadingValue(observation.Measurements, "hami_core_process_physical_footprint_bytes")
+		if managedFootprint == nil || *managedFootprint <= 0 {
+			t.Errorf("macOS observation omitted the Hami-owned process footprint aggregate: %+v", managedFootprint)
+		}
 	}
 
 	encoded, err := json.Marshal(observation)

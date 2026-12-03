@@ -1,6 +1,7 @@
 package hamicore
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"go/token"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -22,16 +24,19 @@ import (
 )
 
 const (
-	coreDiscoveryVersion        = "hami-core-autonomous-discovery/v1"
-	coreDiscoveryMaxFiles       = 4096
-	coreDiscoveryMaxBytes       = 1 << 20
-	coreDiscoveryMaxTotalBytes  = 64 << 20
-	coreDiscoveryMaxSymbols     = 3000
-	coreDiscoveryMaxLinks       = 4000
-	coreDiscoveryMaxInput       = 64
-	coreDiscoveryMaxSteps       = 100000
-	coreDiscoveryMaxAgentCycles = 24
-	coreDiscoveryTimeout        = 250 * time.Millisecond
+	coreDiscoveryVersion          = "hami-core-autonomous-discovery/v1"
+	coreDiscoveryMaxFiles         = 4096
+	coreDiscoveryMaxBytes         = 1 << 20
+	coreDiscoveryMaxTotalBytes    = 64 << 20
+	coreDiscoveryMaxSymbols       = 3000
+	coreDiscoveryMaxLinks         = 4000
+	coreDiscoveryMaxInput         = 64
+	coreDiscoveryMaxSteps         = 100000
+	coreDiscoveryMaxAgentCycles   = 24
+	coreDiscoveryTimeout          = 250 * time.Millisecond
+	coreDiscoveryResourceSamples  = 3
+	coreDiscoveryResourceInterval = time.Second
+	coreDiscoveryResourceCooldown = 15 * time.Minute
 )
 
 type coreEvidenceClass string
@@ -54,7 +59,6 @@ type coreKnowledgeEvidence struct {
 	Confidence   float64           `json:"confidence"`
 	ObservedAt   time.Time         `json:"observed_at_utc"`
 }
-
 type coreKnowledgeEntity struct {
 	ID           string            `json:"id"`
 	Kind         string            `json:"kind"`
@@ -157,20 +161,28 @@ type coreSourceFunction struct {
 }
 
 type coreDiscoveryHypothesis struct {
-	ID           string            `json:"id"`
-	Statement    string            `json:"statement"`
-	Prediction   string            `json:"prediction"`
-	Alternative  string            `json:"alternative_explanation"`
-	EvidenceIDs  []string          `json:"supporting_evidence_ids"`
-	SourceSHA256 string            `json:"source_sha256"`
-	Class        coreEvidenceClass `json:"evidence_class"`
-	Provenance   string            `json:"provenance"`
-	Confidence   float64           `json:"confidence"`
-	Status       string            `json:"status"`
-	ObservedAt   time.Time         `json:"observed_at_utc"`
+	ID                       string            `json:"id"`
+	Statement                string            `json:"statement"`
+	Prediction               string            `json:"prediction"`
+	Alternative              string            `json:"alternative_explanation"`
+	EntityIDs                []string          `json:"entity_ids"`
+	ContextEvidenceIDs       []string          `json:"context_evidence_ids"`
+	EvidenceIDs              []string          `json:"supporting_evidence_ids"`
+	ContradictingEvidenceIDs []string          `json:"contradicting_evidence_ids"`
+	Unknowns                 []string          `json:"unknowns,omitempty"`
+	ConfidenceBasis          string            `json:"confidence_basis"`
+	FalsificationCondition   string            `json:"falsification_condition"`
+	SourceSHA256             string            `json:"source_sha256"`
+	Class                    coreEvidenceClass `json:"evidence_class"`
+	Provenance               string            `json:"provenance"`
+	Confidence               float64           `json:"confidence"`
+	Status                   string            `json:"status"`
+	ObservedAt               time.Time         `json:"observed_at_utc"`
 }
 
 type coreDiscoveryExperiment struct {
+	Domain                  string            `json:"domain,omitempty"`
+	CapabilityID            string            `json:"capability_id,omitempty"`
 	ID                      string            `json:"id"`
 	CandidateID             string            `json:"candidate_id"`
 	Stage                   string            `json:"stage"`
@@ -192,6 +204,15 @@ type coreDiscoveryExperiment struct {
 	SafetyClass             string            `json:"safety_class"`
 	EvidenceToAccept        []string          `json:"evidence_to_accept"`
 	EvidenceToReject        []string          `json:"evidence_to_reject"`
+	ConditionFingerprint    string            `json:"condition_fingerprint,omitempty"`
+	ExpectedInformationGain float64           `json:"expected_information_gain,omitempty"`
+	CapabilityValue         float64           `json:"capability_value,omitempty"`
+	ObjectiveRelevance      float64           `json:"objective_relevance,omitempty"`
+	EvidenceQuality         float64           `json:"evidence_quality,omitempty"`
+	EstimatedCostSeconds    float64           `json:"estimated_cost_seconds,omitempty"`
+	RiskScore               float64           `json:"risk_score,omitempty"`
+	AuthorizationBasis      string            `json:"authorization_basis,omitempty"`
+	SelectionReason         string            `json:"selection_reason,omitempty"`
 	Class                   coreEvidenceClass `json:"evidence_class"`
 	Provenance              string            `json:"provenance"`
 	Confidence              float64           `json:"confidence"`
@@ -205,20 +226,111 @@ type coreDiscoveryPoint struct {
 }
 
 type coreDiscoveryExperimentResult struct {
-	Status       string               `json:"status"`
-	ExperimentID string               `json:"experiment_id"`
-	CandidateID  string               `json:"candidate_id"`
-	SourceSHA256 string               `json:"source_sha256"`
-	Pattern      string               `json:"input_pattern"`
-	Points       []coreDiscoveryPoint `json:"points"`
-	StepRatios   []float64            `json:"step_ratios,omitempty"`
-	StartedAt    time.Time            `json:"started_at_utc"`
-	FinishedAt   time.Time            `json:"finished_at_utc"`
-	FailureClass string               `json:"failure_class,omitempty"`
-	Failure      string               `json:"failure,omitempty"`
-	Measurement  string               `json:"measurement"`
-	Class        coreEvidenceClass    `json:"evidence_class"`
-	Provenance   string               `json:"provenance"`
+	Domain               string                        `json:"domain,omitempty"`
+	Status               string                        `json:"status"`
+	ExperimentID         string                        `json:"experiment_id"`
+	CandidateID          string                        `json:"candidate_id"`
+	SourceSHA256         string                        `json:"source_sha256"`
+	ConditionFingerprint string                        `json:"condition_fingerprint,omitempty"`
+	Pattern              string                        `json:"input_pattern"`
+	Points               []coreDiscoveryPoint          `json:"points"`
+	StepRatios           []float64                     `json:"step_ratios,omitempty"`
+	MachineSamples       []coreDiscoveryResourceSample `json:"machine_samples,omitempty"`
+	HypothesisOutcomes   map[string]string             `json:"hypothesis_outcomes,omitempty"`
+	ObservedOutcome      string                        `json:"observed_outcome,omitempty"`
+	Unknowns             []string                      `json:"unknowns,omitempty"`
+	StartedAt            time.Time                     `json:"started_at_utc"`
+	FinishedAt           time.Time                     `json:"finished_at_utc"`
+	FailureClass         string                        `json:"failure_class,omitempty"`
+	Failure              string                        `json:"failure,omitempty"`
+	Measurement          string                        `json:"measurement"`
+	Class                coreEvidenceClass             `json:"evidence_class"`
+	Provenance           string                        `json:"provenance"`
+}
+
+type coreMeasuredBenchmarkSample struct {
+	NSPerOp          float64 `json:"ns_per_op"`
+	BytesPerOp       uint64  `json:"bytes_per_op"`
+	AllocationsPerOp uint64  `json:"allocations_per_op"`
+}
+
+type coreMeasuredBenchmarkProfile struct {
+	Name       string                        `json:"name"`
+	InputShape map[string]float64            `json:"input_shape"`
+	Baseline   []coreMeasuredBenchmarkSample `json:"baseline"`
+	Optimized  []coreMeasuredBenchmarkSample `json:"optimized"`
+}
+
+type coreMeasuredBenchmarkOperation struct {
+	Name          string `json:"name"`
+	Source        string `json:"source"`
+	Outcome       string `json:"outcome"`
+	BaselineWork  string `json:"baseline_work"`
+	OptimizedWork string `json:"optimized_work"`
+}
+
+type coreMeasuredBenchmarkCorrectness struct {
+	Status     string `json:"status"`
+	Comparison string `json:"comparison"`
+}
+
+type coreMeasuredBenchmarkArtifact struct {
+	Schema          string                           `json:"schema"`
+	ExperimentID    string                           `json:"experiment_id"`
+	MeasuredAt      time.Time                        `json:"measured_at_utc"`
+	EvidenceClass   coreEvidenceClass                `json:"evidence_class"`
+	Operation       coreMeasuredBenchmarkOperation   `json:"operation"`
+	SourceSHA256    map[string]string                `json:"source_sha256"`
+	Environment     map[string]string                `json:"environment"`
+	Command         []string                         `json:"command"`
+	Profiles        []coreMeasuredBenchmarkProfile   `json:"profiles"`
+	Correctness     coreMeasuredBenchmarkCorrectness `json:"correctness"`
+	Limitations     []string                         `json:"limitations"`
+	IntegritySHA256 string                           `json:"integrity_sha256"`
+}
+
+type coreMeasuredBenchmarkEvidence struct {
+	ExperimentID    string                        `json:"experiment_id"`
+	ArtifactSHA256  string                        `json:"artifact_sha256"`
+	IntegritySHA256 string                        `json:"integrity_sha256"`
+	Evidence        coreKnowledgeEvidence         `json:"evidence"`
+	Operation       coreKnowledgeEntity           `json:"operation_entity"`
+	Relations       []coreKnowledgeRelation       `json:"relations"`
+	Capability      coreDiscoveredCapability      `json:"capability"`
+	Artifact        coreMeasuredBenchmarkArtifact `json:"artifact"`
+}
+
+type coreEvidenceCandidateStatus struct {
+	ExperimentID    string `json:"experiment_id"`
+	EvidenceEventID string `json:"evidence_event_id"`
+	FollowupID      string `json:"followup_id,omitempty"`
+	Status          string `json:"status"`
+	Reason          string `json:"reason"`
+	RelatedEventID  string `json:"related_event_id,omitempty"`
+}
+
+type coreDiscoveryResourceSample struct {
+	EventID                           string            `json:"event_id"`
+	ObservedAt                        time.Time         `json:"observed_at_utc"`
+	EvidenceClass                     coreEvidenceClass `json:"evidence_class"`
+	MemoryPressureLevel               *float64          `json:"memory_pressure_level,omitempty"`
+	PhysicalMemoryBytes               *float64          `json:"physical_memory_bytes,omitempty"`
+	MemoryAvailableBytes              *float64          `json:"memory_available_bytes,omitempty"`
+	MemoryUsedBytes                   *float64          `json:"memory_used_bytes,omitempty"`
+	CompressedStoredBytes             *float64          `json:"memory_compressed_stored_bytes,omitempty"`
+	CompressedOccupiedBytes           *float64          `json:"memory_compressed_occupied_bytes,omitempty"`
+	SwapUsedBytes                     *float64          `json:"swap_used_bytes,omitempty"`
+	SwapInRate                        *float64          `json:"swapins_per_second,omitempty"`
+	SwapOutRate                       *float64          `json:"swapouts_per_second,omitempty"`
+	PageInRate                        *float64          `json:"pageins_per_second,omitempty"`
+	PageOutRate                       *float64          `json:"pageouts_per_second,omitempty"`
+	CPUIdlePercent                    *float64          `json:"system_cpu_idle_percent,omitempty"`
+	CoreProcessCount                  int               `json:"core_process_count"`
+	CoreDescendantCount               int               `json:"core_descendant_count"`
+	CoreSelfPhysicalFootprintBytes    *float64          `json:"core_self_physical_footprint_bytes,omitempty"`
+	CoreDescendantFootprintBytes      *float64          `json:"core_descendant_footprint_bytes,omitempty"`
+	ProcessInventoryStatus            string            `json:"process_inventory_status"`
+	ManagedChildOwnershipStillUnknown bool              `json:"managed_child_ownership_still_unknown"`
 }
 
 type coreDiscoveryEvaluation struct {
@@ -229,6 +341,7 @@ type coreDiscoveryEvaluation struct {
 	SourceSHA256                 string             `json:"source_sha256"`
 	UpdatedHypothesisConfidences map[string]float64 `json:"updated_hypothesis_confidences"`
 	NextInvestigation            string             `json:"next_investigation,omitempty"`
+	Limitations                  []string           `json:"limitations,omitempty"`
 	Class                        coreEvidenceClass  `json:"evidence_class"`
 	Provenance                   string             `json:"provenance"`
 	EvaluatedAt                  time.Time          `json:"evaluated_at_utc"`
@@ -249,17 +362,23 @@ type coreDiscoveryRecord struct {
 }
 
 type coreDiscoveryAction struct {
-	ID           string            `json:"id"`
-	Kind         string            `json:"kind"`
-	Status       string            `json:"status"`
-	Actor        string            `json:"actor"`
-	Scope        string            `json:"scope"`
-	ExperimentID string            `json:"experiment_id,omitempty"`
-	SourceSHA256 string            `json:"source_sha256,omitempty"`
-	EvidenceIDs  []string          `json:"evidence_event_ids,omitempty"`
-	Class        coreEvidenceClass `json:"evidence_class"`
-	Provenance   string            `json:"provenance"`
-	OccurredAt   time.Time         `json:"occurred_at_utc"`
+	ID                   string            `json:"id"`
+	Kind                 string            `json:"kind"`
+	Status               string            `json:"status"`
+	Actor                string            `json:"actor"`
+	Scope                string            `json:"scope"`
+	TargetEntityID       string            `json:"target_entity_id,omitempty"`
+	CapabilityID         string            `json:"capability_id,omitempty"`
+	ExperimentID         string            `json:"experiment_id,omitempty"`
+	AuthorizationEventID string            `json:"authorization_event_id,omitempty"`
+	TargetOwnership      string            `json:"target_ownership,omitempty"`
+	PredictedEffect      string            `json:"predicted_effect,omitempty"`
+	CleanupPlan          string            `json:"cleanup_plan,omitempty"`
+	SourceSHA256         string            `json:"source_sha256,omitempty"`
+	EvidenceIDs          []string          `json:"evidence_event_ids,omitempty"`
+	Class                coreEvidenceClass `json:"evidence_class"`
+	Provenance           string            `json:"provenance"`
+	OccurredAt           time.Time         `json:"occurred_at_utc"`
 }
 
 type coreDiscoveryPlan struct {
@@ -273,8 +392,13 @@ type coreDiscoveryPlan struct {
 
 type coreDiscoveryCycleOutput struct {
 	Message                   string                         `json:"message"`
+	EvidenceIngestionEventID  string                         `json:"evidence_ingestion_event_id,omitempty"`
+	EvidenceIngestionStatus   string                         `json:"evidence_ingestion_status,omitempty"`
 	MachineObservationEventID string                         `json:"machine_observation_event_id,omitempty"`
+	MachineModelEventID       string                         `json:"machine_model_event_id,omitempty"`
 	MachineObservation        *coreObservation               `json:"machine_observation,omitempty"`
+	EvidenceCandidates        []coreEvidenceCandidateStatus  `json:"evidence_candidates,omitempty"`
+	FollowupStatus            string                         `json:"followup_status,omitempty"`
 	InventoryEventID          string                         `json:"inventory_event_id"`
 	HypothesisEventID         string                         `json:"hypothesis_event_id,omitempty"`
 	ExperimentEventID         string                         `json:"experiment_event_id,omitempty"`
@@ -306,6 +430,7 @@ func runCoreDiscoverCommand(args []string) error {
 	root := fs.String("root", "", "source tree to inspect (defaults to the current repository)")
 	store := fs.String("store", filepath.Join("results", "hami-core-v0", "knowledge.jsonl"), "versioned Hami knowledge ledger")
 	authorize := fs.Bool("authorize-safe-experiment", false, "authorize one bounded, source-hash-pinned AST-interpreter experiment")
+	evidencePath := fs.String("evidence", "", "validate and ingest a TEST benchmark evidence artifact before discovery")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -320,11 +445,305 @@ func runCoreDiscoverCommand(args []string) error {
 			return err
 		}
 	}
-	output, err := runCoreDiscoveryCycle(repoRoot, *store, *authorize)
+	var evidenceEvent coreLedgerEvent
+	evidenceStatus := ""
+	if *evidencePath != "" {
+		event, duplicate, err := ingestCoreMeasuredBenchmarkEvidence(repoRoot, *store, *evidencePath)
+		if err != nil {
+			return fmt.Errorf("ingest benchmark evidence: %w", err)
+		}
+		evidenceEvent = event
+		evidenceStatus = "ingested"
+		if duplicate {
+			evidenceStatus = "duplicate"
+		}
+	}
+	var output coreDiscoveryCycleOutput
+	var err error
+	if evidenceEvent.EventID != "" {
+		output, err = runCoreDiscoveryCycleContextWithEvidenceObserver(
+			context.Background(), repoRoot, *store, true, observeCoreMachine,
+		)
+	} else {
+		output, err = runCoreDiscoveryCycle(repoRoot, *store, *authorize)
+	}
+	if evidenceEvent.EventID != "" {
+		output.EvidenceIngestionEventID = evidenceEvent.EventID
+		output.EvidenceIngestionStatus = evidenceStatus
+	}
 	if writeErr := writeCoreJSON(os.Stdout, output); writeErr != nil {
 		return errors.Join(err, writeErr)
 	}
 	return err
+}
+
+func ingestCoreMeasuredBenchmarkEvidence(root, store, artifactPath string) (coreLedgerEvent, bool, error) {
+	info, err := os.Lstat(artifactPath)
+	if err != nil {
+		return coreLedgerEvent{}, false, fmt.Errorf("inspect evidence artifact: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 1<<20 {
+		return coreLedgerEvent{}, false, errors.New("evidence artifact must be a regular file between 1 byte and 1 MiB")
+	}
+	raw, err := os.ReadFile(artifactPath)
+	if err != nil {
+		return coreLedgerEvent{}, false, fmt.Errorf("read evidence artifact: %w", err)
+	}
+	artifact, artifactSHA256, err := validateCoreMeasuredBenchmarkArtifact(root, raw)
+	if err != nil {
+		return coreLedgerEvent{}, false, err
+	}
+	events, err := readCoreLedger(store)
+	if err != nil {
+		return coreLedgerEvent{}, false, fmt.Errorf("verify knowledge ledger before ingestion: %w", err)
+	}
+	record := buildCoreMeasuredBenchmarkEvidence(artifact, artifactSHA256)
+	for _, event := range events {
+		if event.EventType != "benchmark_evidence_ingested" {
+			continue
+		}
+		var existing coreMeasuredBenchmarkEvidence
+		if err := json.Unmarshal(event.Payload, &existing); err != nil {
+			return coreLedgerEvent{}, false, fmt.Errorf("decode evidence event %s: %w", event.EventID, err)
+		}
+		if existing.ArtifactSHA256 == artifactSHA256 {
+			return event, true, nil
+		}
+	}
+	event, err := appendCoreEvent(store, "benchmark_evidence_ingested", coreDiscoveryVersion, record)
+	if err != nil {
+		return coreLedgerEvent{}, false, fmt.Errorf("persist validated benchmark evidence: %w", err)
+	}
+	return event, false, nil
+}
+
+func validateCoreMeasuredBenchmarkArtifact(root string, raw []byte) (coreMeasuredBenchmarkArtifact, string, error) {
+	if len(raw) == 0 || len(raw) > 1<<20 {
+		return coreMeasuredBenchmarkArtifact{}, "", errors.New("evidence artifact size is outside the 1 MiB limit")
+	}
+	integrity, err := coreMeasuredBenchmarkIntegrity(raw)
+	if err != nil {
+		return coreMeasuredBenchmarkArtifact{}, "", fmt.Errorf("verify artifact integrity: %w", err)
+	}
+	var artifact coreMeasuredBenchmarkArtifact
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&artifact); err != nil {
+		return coreMeasuredBenchmarkArtifact{}, "", fmt.Errorf("decode evidence artifact: %w", err)
+	}
+	if err := ensureCoreJSONEOF(decoder); err != nil {
+		return coreMeasuredBenchmarkArtifact{}, "", err
+	}
+	if artifact.IntegritySHA256 == "" || artifact.IntegritySHA256 != integrity {
+		return coreMeasuredBenchmarkArtifact{}, "", errors.New("artifact integrity_sha256 does not match canonical contents")
+	}
+	if artifact.Schema != "hami-benchmark-evidence/v2" {
+		return coreMeasuredBenchmarkArtifact{}, "", fmt.Errorf("unsupported benchmark evidence schema %q", artifact.Schema)
+	}
+	if artifact.ExperimentID == "" || len(artifact.ExperimentID) > 128 ||
+		strings.ContainsAny(artifact.ExperimentID, " \t\r\n") {
+		return coreMeasuredBenchmarkArtifact{}, "", errors.New("experiment_id is missing or invalid")
+	}
+	if artifact.MeasuredAt.IsZero() || artifact.MeasuredAt.After(time.Now().UTC().Add(5*time.Minute)) {
+		return coreMeasuredBenchmarkArtifact{}, "", errors.New("measured_at_utc is missing or in the future")
+	}
+	if artifact.EvidenceClass != coreEvidenceTest {
+		return coreMeasuredBenchmarkArtifact{}, "", errors.New("benchmark evidence must remain classified TEST")
+	}
+	if artifact.Operation.Name == "" || artifact.Operation.Source == "" ||
+		artifact.Operation.Outcome == "" || artifact.Operation.BaselineWork == "" ||
+		artifact.Operation.OptimizedWork == "" {
+		return coreMeasuredBenchmarkArtifact{}, "", errors.New("operation identity, outcome, and baseline/optimized work descriptions are required")
+	}
+	if len(artifact.SourceSHA256) == 0 || artifact.SourceSHA256[artifact.Operation.Source] == "" {
+		return coreMeasuredBenchmarkArtifact{}, "", errors.New("source_sha256 must pin the operation source")
+	}
+	for path, expected := range artifact.SourceSHA256 {
+		if !isCoreSHA256(expected) {
+			return coreMeasuredBenchmarkArtifact{}, "", fmt.Errorf("source hash for %q is not a SHA-256 digest", path)
+		}
+		resolved, err := resolveCoreEvidenceSource(root, path)
+		if err != nil {
+			return coreMeasuredBenchmarkArtifact{}, "", err
+		}
+		actual, err := coreFileSHA256(resolved)
+		if err != nil {
+			return coreMeasuredBenchmarkArtifact{}, "", fmt.Errorf("hash source %q: %w", path, err)
+		}
+		if actual != expected {
+			return coreMeasuredBenchmarkArtifact{}, "", fmt.Errorf("stale evidence: source hash mismatch for %s", path)
+		}
+	}
+	if len(artifact.Command) == 0 || len(artifact.Profiles) < 2 ||
+		len(artifact.Profiles) > 16 || len(artifact.Limitations) == 0 {
+		return coreMeasuredBenchmarkArtifact{}, "", errors.New("command, at least two input profiles, and limitations are required")
+	}
+	if artifact.Correctness.Status != "PASS" || artifact.Correctness.Comparison == "" {
+		return coreMeasuredBenchmarkArtifact{}, "", errors.New("correctness comparison must be recorded as PASS")
+	}
+	for _, key := range []string{"go_version", "goos", "goarch", "cpu", "gomaxprocs"} {
+		if artifact.Environment[key] == "" {
+			return coreMeasuredBenchmarkArtifact{}, "", fmt.Errorf("environment is missing %q", key)
+		}
+	}
+	if artifact.Environment["gomaxprocs"] != "1" {
+		return coreMeasuredBenchmarkArtifact{}, "", errors.New("bounded benchmark evidence must record GOMAXPROCS=1")
+	}
+	seenProfiles := make(map[string]bool, len(artifact.Profiles))
+	for _, profile := range artifact.Profiles {
+		if profile.Name == "" || seenProfiles[profile.Name] || len(profile.InputShape) == 0 {
+			return coreMeasuredBenchmarkArtifact{}, "", errors.New("profile names must be unique and each profile needs an input_shape")
+		}
+		seenProfiles[profile.Name] = true
+		if len(profile.Baseline) < 3 || len(profile.Baseline) != len(profile.Optimized) {
+			return coreMeasuredBenchmarkArtifact{}, "", fmt.Errorf("profile %q must have at least three paired baseline/optimized samples", profile.Name)
+		}
+		for name, value := range profile.InputShape {
+			if name == "" || math.IsNaN(value) || math.IsInf(value, 0) {
+				return coreMeasuredBenchmarkArtifact{}, "", fmt.Errorf("profile %q has an invalid input shape dimension", profile.Name)
+			}
+		}
+		for _, sample := range append(append([]coreMeasuredBenchmarkSample(nil), profile.Baseline...), profile.Optimized...) {
+			if sample.NSPerOp <= 0 || math.IsNaN(sample.NSPerOp) || math.IsInf(sample.NSPerOp, 0) {
+				return coreMeasuredBenchmarkArtifact{}, "", fmt.Errorf("profile %q contains an invalid ns/op measurement", profile.Name)
+			}
+		}
+	}
+	for key, value := range artifact.Environment {
+		if key == "" || value == "" {
+			return coreMeasuredBenchmarkArtifact{}, "", errors.New("environment keys and values must be non-empty")
+		}
+	}
+	digest := sha256.Sum256(raw)
+	return artifact, hex.EncodeToString(digest[:]), nil
+}
+
+func coreMeasuredBenchmarkIntegrity(raw []byte) (string, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var document map[string]any
+	if err := decoder.Decode(&document); err != nil {
+		return "", err
+	}
+	if err := ensureCoreJSONEOF(decoder); err != nil {
+		return "", err
+	}
+	integrity, ok := document["integrity_sha256"].(string)
+	if !ok || !isCoreSHA256(integrity) {
+		return "", errors.New("integrity_sha256 is missing or invalid")
+	}
+	delete(document, "integrity_sha256")
+	canonical, err := json.Marshal(document)
+	if err != nil {
+		return "", fmt.Errorf("canonicalize evidence artifact: %w", err)
+	}
+	digest := sha256.Sum256(canonical)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func ensureCoreJSONEOF(decoder *json.Decoder) error {
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return errors.New("evidence artifact contains trailing JSON data")
+		}
+		return fmt.Errorf("decode trailing JSON data: %w", err)
+	}
+	return nil
+}
+
+func resolveCoreEvidenceSource(root, relative string) (string, error) {
+	if filepath.IsAbs(relative) || !filepath.IsLocal(filepath.FromSlash(relative)) {
+		return "", fmt.Errorf("source path %q must be repository-relative", relative)
+	}
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve repository root: %w", err)
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve repository root symlinks: %w", err)
+	}
+	path := filepath.Join(root, filepath.FromSlash(relative))
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", fmt.Errorf("inspect source %q: %w", relative, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("source %q is not a regular file", relative)
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve source %q: %w", relative, err)
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("source %q resolves outside the repository", relative)
+	}
+	return resolved, nil
+}
+
+func isCoreSHA256(value string) bool {
+	if len(value) != sha256.Size*2 {
+		return false
+	}
+	decoded, err := hex.DecodeString(value)
+	return err == nil && hex.EncodeToString(decoded) == value
+}
+
+func buildCoreMeasuredBenchmarkEvidence(
+	artifact coreMeasuredBenchmarkArtifact,
+	artifactSHA256 string,
+) coreMeasuredBenchmarkEvidence {
+	sourceHash := artifact.SourceSHA256[artifact.Operation.Source]
+	evidenceID := coreKnowledgeID(
+		"evidence", artifactSHA256, artifact.ExperimentID, artifact.IntegritySHA256,
+	)
+	entityID := coreKnowledgeID(
+		"entity", artifact.Operation.Name, artifact.Operation.Source, sourceHash,
+	)
+	capabilityID := coreKnowledgeID(
+		"capability", "benchmark-evidence-ingestion", artifactSHA256, coreDiscoveryVersion,
+	)
+	now := artifact.MeasuredAt.UTC()
+	evidence := coreKnowledgeEvidence{
+		ID: evidenceID, Kind: "benchmark_measurement",
+		Claim:      "A local TEST benchmark measured the recorded baseline and optimized input profiles; it does not establish production or media-path performance.",
+		SourcePath: artifact.Operation.Source, SourceSHA256: sourceHash,
+		Class: coreEvidenceTest, Provenance: "validated local Go benchmark artifact",
+		Confidence: 0.8, ObservedAt: now,
+	}
+	entity := coreKnowledgeEntity{
+		ID: entityID, Kind: "operation", Name: artifact.Operation.Name,
+		SourcePath: artifact.Operation.Source, SourceSHA256: sourceHash,
+		EvidenceID: evidenceID, Class: coreEvidenceTest,
+		Provenance: "benchmark artifact " + artifactSHA256,
+		Confidence: evidence.Confidence, ObservedAt: now,
+		Attributes: map[string]string{
+			"experiment_id":  artifact.ExperimentID,
+			"platform":       artifact.Environment["goos"] + "/" + artifact.Environment["goarch"],
+			"input_profiles": strconv.Itoa(len(artifact.Profiles)),
+		},
+	}
+	relation := coreKnowledgeRelation{
+		ID:   coreKnowledgeID("relation", entityID, "measured_by", evidenceID),
+		From: entityID, Kind: "measured_by", To: evidenceID, EvidenceID: evidenceID,
+		SourceSHA256: sourceHash, Class: coreEvidenceTest,
+		Provenance: "validated local Go benchmark artifact", Confidence: evidence.Confidence,
+		ObservedAt: now,
+	}
+	capability := coreDiscoveredCapability{
+		ID: capabilityID, Name: "validated benchmark evidence ingestion",
+		EntityID: entityID, EntityName: entity.Name, EvidenceID: evidenceID,
+		SourceSHA256: sourceHash, Class: coreEvidenceTest,
+		Provenance: coreDiscoveryVersion, Confidence: evidence.Confidence, ObservedAt: now,
+	}
+	return coreMeasuredBenchmarkEvidence{
+		ExperimentID: artifact.ExperimentID, ArtifactSHA256: artifactSHA256,
+		IntegritySHA256: artifact.IntegritySHA256, Evidence: evidence,
+		Operation: entity, Relations: []coreKnowledgeRelation{relation},
+		Capability: capability, Artifact: artifact,
+	}
 }
 
 func runCoreDiscoveryAgentCommand(args []string) error {
@@ -371,6 +790,23 @@ func runCoreDiscoveryAgent(
 	authorize bool,
 	stdout, stderr io.Writer,
 ) error {
+	return runCoreDiscoveryAgentWithObserver(
+		parent, root, store, interval, maxRuntime, count, authorize,
+		stdout, stderr, observeCoreMachine,
+	)
+}
+
+type coreDiscoveryMachineObserver func(context.Context, bool) (coreObservation, error)
+
+func runCoreDiscoveryAgentWithObserver(
+	parent context.Context,
+	root, store string,
+	interval, maxRuntime time.Duration,
+	count int,
+	authorize bool,
+	stdout, stderr io.Writer,
+	observe coreDiscoveryMachineObserver,
+) error {
 	ctx, cancel := context.WithTimeout(parent, maxRuntime)
 	defer cancel()
 	if count < 0 || count > coreDiscoveryMaxAgentCycles ||
@@ -386,7 +822,9 @@ func runCoreDiscoveryAgent(
 			return nil
 		}
 		fmt.Fprintf(stderr, "Hami Core discovery cycle %d starting\n", cycle+1)
-		output, err := runCoreDiscoveryCycleContext(ctx, root, store, authorize, cycle == 0)
+		output, err := runCoreDiscoveryCycleContextWithObserver(
+			ctx, root, store, authorize, cycle == 0, observe,
+		)
 		if writeErr := writeCoreJSON(stdout, output); writeErr != nil {
 			return errors.Join(err, writeErr)
 		}
@@ -418,6 +856,42 @@ func runCoreDiscoveryCycleContext(
 	authorize bool,
 	recordRestart bool,
 ) (coreDiscoveryCycleOutput, error) {
+	return runCoreDiscoveryCycleContextWithObserver(
+		ctx, root, store, authorize, recordRestart, observeCoreMachine,
+	)
+}
+
+func runCoreDiscoveryCycleContextWithObserver(
+	ctx context.Context,
+	root, store string,
+	authorize bool,
+	recordRestart bool,
+	observe coreDiscoveryMachineObserver,
+) (coreDiscoveryCycleOutput, error) {
+	return runCoreDiscoveryCycleContextWithOptions(
+		ctx, root, store, authorize, recordRestart, observe, false,
+	)
+}
+
+func runCoreDiscoveryCycleContextWithEvidenceObserver(
+	ctx context.Context,
+	root, store string,
+	recordRestart bool,
+	observe coreDiscoveryMachineObserver,
+) (coreDiscoveryCycleOutput, error) {
+	return runCoreDiscoveryCycleContextWithOptions(
+		ctx, root, store, false, recordRestart, observe, true,
+	)
+}
+
+func runCoreDiscoveryCycleContextWithOptions(
+	ctx context.Context,
+	root, store string,
+	authorize bool,
+	recordRestart bool,
+	observe coreDiscoveryMachineObserver,
+	focusEvidence bool,
+) (coreDiscoveryCycleOutput, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return coreDiscoveryCycleOutput{}, fmt.Errorf("resolve source root: %w", err)
@@ -448,16 +922,45 @@ func runCoreDiscoveryCycleContext(
 		}
 	}
 
-	observation, err := observeCoreMachine(ctx, false)
+	observation, err := observe(ctx, false)
 	if err != nil {
 		return output, fmt.Errorf("observe machine before source discovery: %w", err)
 	}
-	observationEvent, err := appendCoreEvent(store, "machine_observation", coreDiscoveryVersion, observation)
+	observation, observationEvent, err := persistCoreDiscoveryMachineObservation(
+		store, observation, coreObservation{}, false,
+	)
 	if err != nil {
 		return output, fmt.Errorf("persist discovery machine observation: %w", err)
 	}
 	output.MachineObservationEventID = observationEvent.EventID
 	output.MachineObservation = &observation
+	model := buildCoreMachineModel(observation, observationEvent.EventID)
+	modelEvent, err := appendCoreEvent(store, "machine_model", coreDiscoveryVersion, model)
+	if err != nil {
+		return output, fmt.Errorf("persist discovery machine model: %w", err)
+	}
+	output.MachineModelEventID = modelEvent.EventID
+
+	if focusEvidence {
+		events, err = readCoreLedger(store)
+		if err != nil {
+			return output, fmt.Errorf("reload measured evidence: %w", err)
+		}
+		plans, statuses, err := buildCoreMeasuredBenchmarkPlans(root, events)
+		if err != nil {
+			return output, err
+		}
+		output.EvidenceCandidates = statuses
+		output.CandidateScores = coreDiscoveryCandidateScores(nil, plans)
+		if len(plans) == 0 {
+			output.FollowupStatus = coreEvidenceNoPlanStatus(statuses)
+			output.Message = "Hami Core observed the host and retrieved prior TEST evidence, but no fresh eligible follow-up remains."
+			return output, nil
+		}
+		return runCoreMeasuredEvidencePlan(
+			ctx, store, observation, observationEvent, modelEvent, plans[0], plans, statuses, output,
+		)
+	}
 
 	inventory, functions, err := inspectCoreRepository(ctx, root)
 	if err != nil {
@@ -481,8 +984,35 @@ func runCoreDiscoveryCycleContext(
 		return output, fmt.Errorf("reload inventory evidence: %w", err)
 	}
 	plans := buildCoreDiscoveryPlans(inventory, functions, events)
+	measuredPlans, evidenceStatuses, err := buildCoreMeasuredBenchmarkPlans(root, events)
+	if err != nil {
+		return output, err
+	}
+	plans = append(plans, measuredPlans...)
+	output.EvidenceCandidates = evidenceStatuses
+	machinePlan := buildCoreMachineResourcePlan(root, observation, observationEvent.EventID, events, time.Now().UTC())
+	output.CandidateScores = coreDiscoveryCandidateScores(machinePlan, plans)
+	if machinePlan != nil {
+		bestSourceScore := 0.0
+		for _, plan := range plans {
+			score := coreDiscoverySourcePlanScore(plan)
+			if score > bestSourceScore {
+				bestSourceScore = score
+			}
+		}
+		if machinePlan.Score >= bestSourceScore {
+			return runCoreMachineDiscoveryCycle(
+				ctx, store, observe, observation, observationEvent,
+				inventoryEvent, machinePlan, output,
+			)
+		}
+	}
 	if len(plans) == 0 {
-		output.Message = "Hami Core recorded source facts, but found no unattempted function that fits the bounded interpreter."
+		if machinePlan != nil {
+			output.Message = "Hami Core retained the resource observation but selected no experiment because another candidate has higher expected value or the same condition was recently tested."
+		} else {
+			output.Message = "Hami Core recorded source facts, but found no unattempted function that fits the bounded interpreter."
+		}
 		action := coreDiscoveryAction{
 			ID: "source-scan-" + inventory.Fingerprint[:16], Kind: "source_inspection",
 			Status: "completed_no_safe_experiment", Actor: "HAMI", Scope: "read-only Go AST inspection",
@@ -494,12 +1024,19 @@ func runCoreDiscoveryCycleContext(
 		return output, nil
 	}
 	sort.Slice(plans, func(i, j int) bool {
-		if plans[i].Score != plans[j].Score {
-			return plans[i].Score > plans[j].Score
+		left, right := coreDiscoverySourcePlanScore(plans[i]), coreDiscoverySourcePlanScore(plans[j])
+		if left != right {
+			return left > right
 		}
 		return plans[i].Experiment.ID < plans[j].Experiment.ID
 	})
 	selected := plans[0]
+	if selected.Experiment.Domain == "benchmark_evidence_followup" {
+		return runCoreMeasuredEvidencePlan(
+			ctx, store, observation, observationEvent, modelEvent,
+			selected, plans, evidenceStatuses, output,
+		)
+	}
 	output.Hypotheses = selected.Hypotheses
 	hypothesisEvent, err := appendCoreEvent(store, "discovery_hypotheses", coreDiscoveryVersion, selected.Hypotheses)
 	if err != nil {
@@ -513,11 +1050,6 @@ func runCoreDiscoveryCycleContext(
 		return output, fmt.Errorf("persist generated experiment: %w", err)
 	}
 	output.ExperimentEventID = experimentEvent.EventID
-	for _, plan := range plans {
-		output.CandidateScores = append(output.CandidateScores, coreCandidateScore{
-			CandidateID: plan.Experiment.ID, Score: plan.Score, Status: "eligible", Reason: plan.ScoreReason,
-		})
-	}
 	decision := coreDecision{
 		AlgorithmVersion: coreDiscoveryVersion, Status: "selected",
 		Hypothesis: selected.Experiment.Hypothesis,
@@ -627,6 +1159,1737 @@ func runCoreDiscoveryCycleContext(
 		return output, fmt.Errorf("safe discovery experiment %s failed: %s", result.ExperimentID, result.Failure)
 	}
 	return output, nil
+}
+
+func runCoreMeasuredEvidencePlan(
+	ctx context.Context,
+	store string,
+	observation coreObservation,
+	observationEvent, modelEvent coreLedgerEvent,
+	selected coreDiscoveryPlan,
+	alternatives []coreDiscoveryPlan,
+	statuses []coreEvidenceCandidateStatus,
+	output coreDiscoveryCycleOutput,
+) (coreDiscoveryCycleOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return output, err
+	}
+	if len(selected.Experiment.EvidenceIDs) == 0 || len(selected.Hypotheses) == 0 {
+		return output, errors.New("selected evidence follow-up has no evidence reference or hypothesis")
+	}
+	events, err := readCoreLedger(store)
+	if err != nil {
+		return output, fmt.Errorf("reload selected benchmark evidence: %w", err)
+	}
+	var evidence coreMeasuredBenchmarkEvidence
+	for _, event := range events {
+		if event.EventID != selected.Experiment.EvidenceIDs[0] {
+			continue
+		}
+		if err := json.Unmarshal(event.Payload, &evidence); err != nil {
+			return output, fmt.Errorf("decode selected benchmark evidence %s: %w", event.EventID, err)
+		}
+		break
+	}
+	if evidence.ArtifactSHA256 == "" {
+		return output, errors.New("selected benchmark evidence event is missing from the verified ledger")
+	}
+	output.EvidenceCandidates = statuses
+	output.CandidateScores = coreDiscoveryCandidateScores(nil, alternatives)
+	output.Hypotheses = selected.Hypotheses
+	output.Experiment = &selected.Experiment
+	hypothesisEvent, err := appendCoreEvent(
+		store, "discovery_hypotheses", coreDiscoveryVersion, selected.Hypotheses,
+	)
+	if err != nil {
+		return output, fmt.Errorf("persist evidence-derived hypothesis: %w", err)
+	}
+	output.HypothesisEventID = hypothesisEvent.EventID
+	experimentEvent, err := appendCoreEvent(
+		store, "discovery_experiment_proposed", coreDiscoveryVersion, selected.Experiment,
+	)
+	if err != nil {
+		return output, fmt.Errorf("persist evidence-derived follow-up: %w", err)
+	}
+	output.ExperimentEventID = experimentEvent.EventID
+	evidenceIDs := append([]string(nil), selected.Experiment.EvidenceIDs...)
+	evidenceIDs = append(evidenceIDs, observationEvent.EventID, modelEvent.EventID, hypothesisEvent.EventID)
+	for _, event := range events {
+		if event.EventType != "resource_assessment" {
+			continue
+		}
+		var assessment coreResourceAssessment
+		if json.Unmarshal(event.Payload, &assessment) == nil &&
+			assessment.ObservationEventID == observationEvent.EventID {
+			evidenceIDs = append(evidenceIDs, event.EventID)
+			break
+		}
+	}
+	decision := coreDecision{
+		AlgorithmVersion: coreDiscoveryVersion, Status: "selected_pending_gates",
+		Hypothesis: selected.Experiment.Hypothesis,
+		Hypotheses: []coreHypothesis{{
+			ID: selected.Hypotheses[0].ID, Statement: selected.Hypotheses[0].Statement,
+			Prediction: selected.Hypotheses[0].Prediction,
+			Confidence: selected.Hypotheses[0].Confidence, Status: selected.Hypotheses[0].Status,
+		}},
+		Prediction: selected.Experiment.ExpectedResult,
+		Confidence: selected.Experiment.Confidence, Rationale: selected.Experiment.SelectionReason,
+		EvidenceEventIDs: deduplicateStrings(evidenceIDs),
+		CandidateScores:  output.CandidateScores,
+	}
+	decisionEvent, err := appendCoreEvent(store, "discovery_decision", coreDiscoveryVersion, decision)
+	if err != nil {
+		return output, fmt.Errorf("persist evidence-driven selection: %w", err)
+	}
+	output.DecisionEventID = decisionEvent.EventID
+
+	resourceAllowed, resourceReason := coreMeasuredBenchmarkResourceGate(observation)
+	authorization := coreAutonomyDecision{
+		Decision: "deny", Level: "red",
+		Scope: selected.Experiment.SafetyClass, CandidateID: selected.Experiment.ID,
+		SourceSHA256: selected.Experiment.SourceSHA256, Allowed: false,
+		Reason: "No explicit operator authorization was supplied for this exact native benchmark.",
+		ProhibitedActions: []string{
+			"native benchmark execution", "media startup", "network access",
+			"production changes", "process termination", "external communication",
+		},
+	}
+	if !resourceAllowed {
+		authorization.Reason += " Resource gate: " + resourceReason
+	}
+	authorizationEvent, err := appendCoreEvent(
+		store, "autonomy_decision", coreDiscoveryVersion, authorization,
+	)
+	if err != nil {
+		return output, fmt.Errorf("persist evidence-follow-up authorization decision: %w", err)
+	}
+	output.AuthorizationEventID = authorizationEvent.EventID
+	output.Authorization = &authorization
+	actionStatus := "blocked_authorization"
+	output.FollowupStatus = "needs_authorization"
+	if !resourceAllowed {
+		actionStatus = "blocked_resource_and_authorization"
+		output.FollowupStatus = actionStatus
+	}
+	actionEvidence := append([]string(nil), evidenceIDs...)
+	actionEvidence = append(actionEvidence, experimentEvent.EventID, decisionEvent.EventID, authorizationEvent.EventID)
+	action := coreDiscoveryAction{
+		ID: selected.Experiment.ID + "/gate", Kind: "bounded_benchmark_followup",
+		Status: actionStatus, Actor: "HAMI", Scope: selected.Experiment.SafetyClass,
+		TargetEntityID: evidence.Operation.ID, CapabilityID: evidence.Capability.ID,
+		ExperimentID:         selected.Experiment.ID,
+		AuthorizationEventID: authorizationEvent.EventID,
+		TargetOwnership:      "The target is a repository benchmark; no process or shared service is controlled.",
+		PredictedEffect:      selected.Experiment.ExpectedResult,
+		CleanupPlan:          "No benchmark subprocess is started; no cleanup or rollback action is required.",
+		SourceSHA256:         selected.Experiment.SourceSHA256,
+		EvidenceIDs:          deduplicateStrings(actionEvidence), Class: coreEvidenceHypothesis,
+		Provenance: coreDiscoveryVersion, OccurredAt: time.Now().UTC(),
+	}
+	actionEvent, err := appendCoreEvent(store, "discovery_action", coreDiscoveryVersion, action)
+	if err != nil {
+		return output, fmt.Errorf("persist blocked evidence-follow-up action: %w", err)
+	}
+	for index := range output.EvidenceCandidates {
+		if output.EvidenceCandidates[index].FollowupID == selected.Experiment.ID {
+			output.EvidenceCandidates[index].Status = output.FollowupStatus
+			output.EvidenceCandidates[index].Reason = authorization.Reason
+			output.EvidenceCandidates[index].RelatedEventID = actionEvent.EventID
+		}
+	}
+	output.Message = "Hami Core validated and persisted TEST benchmark evidence, observed the host, generated a falsifiable HYPOTHESIS, selected a follow-up using the existing discovery score, and recorded that execution was blocked by the applicable gates."
+	return output, nil
+}
+
+func coreMeasuredBenchmarkResourceGate(observation coreObservation) (bool, string) {
+	assessment := observation.ResourceAssessment
+	if assessment == nil {
+		return false, "the existing Core resource assessment is unavailable"
+	}
+	swapUsed, available := coreDiscoveryMeasurement(observation, "swap_used_bytes")
+	if !available {
+		return false, "used-swap telemetry is unavailable"
+	}
+	if swapUsed > float64(coreResourceMaxUsedSwapBytes) {
+		return false, "used swap exceeds the existing protected 512 MiB stop rule"
+	}
+	if assessment.MemoryPressureState != "normal" {
+		return false, "memory pressure is not confirmed NORMAL"
+	}
+	if assessment.CPUState == "saturated" {
+		return false, "the existing Core resource assessment reports saturated CPU"
+	}
+	if strings.HasPrefix(assessment.ExistingMediaGate, "blocked:") {
+		return false, assessment.ExistingMediaGate
+	}
+	if strings.HasPrefix(assessment.ExistingMediaGate, "unknown:") {
+		return false, assessment.ExistingMediaGate
+	}
+	return true, "existing host resource assessment meets observed gates"
+}
+
+func coreEvidenceNoPlanStatus(statuses []coreEvidenceCandidateStatus) string {
+	for _, preferred := range []string{
+		"blocked_resource", "blocked_resource_and_authorization", "needs_authorization",
+		"completed", "failed", "inconclusive", "stale_evidence", "pending",
+	} {
+		for _, status := range statuses {
+			if status.Status == preferred {
+				return preferred
+			}
+		}
+	}
+	return "no_eligible_followup"
+}
+
+func persistCoreDiscoveryMachineObservation(
+	store string,
+	observation, previous coreObservation,
+	hasPrevious bool,
+) (coreObservation, coreLedgerEvent, error) {
+	if observation.EvidenceClass == "" {
+		observation.EvidenceClass = coreEvidenceTest
+	}
+	if hasPrevious {
+		addCoreNetworkDelta(&observation, previous)
+		addCoreResourceDeltas(&observation, previous)
+	}
+	event, err := appendCoreEvent(store, "machine_observation", coreDiscoveryVersion, observation)
+	if err != nil {
+		return coreObservation{}, coreLedgerEvent{}, err
+	}
+	assessment := assessCoreResourceObservation(observation, previous, hasPrevious)
+	assessment.ObservationEventID = event.EventID
+	if _, err := appendCoreEvent(store, "resource_assessment", coreResourceAlgorithmVersion, assessment); err != nil {
+		return coreObservation{}, coreLedgerEvent{}, err
+	}
+	observation.ResourceAssessment = &assessment
+	return observation, event, nil
+}
+
+func coreDiscoveryMeasurement(observation coreObservation, name string) (float64, bool) {
+	for _, reading := range observation.Measurements {
+		if reading.Name != name || reading.Status != "available" {
+			continue
+		}
+		if math.IsNaN(reading.Value) || math.IsInf(reading.Value, 0) {
+			return 0, false
+		}
+		return reading.Value, true
+	}
+	return 0, false
+}
+
+func coreDiscoveryMeasurementStatus(observation coreObservation, name string) string {
+	for _, reading := range observation.Measurements {
+		if reading.Name == name {
+			return reading.Status
+		}
+	}
+	return "unknown"
+}
+
+func coreDiscoveryResourceConditionFingerprint(observation coreObservation) string {
+	pressure, pressureOK := coreDiscoveryMeasurement(observation, "memory_pressure_level")
+	swapUsed, swapOK := coreDiscoveryMeasurement(observation, "swap_used_bytes")
+	available, availableOK := coreDiscoveryMeasurement(observation, "memory_available_bytes")
+	cpuIdle, cpuOK := coreDiscoveryMeasurement(observation, "system_cpu_idle_percent")
+	compressed, compressedOK := coreDiscoveryMeasurement(observation, "memory_compressed_occupied_bytes")
+	processInventory := coreDiscoveryMeasurementStatus(observation, "process_inventory")
+	pressureState := "unknown"
+	if pressureOK {
+		pressureState = fmt.Sprintf("level-%.0f", pressure)
+	}
+	swapBand := "unknown"
+	if swapOK {
+		switch {
+		case swapUsed == 0:
+			swapBand = "zero"
+		case swapUsed <= float64(coreResourceMaxUsedSwapBytes):
+			swapBand = "below-existing-gate"
+		case swapUsed <= 2<<30:
+			swapBand = "above-gate-to-2gib"
+		default:
+			swapBand = "above-2gib"
+		}
+	}
+	availableBand := "unknown"
+	if availableOK {
+		switch {
+		case available < 4<<30:
+			availableBand = "below-4gib"
+		case available < 8<<30:
+			availableBand = "4-to-8gib"
+		default:
+			availableBand = "at-least-8gib"
+		}
+	}
+	cpuBand := "unknown"
+	if cpuOK {
+		switch {
+		case cpuIdle < 30:
+			cpuBand = "below-30-percent-idle"
+		case cpuIdle < 50:
+			cpuBand = "30-to-50-percent-idle"
+		default:
+			cpuBand = "at-least-50-percent-idle"
+		}
+	}
+	compressionStatus := "unavailable"
+	if compressedOK && compressed > 0 {
+		compressionStatus = "present"
+	} else if compressedOK {
+		compressionStatus = "zero"
+	}
+	signature := strings.Join([]string{
+		pressureState, swapBand, availableBand, cpuBand, compressionStatus, processInventory,
+		coreDiscoveryMeasurementStatus(observation, "pageins_total"),
+		coreDiscoveryMeasurementStatus(observation, "pageouts_total"),
+		coreDiscoveryMeasurementStatus(observation, "swapouts_total"),
+	}, "|")
+	return coreKnowledgeID("machine-condition", signature, "", coreDiscoveryVersion)
+}
+
+func buildCoreMachineResourcePlan(
+	root string,
+	observation coreObservation,
+	observationEventID string,
+	events []coreLedgerEvent,
+	now time.Time,
+) *coreDiscoveryPlan {
+	pressure, hasPressure := coreDiscoveryMeasurement(observation, "memory_pressure_level")
+	swapUsed, hasSwap := coreDiscoveryMeasurement(observation, "swap_used_bytes")
+	if !(hasPressure && pressure > coreResourceNormalPressureLevel) &&
+		!(hasSwap && swapUsed > float64(coreResourceMaxUsedSwapBytes)) {
+		return nil
+	}
+	fingerprint := coreDiscoveryResourceConditionFingerprint(observation)
+	for _, event := range events {
+		if event.EventType != "discovery_experiment_proposed" &&
+			event.EventType != "discovery_experiment_result" {
+			continue
+		}
+		var prior coreDiscoveryExperiment
+		if event.EventType == "discovery_experiment_proposed" {
+			if json.Unmarshal(event.Payload, &prior) != nil {
+				continue
+			}
+		} else {
+			var result coreDiscoveryExperimentResult
+			if json.Unmarshal(event.Payload, &result) != nil {
+				continue
+			}
+			if result.Domain != "machine_resource" {
+				continue
+			}
+			prior.Domain = result.Domain
+			prior.ConditionFingerprint = result.ConditionFingerprint
+		}
+		if prior.Domain != "machine_resource" || prior.ConditionFingerprint != fingerprint {
+			continue
+		}
+		age := now.Sub(event.OccurredAt)
+		if age >= 0 && age < coreDiscoveryResourceCooldown {
+			return nil
+		}
+	}
+
+	unknowns := []string{
+		"One host snapshot cannot establish whether occupied swap is actively changing.",
+		"Pressure attribution to unmanaged processes is intentionally unavailable in this privacy-bounded observer.",
+	}
+	if coreDiscoveryMeasurementStatus(observation, "swapouts_total") != "available" ||
+		coreDiscoveryMeasurementStatus(observation, "pageouts_total") != "available" {
+		unknowns = append(unknowns, "Native paging counters are unavailable or have no comparable interval yet.")
+	}
+	if coreDiscoveryMeasurementStatus(observation, "process_inventory") != "available" {
+		unknowns = append(unknowns, "Core-descendant process inventory is unavailable.")
+	}
+	evidenceIDs := []string{observationEventID}
+	observedCondition := "the current non-normal memory-pressure reading"
+	if hasSwap && swapUsed > float64(coreResourceMaxUsedSwapBytes) {
+		observedCondition = fmt.Sprintf("occupied swap of %.0f bytes, above the existing protected 512 MiB gate", swapUsed)
+	}
+	if hasPressure {
+		observedCondition += fmt.Sprintf(" and pressure level %.0f", pressure)
+	}
+	sourceHash := ""
+	sourcePath := ""
+	if observation.EvidenceClass == coreEvidenceReal {
+		if rootInfo, err := os.Stat(root); err == nil && rootInfo.IsDir() {
+			sourcePath = "internal/hamicore/core.go"
+			if hash, hashErr := coreFileSHA256(filepath.Join(root, filepath.FromSlash(sourcePath))); hashErr == nil {
+				sourceHash = hash
+			} else {
+				sourcePath = ""
+			}
+		}
+	}
+	observedAt := observation.ObservedAt
+	if observedAt.IsZero() {
+		observedAt = now
+	}
+	pressureHypothesisID := coreKnowledgeID("hypothesis", fingerprint, "active-swapout", coreDiscoveryVersion)
+	occupancyHypothesisID := coreKnowledgeID("hypothesis", fingerprint, "retained-swap-occupancy", coreDiscoveryVersion)
+	coreFootprintHypothesisID := coreKnowledgeID("hypothesis", fingerprint, "core-self-footprint", coreDiscoveryVersion)
+	compressionHypothesisID := coreKnowledgeID("hypothesis", fingerprint, "compressed-memory-coobservation", coreDiscoveryVersion)
+	activeSupport, activeContradiction := []string{}, []string{}
+	if rate, available := coreDiscoveryMeasurement(observation, "swapouts_per_second"); available {
+		if rate > 0 {
+			activeSupport = append(activeSupport, observationEventID)
+		} else {
+			activeContradiction = append(activeContradiction, observationEventID)
+		}
+	}
+	occupancySupport, occupancyContradiction := []string{}, []string{}
+	if rate, available := coreDiscoveryMeasurement(observation, "swapouts_per_second"); available {
+		if rate == 0 {
+			occupancySupport = append(occupancySupport, observationEventID)
+		} else {
+			occupancyContradiction = append(occupancyContradiction, observationEventID)
+		}
+	}
+	footprintSupport, footprintContradiction := []string{}, []string{}
+	if total, totalAvailable := coreDiscoveryMeasurement(observation, "physical_memory_bytes"); totalAvailable && total > 0 {
+		if footprint, footprintAvailable := coreDiscoveryMeasurement(observation, "hami_core_process_physical_footprint_bytes"); footprintAvailable {
+			if footprint/total >= 0.01 {
+				footprintSupport = append(footprintSupport, observationEventID)
+			} else {
+				footprintContradiction = append(footprintContradiction, observationEventID)
+			}
+		}
+	}
+	compressionSupport, compressionContradiction := []string{}, []string{}
+	if total, totalAvailable := coreDiscoveryMeasurement(observation, "physical_memory_bytes"); totalAvailable && total > 0 {
+		if compressed, compressedAvailable := coreDiscoveryMeasurement(observation, "memory_compressed_occupied_bytes"); compressedAvailable {
+			if compressed/total >= 0.01 {
+				compressionSupport = append(compressionSupport, observationEventID)
+			} else {
+				compressionContradiction = append(compressionContradiction, observationEventID)
+			}
+		}
+	}
+	hypotheses := []coreDiscoveryHypothesis{
+		{
+			ID: pressureHypothesisID,
+			Statement: fmt.Sprintf(
+				"%s is accompanied by active swap-out during the investigation window.",
+				observedCondition,
+			),
+			Prediction:  "At least one of the next two native-counter intervals reports positive swap-outs.",
+			Alternative: "Occupied swap is stable and both swap-out counter intervals remain zero.",
+			EntityIDs:   []string{"machine", "memory"}, ContextEvidenceIDs: append([]string{}, evidenceIDs...),
+			EvidenceIDs: activeSupport, ContradictingEvidenceIDs: activeContradiction,
+			Unknowns:               append([]string(nil), unknowns...),
+			ConfidenceBasis:        "The current pressure/swap readings are direct observations, but a single sample has no interval activity data.",
+			FalsificationCondition: "Both measured intervals have available zero swap-out rates.",
+			SourceSHA256:           sourceHash, Class: coreEvidenceHypothesis,
+			Provenance: coreDiscoveryVersion, Confidence: 0.45, Status: "untested", ObservedAt: observedAt,
+		},
+		{
+			ID: occupancyHypothesisID,
+			Statement: fmt.Sprintf(
+				"During the investigation window, %s persists as occupied swap without ongoing swap-out churn.",
+				observedCondition,
+			),
+			Prediction:  "Swap occupancy changes by less than 1%% and both measured swap-out rates are zero.",
+			Alternative: "Swap occupancy or swap-out counters rise materially during the same window.",
+			EntityIDs:   []string{"machine", "memory"}, ContextEvidenceIDs: append([]string{}, evidenceIDs...),
+			EvidenceIDs: occupancySupport, ContradictingEvidenceIDs: occupancyContradiction,
+			Unknowns:               append([]string(nil), unknowns...),
+			ConfidenceBasis:        "High occupied swap is observed; persistence and absence of current swap-out activity are not yet measured.",
+			FalsificationCondition: "Either interval has positive swap-outs or occupancy changes by at least 1%.",
+			SourceSHA256:           sourceHash, Class: coreEvidenceHypothesis,
+			Provenance: coreDiscoveryVersion, Confidence: 0.4, Status: "competing", ObservedAt: observedAt,
+		},
+		{
+			ID:          coreFootprintHypothesisID,
+			Statement:   "Hami Core's own measured physical footprint is at least 1% of reported physical memory.",
+			Prediction:  "Core's measured physical footprint exceeds 1% of reported physical memory in at least two samples.",
+			Alternative: "Core's own physical footprint remains below 1% of physical memory.",
+			EntityIDs:   []string{"process", "memory"}, ContextEvidenceIDs: append([]string{}, evidenceIDs...),
+			EvidenceIDs: footprintSupport, ContradictingEvidenceIDs: footprintContradiction,
+			Unknowns:               []string{"A process footprint is not a causal explanation for system-wide pressure."},
+			ConfidenceBasis:        "The observer can measure Core itself, but the current sample alone cannot establish sustained contribution.",
+			FalsificationCondition: "Core's measured footprint remains below 1% of physical memory in every sample.",
+			SourceSHA256:           sourceHash, Class: coreEvidenceHypothesis,
+			Provenance: coreDiscoveryVersion, Confidence: 0.15, Status: "competing", ObservedAt: observedAt,
+		},
+		{
+			ID:          compressionHypothesisID,
+			Statement:   "Compressed memory occupies at least 1% of physical memory during the observed pressure/swap condition; this is a co-observation, not a causal explanation.",
+			Prediction:  "Measured compressed memory is at least 1% of physical memory in two or more of the next three samples.",
+			Alternative: "Compressed memory remains below 1% of physical memory or cannot be measured.",
+			EntityIDs:   []string{"machine", "memory"}, ContextEvidenceIDs: append([]string{}, evidenceIDs...),
+			EvidenceIDs: compressionSupport, ContradictingEvidenceIDs: compressionContradiction,
+			Unknowns:               []string{"Co-occurrence does not establish that compression causes or resolves pressure."},
+			ConfidenceBasis:        "Compression and physical memory are directly observable, but their causal relationship to pressure is not.",
+			FalsificationCondition: "Compressed memory remains below 1% of physical memory in all three samples.",
+			SourceSHA256:           sourceHash, Class: coreEvidenceHypothesis,
+			Provenance: coreDiscoveryVersion, Confidence: 0.3, Status: "competing", ObservedAt: observedAt,
+		},
+	}
+	for index := range hypotheses {
+		if sourceHash != "" {
+			hypotheses[index].Provenance = coreDiscoveryVersion + "; observer source hash " + sourceHash
+		}
+	}
+	observerCost := observation.Observer.Duration.Seconds()
+	if observerCost < 0 {
+		observerCost = 0
+	}
+	estimatedCost := 2*observerCost + 2*coreDiscoveryResourceInterval.Seconds()
+	if estimatedCost < 2*coreDiscoveryResourceInterval.Seconds() {
+		estimatedCost = 2 * coreDiscoveryResourceInterval.Seconds()
+	}
+	evidenceQuality := 0.35
+	for _, name := range []string{
+		"memory_pressure_level", "swap_used_bytes", "memory_compressed_occupied_bytes",
+		"swapouts_total", "pageouts_total", "system_cpu_idle_percent",
+	} {
+		if coreDiscoveryMeasurementStatus(observation, name) == "available" {
+			evidenceQuality += 0.1
+		}
+	}
+	if evidenceQuality > 1 {
+		evidenceQuality = 1
+	}
+	informationGain := 0.85
+	if len(unknowns) > 2 {
+		informationGain -= float64(len(unknowns)-2) * 0.08
+	}
+	if informationGain < 0.4 {
+		informationGain = 0.4
+	}
+	experimentID := coreKnowledgeID(
+		"experiment", fingerprint, "bounded-resource-observation-window", coreDiscoveryVersion,
+	)
+	experiment := coreDiscoveryExperiment{
+		Domain: "machine_resource", CapabilityID: "capability:observe-machine-resource-telemetry",
+		ID: experimentID, CandidateID: fingerprint,
+		Stage: "bounded-resource-observation-window", SourcePath: sourcePath, SourceSHA256: sourceHash,
+		HypothesisIDs:  []string{pressureHypothesisID, occupancyHypothesisID, coreFootprintHypothesisID, compressionHypothesisID},
+		EvidenceIDs:    evidenceIDs,
+		Hypothesis:     "Distinguish current paging activity from retained swap occupancy while measuring co-observed compression and Core's own process footprint.",
+		ExpectedResult: "Three timestamped observations produce two interval deltas for pressure, swap/page activity, memory compression, CPU, and Core-process footprint.",
+		AlternativeExplanations: []string{
+			"Paging activity is present and may coincide with the observed pressure/swap state.",
+			"Swap occupancy is stable without current swap-outs; its cause and relationship to pressure remain unknown.",
+			"Core's own process footprint is or is not material by the stated 1% measurement criterion.",
+			"Compressed memory is materially present, but co-occurrence does not establish a causal role.",
+		},
+		Variables: map[string]any{
+			"sample_count":            coreDiscoveryResourceSamples,
+			"minimum_interval_millis": coreDiscoveryResourceInterval.Milliseconds(),
+			"condition_fingerprint":   fingerprint,
+			"metrics": []string{
+				"memory_pressure_level", "memory_available_bytes", "memory_used_bytes",
+				"memory_compressed_occupied_bytes", "swap_used_bytes", "swapins_per_second",
+				"swapouts_per_second", "pageins_per_second", "pageouts_per_second",
+				"system_cpu_idle_percent", "Core physical footprint", "Core descendant inventory",
+			},
+		},
+		Controls: []string{
+			"Use only the existing read-only Core machine observer and native interval counters.",
+			"Retain only Core and its descendants; do not identify or sample unrelated process details.",
+			"Do not start, stop, signal, or reconfigure any process; do not open sockets or run media.",
+		},
+		MeasurementCriteria: []string{
+			"Pressure level and available/used memory deltas over two intervals.",
+			"Swap occupancy and swap-in/swap-out plus page-in/page-out rates over two intervals.",
+			"Compressed memory and Core-owned process identity/footprint observations.",
+		},
+		ResourceBudget: map[string]int64{
+			"maximum_samples":         coreDiscoveryResourceSamples,
+			"minimum_interval_millis": coreDiscoveryResourceInterval.Milliseconds(),
+			"maximum_duration_millis": 30_000,
+		},
+		TimeoutMillis: 30_000, SafetyClass: "read_only_host_resource_observation",
+		EvidenceToAccept: []string{
+			"All three samples have timestamped measurements and event IDs.",
+			"Every causal statement is limited to observed counter deltas; unknown process attribution remains explicit.",
+		},
+		EvidenceToReject: []string{
+			"Do not infer active swap-out from occupied swap alone.",
+			"Do not attribute system pressure to unrelated processes or to a Core child without verified ownership and measured effect.",
+		},
+		ConditionFingerprint: fingerprint, ExpectedInformationGain: informationGain,
+		CapabilityValue: 0.8, ObjectiveRelevance: 1, EvidenceQuality: evidenceQuality,
+		EstimatedCostSeconds: estimatedCost, RiskScore: 0,
+		AuthorizationBasis: "Existing read-only machine-observation capability; no process mutation or network action.",
+		SelectionReason:    "This bounded observation window can distinguish the competing paging-versus-retained-swap hypotheses and measure Core's own footprint with no workload or process mutation.",
+		Class:              coreEvidenceHypothesis, Provenance: coreDiscoveryVersion,
+		Confidence: informationGain * evidenceQuality, ProposedAt: now,
+	}
+	score := coreDiscoveryExperimentScore(experiment)
+	return &coreDiscoveryPlan{
+		Hypotheses: hypotheses, Experiment: experiment, Score: score,
+		ScoreReason: fmt.Sprintf(
+			"selected for information gain %.2f, capability value %.2f, objective relevance %.2f, evidence quality %.2f, cost %.1fs, and zero mutation risk",
+			experiment.ExpectedInformationGain, experiment.CapabilityValue, experiment.ObjectiveRelevance,
+			experiment.EvidenceQuality, experiment.EstimatedCostSeconds,
+		),
+		PriorEvidenceIDs: append([]string(nil), evidenceIDs...),
+	}
+}
+
+func coreDiscoveryExperimentScore(experiment coreDiscoveryExperiment) float64 {
+	costScore := 1 - math.Min(experiment.EstimatedCostSeconds/30, 1)
+	return 0.35*experiment.ExpectedInformationGain +
+		0.2*experiment.CapabilityValue +
+		0.2*experiment.ObjectiveRelevance +
+		0.15*experiment.EvidenceQuality +
+		0.05*costScore +
+		0.05*(1-experiment.RiskScore)
+}
+
+func coreDiscoverySourcePlanScore(plan coreDiscoveryPlan) float64 {
+	if plan.Experiment.Domain == "benchmark_evidence_followup" {
+		return plan.Score
+	}
+	return math.Min(plan.Score/(plan.Score+4), 0.75)
+}
+
+func buildCoreMeasuredBenchmarkPlans(
+	root string,
+	events []coreLedgerEvent,
+) ([]coreDiscoveryPlan, []coreEvidenceCandidateStatus, error) {
+	var plans []coreDiscoveryPlan
+	var statuses []coreEvidenceCandidateStatus
+	for _, event := range events {
+		if event.EventType != "benchmark_evidence_ingested" {
+			continue
+		}
+		var record coreMeasuredBenchmarkEvidence
+		if err := json.Unmarshal(event.Payload, &record); err != nil {
+			return nil, statuses, fmt.Errorf("decode benchmark evidence event %s: %w", event.EventID, err)
+		}
+		if !isCoreSHA256(record.ArtifactSHA256) ||
+			!isCoreSHA256(record.IntegritySHA256) ||
+			record.Artifact.IntegritySHA256 != record.IntegritySHA256 ||
+			record.ExperimentID != record.Artifact.ExperimentID ||
+			record.Artifact.EvidenceClass != coreEvidenceTest ||
+			record.Evidence.Class != coreEvidenceTest ||
+			record.Operation.Class != coreEvidenceTest ||
+			record.Capability.Class != coreEvidenceTest {
+			return nil, statuses, fmt.Errorf(
+				"benchmark evidence event %s is incomplete or does not preserve validated TEST classification",
+				event.EventID,
+			)
+		}
+		if err := validateCoreEvidenceSourceSnapshot(root, record.Artifact.SourceSHA256); err != nil {
+			statuses = append(statuses, coreEvidenceCandidateStatus{
+				ExperimentID: record.ExperimentID, EvidenceEventID: event.EventID,
+				Status: "stale_evidence", Reason: err.Error(),
+			})
+			continue
+		}
+		candidates, reason := coreMeasuredBenchmarkFollowups(record, event.EventID)
+		if len(candidates) == 0 {
+			statuses = append(statuses, coreEvidenceCandidateStatus{
+				ExperimentID: record.ExperimentID, EvidenceEventID: event.EventID,
+				Status: "inconclusive", Reason: reason,
+			})
+			continue
+		}
+		if prior := corePriorEvidenceFollowupForArtifact(events, event.EventID, candidates); prior != nil {
+			for _, candidate := range candidates {
+				status := *prior
+				status.ExperimentID = record.ExperimentID
+				status.EvidenceEventID = event.EventID
+				if candidate.Experiment.ID != prior.FollowupID {
+					status.FollowupID = candidate.Experiment.ID
+					status.Status = "not_selected"
+					status.Reason = "This evidence already has an equivalent selected follow-up; other input-dimension candidates are not reconsidered without new evidence."
+					status.RelatedEventID = ""
+				}
+				statuses = append(statuses, status)
+			}
+			continue
+		}
+		for _, candidate := range candidates {
+			prior := coreEvidenceFollowupPriorStatus(events, candidate.Experiment)
+			if prior != nil {
+				prior.ExperimentID = record.ExperimentID
+				prior.EvidenceEventID = event.EventID
+				prior.FollowupID = candidate.Experiment.ID
+				statuses = append(statuses, *prior)
+				continue
+			}
+			plans = append(plans, candidate)
+			statuses = append(statuses, coreEvidenceCandidateStatus{
+				ExperimentID: record.ExperimentID, EvidenceEventID: event.EventID,
+				FollowupID: candidate.Experiment.ID, Status: "eligible",
+				Reason: candidate.ScoreReason,
+			})
+		}
+	}
+	sort.Slice(plans, func(i, j int) bool {
+		left, right := coreDiscoverySourcePlanScore(plans[i]), coreDiscoverySourcePlanScore(plans[j])
+		if left != right {
+			return left > right
+		}
+		return plans[i].Experiment.ID < plans[j].Experiment.ID
+	})
+	return plans, statuses, nil
+}
+
+func corePriorEvidenceFollowupForArtifact(
+	events []coreLedgerEvent,
+	evidenceEventID string,
+	candidates []coreDiscoveryPlan,
+) *coreEvidenceCandidateStatus {
+	for index := len(events) - 1; index >= 0; index-- {
+		event := events[index]
+		if event.EventType != "discovery_experiment_proposed" {
+			continue
+		}
+		var proposed coreDiscoveryExperiment
+		if json.Unmarshal(event.Payload, &proposed) != nil || proposed.Domain != "benchmark_evidence_followup" {
+			continue
+		}
+		hasEvidenceReference := false
+		for _, reference := range proposed.EvidenceIDs {
+			if reference == evidenceEventID {
+				hasEvidenceReference = true
+				break
+			}
+		}
+		if !hasEvidenceReference {
+			continue
+		}
+		for _, candidate := range candidates {
+			if candidate.Experiment.ID != proposed.ID ||
+				candidate.Experiment.ConditionFingerprint != proposed.ConditionFingerprint ||
+				candidate.Experiment.SourceSHA256 != proposed.SourceSHA256 {
+				continue
+			}
+			status := coreEvidenceFollowupPriorStatus(events, proposed)
+			if status != nil {
+				return status
+			}
+			return &coreEvidenceCandidateStatus{
+				FollowupID: proposed.ID, Status: "pending",
+				Reason:         "This equivalent source-pinned follow-up was already proposed.",
+				RelatedEventID: event.EventID,
+			}
+		}
+	}
+	return nil
+}
+
+func validateCoreEvidenceSourceSnapshot(root string, sourceHashes map[string]string) error {
+	if len(sourceHashes) == 0 {
+		return errors.New("source snapshot is empty")
+	}
+	for path, expected := range sourceHashes {
+		resolved, err := resolveCoreEvidenceSource(root, path)
+		if err != nil {
+			return err
+		}
+		actual, err := coreFileSHA256(resolved)
+		if err != nil {
+			return fmt.Errorf("hash current source %s: %w", path, err)
+		}
+		if actual != expected {
+			return fmt.Errorf("stale evidence: source hash changed for %s", path)
+		}
+	}
+	return nil
+}
+
+func coreMeasuredBenchmarkFollowups(
+	record coreMeasuredBenchmarkEvidence,
+	evidenceEventID string,
+) ([]coreDiscoveryPlan, string) {
+	type profileStats struct {
+		profile         coreMeasuredBenchmarkProfile
+		baselineNS      float64
+		optimizedNS     float64
+		baselineMAD     float64
+		optimizedMAD    float64
+		baselineBytes   float64
+		optimizedBytes  float64
+		baselineAllocs  float64
+		optimizedAllocs float64
+	}
+	if len(record.Artifact.Profiles) < 2 {
+		return nil, "At least two measured input profiles are required for an evidence-linked comparison."
+	}
+	stats := make([]profileStats, 0, len(record.Artifact.Profiles))
+	for _, profile := range record.Artifact.Profiles {
+		if len(profile.Baseline) < 3 || len(profile.Baseline) != len(profile.Optimized) {
+			return nil, fmt.Sprintf("Profile %q has incomplete paired benchmark measurements.", profile.Name)
+		}
+		baseline := make([]float64, len(profile.Baseline))
+		optimized := make([]float64, len(profile.Optimized))
+		baselineBytes := make([]float64, len(profile.Baseline))
+		optimizedBytes := make([]float64, len(profile.Optimized))
+		baselineAllocs := make([]float64, len(profile.Baseline))
+		optimizedAllocs := make([]float64, len(profile.Optimized))
+		for index, sample := range profile.Baseline {
+			baseline[index] = sample.NSPerOp
+			baselineBytes[index] = float64(sample.BytesPerOp)
+			baselineAllocs[index] = float64(sample.AllocationsPerOp)
+		}
+		for index, sample := range profile.Optimized {
+			optimized[index] = sample.NSPerOp
+			optimizedBytes[index] = float64(sample.BytesPerOp)
+			optimizedAllocs[index] = float64(sample.AllocationsPerOp)
+		}
+		baseMedian, candidateMedian := coreMedianFloat(baseline), coreMedianFloat(optimized)
+		stats = append(stats, profileStats{
+			profile: profile, baselineNS: baseMedian, optimizedNS: candidateMedian,
+			baselineMAD:   coreMeasuredRelativeMAD(baseline, baseMedian),
+			optimizedMAD:  coreMeasuredRelativeMAD(optimized, candidateMedian),
+			baselineBytes: coreMedianFloat(baselineBytes), optimizedBytes: coreMedianFloat(optimizedBytes),
+			baselineAllocs: coreMedianFloat(baselineAllocs), optimizedAllocs: coreMedianFloat(optimizedAllocs),
+		})
+	}
+	dimensions := make(map[string]bool)
+	for key := range stats[0].profile.InputShape {
+		dimensions[key] = true
+	}
+	for _, item := range stats[1:] {
+		for key := range dimensions {
+			if _, ok := item.profile.InputShape[key]; !ok {
+				delete(dimensions, key)
+			}
+		}
+	}
+	if len(dimensions) == 0 {
+		return nil, "The measured profiles do not share a comparable input-shape dimension."
+	}
+	dimensionNames := make([]string, 0, len(dimensions))
+	for dimension := range dimensions {
+		dimensionNames = append(dimensionNames, dimension)
+	}
+	sort.Strings(dimensionNames)
+	var plans []coreDiscoveryPlan
+	for _, dimension := range dimensionNames {
+		ordered := append([]profileStats(nil), stats...)
+		sort.Slice(ordered, func(i, j int) bool {
+			return ordered[i].profile.InputShape[dimension] < ordered[j].profile.InputShape[dimension]
+		})
+		low, high := ordered[0], ordered[len(ordered)-1]
+		lowValue := low.profile.InputShape[dimension]
+		highValue := high.profile.InputShape[dimension]
+		if lowValue == highValue || low.optimizedNS <= 0 || low.baselineNS <= 0 {
+			continue
+		}
+		baselineRatio := high.baselineNS / low.baselineNS
+		optimizedRatio := high.optimizedNS / low.optimizedNS
+		relativeEffect := optimizedRatio/baselineRatio - 1
+		noiseFloor := math.Max(0.05, 2*math.Max(
+			math.Max(low.baselineMAD, high.baselineMAD),
+			math.Max(low.optimizedMAD, high.optimizedMAD),
+		))
+		if math.Abs(relativeEffect) <= noiseFloor {
+			continue
+		}
+		direction := "increased"
+		if relativeEffect < 0 {
+			direction = "decreased"
+		}
+		effectPercent := relativeEffect * 100
+		noisePercent := noiseFloor * 100
+		sourceHash := record.Artifact.SourceSHA256[record.Artifact.Operation.Source]
+		evidenceIDs := []string{evidenceEventID, record.Evidence.ID}
+		hypothesisID := coreKnowledgeID(
+			"hypothesis", record.ArtifactSHA256, dimension, sourceHash,
+		)
+		statement := fmt.Sprintf(
+			"Across the measured TEST profiles, changing %s from %.4g to %.4g %s the optimized-to-baseline latency ratio by %.1f%%. Median allocations/op changed from %.4g to %.4g in the low profile and %.4g to %.4g in the high profile; the allocation reduction coexists with this latency sensitivity. Input-shape-dependent work may explain the contrast, but the samples do not establish causality.",
+			dimension, lowValue, highValue, direction, math.Abs(effectPercent),
+			low.baselineAllocs, low.optimizedAllocs, high.baselineAllocs, high.optimizedAllocs,
+		)
+		prediction := fmt.Sprintf(
+			"With other input dimensions held constant and at least three values of %s, five repeated trials should preserve the observed direction with a median optimized-to-baseline ratio change greater than %.1f%%.",
+			dimension, noisePercent,
+		)
+		alternative := "The profile gap may be benchmark noise, CPU scheduling/frequency variation, compiler effects, or another input property that co-varies with this dimension."
+		confidence := math.Min(0.75, 0.35+math.Abs(relativeEffect)/(math.Abs(relativeEffect)+noiseFloor)*0.4)
+		hypothesis := coreDiscoveryHypothesis{
+			ID: hypothesisID, Statement: statement, Prediction: prediction,
+			Alternative: alternative, ContextEvidenceIDs: []string{},
+			EvidenceIDs: evidenceIDs, ContradictingEvidenceIDs: []string{},
+			Unknowns: []string{
+				"The artifact has only two measured input profiles; the varied dimension is correlated with all other profile differences.",
+				"Five microbenchmark repeats do not establish production impact or causality.",
+			},
+			ConfidenceBasis:        fmt.Sprintf("TEST evidence with %d repeated baseline/candidate measurements per profile; the observed relative effect %.1f%% exceeds a conservative %.1f%% noise floor.", len(low.profile.Baseline), math.Abs(effectPercent), noisePercent),
+			FalsificationCondition: fmt.Sprintf("The measured direction reverses or the optimized-to-baseline ratio difference is at or below %.1f%% across a controlled multi-value follow-up.", noisePercent),
+			SourceSHA256:           sourceHash, Class: coreEvidenceHypothesis,
+			Provenance: coreDiscoveryVersion + "; derived from TEST benchmark evidence",
+			Confidence: confidence, Status: "untested", ObservedAt: record.Artifact.MeasuredAt,
+		}
+		followupValues := []float64{
+			lowValue, highValue, highValue + (highValue - lowValue),
+			highValue + 2*(highValue-lowValue),
+		}
+		conditionJSON, _ := json.Marshal(struct {
+			ArtifactSHA256 string            `json:"artifact_sha256"`
+			Dimension      string            `json:"dimension"`
+			Values         []float64         `json:"values"`
+			SourceSHA256   map[string]string `json:"source_sha256"`
+		}{record.ArtifactSHA256, dimension, followupValues, record.Artifact.SourceSHA256})
+		conditionSum := sha256.Sum256(conditionJSON)
+		followupID := coreKnowledgeID(
+			"experiment", record.ArtifactSHA256, dimension, hex.EncodeToString(conditionSum[:]),
+		)
+		experiment := coreDiscoveryExperiment{
+			Domain: "benchmark_evidence_followup",
+			ID:     followupID, CandidateID: followupID, Stage: "input-shape-contrast",
+			FunctionID: record.Operation.ID, FunctionName: record.Artifact.Operation.Name,
+			SourcePath: record.Artifact.Operation.Source, SourceSHA256: sourceHash,
+			HypothesisIDs: []string{hypothesis.ID}, EvidenceIDs: evidenceIDs,
+			Hypothesis: statement, ExpectedResult: prediction,
+			ExpectedGrowth:          "measured profile sensitivity across a controlled input dimension",
+			AlternativeExplanations: []string{alternative},
+			Variables: map[string]any{
+				"input_dimension": dimension, "observed_low_value": lowValue,
+				"observed_high_value": highValue, "followup_values": followupValues,
+				"low_profile": low.profile.Name, "high_profile": high.profile.Name,
+				"baseline_latency_ratio": baselineRatio, "optimized_latency_ratio": optimizedRatio,
+				"low_baseline_bytes_per_op": low.baselineBytes, "low_optimized_bytes_per_op": low.optimizedBytes,
+				"high_baseline_bytes_per_op": high.baselineBytes, "high_optimized_bytes_per_op": high.optimizedBytes,
+				"low_baseline_allocations_per_op": low.baselineAllocs, "low_optimized_allocations_per_op": low.optimizedAllocs,
+				"high_baseline_allocations_per_op": high.baselineAllocs, "high_optimized_allocations_per_op": high.optimizedAllocs,
+				"noise_floor_percent": noisePercent, "source_sha256": record.Artifact.SourceSHA256,
+			},
+			Controls: []string{
+				"Hold all declared input_shape dimensions except the selected dimension constant.",
+				"Pin the source files to the recorded SHA-256 values.",
+				"Use the same Go version, GOOS/GOARCH, GOMAXPROCS, benchmark command, and five-repeat protocol.",
+			},
+			MeasurementCriteria: []string{
+				"Record raw ns/op, B/op, and allocs/op for baseline and optimized implementations at every dimension value.",
+				"Compare per-profile medians and robust spread against the recorded noise floor.",
+				"Retain the independent baseline/candidate allocation comparison and classify output TEST.",
+			},
+			ResourceBudget: map[string]int64{
+				"max_gomaxprocs": 1, "max_repeat_count": 5, "max_runtime_millis": 15_000,
+			},
+			TimeoutMillis: 15_000,
+			SafetyClass:   "bounded_cpu_only_local_benchmark_requires_explicit_operator_authorization",
+			EvidenceToAccept: []string{
+				prediction, "All source hashes remain current and raw five-repeat measurements are retained.",
+			},
+			EvidenceToReject: []string{
+				hypothesis.FalsificationCondition, "Any source hash or benchmark configuration mismatch invalidates the comparison.",
+			},
+			ConditionFingerprint:    hex.EncodeToString(conditionSum[:]),
+			ExpectedInformationGain: math.Min(0.95, math.Abs(relativeEffect)/(math.Abs(relativeEffect)+noiseFloor)),
+			CapabilityValue:         0.65, ObjectiveRelevance: 0.8,
+			EvidenceQuality: 0.75, EstimatedCostSeconds: 8, RiskScore: 0.05,
+			AuthorizationBasis: "Existing Core policy requires a scoped operator grant for native benchmark execution; AST-interpreter authorization does not cover this action.",
+			SelectionReason: fmt.Sprintf(
+				"Selected from evidence-derived input-dimension candidates by the existing discovery score: information gain %.2f, value %.2f, relevance %.2f, evidence quality %.2f, estimated cost %.1fs, risk %.2f; observed effect %.1f%% exceeds noise floor %.1f%%.",
+				math.Min(0.95, math.Abs(relativeEffect)/(math.Abs(relativeEffect)+noiseFloor)),
+				0.65, 0.8, 0.75, 8.0, 0.05, math.Abs(effectPercent), noisePercent,
+			),
+			Class: coreEvidenceHypothesis, Provenance: coreDiscoveryVersion,
+			Confidence: confidence, ProposedAt: time.Now().UTC(),
+		}
+		plans = append(plans, coreDiscoveryPlan{
+			Function: coreSourceFunction{
+				ID: record.Operation.ID, Name: record.Artifact.Operation.Name,
+				SourcePath: record.Artifact.Operation.Source, SourceSHA256: sourceHash,
+				EvidenceID: record.Evidence.ID, Class: coreEvidenceTest,
+			},
+			Hypotheses: []coreDiscoveryHypothesis{hypothesis},
+			Experiment: experiment, Score: coreDiscoveryExperimentScore(experiment),
+			ScoreReason: experiment.SelectionReason, PriorEvidenceIDs: evidenceIDs,
+		})
+	}
+	if len(plans) == 0 {
+		return nil, "No shared numeric input dimension has an optimized-to-baseline profile change above the robust repeat noise floor."
+	}
+	return plans, ""
+}
+
+func coreMeasuredRelativeMAD(samples []float64, median float64) float64 {
+	if median <= 0 || len(samples) == 0 {
+		return 0
+	}
+	deviations := make([]float64, len(samples))
+	for index, sample := range samples {
+		deviations[index] = math.Abs(sample-median) / median
+	}
+	return coreMedianFloat(deviations)
+}
+
+func corePriorEvidenceFollowupOutcome(
+	events []coreLedgerEvent,
+	experimentID string,
+) (string, string, string) {
+	status := ""
+	reason := ""
+	relatedEventID := ""
+	for _, event := range events {
+		if event.EventType != "discovery_experiment_result" {
+			continue
+		}
+		var result coreDiscoveryExperimentResult
+		if json.Unmarshal(event.Payload, &result) != nil ||
+			result.ExperimentID != experimentID ||
+			result.Domain != "benchmark_evidence_followup" {
+			continue
+		}
+		relatedEventID = event.EventID
+		switch result.Status {
+		case "passed":
+			status, reason = "completed", "A result for this source-pinned configuration is already recorded."
+		case "failed":
+			status, reason = "failed", "The prior attempt failed; this evidence cannot be rerun without a changed configuration or new authorization."
+		default:
+			status, reason = "inconclusive", "The prior attempt was inconclusive; new evidence is required before reconsidering it."
+		}
+		return status, reason, relatedEventID
+	}
+	return "", "", ""
+}
+
+func coreEvidenceFollowupPriorStatus(
+	events []coreLedgerEvent,
+	experiment coreDiscoveryExperiment,
+) *coreEvidenceCandidateStatus {
+	if status, reason, eventID := corePriorEvidenceFollowupOutcome(events, experiment.ID); status != "" {
+		return &coreEvidenceCandidateStatus{
+			FollowupID: experiment.ID, Status: status, Reason: reason, RelatedEventID: eventID,
+		}
+	}
+	var pending *coreEvidenceCandidateStatus
+	for _, event := range events {
+		if event.EventType == "discovery_experiment_proposed" {
+			var prior coreDiscoveryExperiment
+			if json.Unmarshal(event.Payload, &prior) == nil &&
+				prior.ID == experiment.ID &&
+				prior.ConditionFingerprint == experiment.ConditionFingerprint &&
+				prior.SourceSHA256 == experiment.SourceSHA256 {
+				pending = &coreEvidenceCandidateStatus{
+					FollowupID: experiment.ID, Status: "pending",
+					Reason:         "Equivalent source and condition were already proposed; do not repeat without new information.",
+					RelatedEventID: event.EventID,
+				}
+			}
+		}
+		if event.EventType == "discovery_action" {
+			var action coreDiscoveryAction
+			if json.Unmarshal(event.Payload, &action) != nil || action.ExperimentID != experiment.ID {
+				continue
+			}
+			switch action.Status {
+			case "blocked_resource":
+				return &coreEvidenceCandidateStatus{
+					FollowupID: experiment.ID, Status: "blocked_resource",
+					Reason:         "The prior host resource gate blocked this same experiment; a new resource observation is required.",
+					RelatedEventID: event.EventID,
+				}
+			case "blocked_authorization":
+				return &coreEvidenceCandidateStatus{
+					FollowupID: experiment.ID, Status: "needs_authorization",
+					Reason:         "The prior authorization was denied; repeated observations do not grant permission.",
+					RelatedEventID: event.EventID,
+				}
+			case "blocked_resource_and_authorization":
+				return &coreEvidenceCandidateStatus{
+					FollowupID: experiment.ID, Status: "blocked_resource_and_authorization",
+					Reason:         "The prior resource assessment failed and native benchmark authorization is absent.",
+					RelatedEventID: event.EventID,
+				}
+			}
+		}
+	}
+	return pending
+}
+
+func coreDiscoveryCandidateScores(machinePlan *coreDiscoveryPlan, sourcePlans []coreDiscoveryPlan) []coreCandidateScore {
+	scores := make([]coreCandidateScore, 0, len(sourcePlans)+1)
+	if machinePlan != nil {
+		scores = append(scores, coreCandidateScore{
+			CandidateID: machinePlan.Experiment.ID, Score: machinePlan.Score, Status: "eligible",
+			Reason: machinePlan.ScoreReason,
+		})
+	}
+	for _, plan := range sourcePlans {
+		score := coreDiscoverySourcePlanScore(plan)
+		reason := plan.ScoreReason
+		if machinePlan != nil {
+			reason = "lower current-objective relevance than the evidence-linked machine-resource observation; " + reason
+		}
+		scores = append(scores, coreCandidateScore{
+			CandidateID: plan.Experiment.ID, Score: score, Status: "eligible", Reason: reason,
+		})
+	}
+	sort.Slice(scores, func(i, j int) bool {
+		if scores[i].Score != scores[j].Score {
+			return scores[i].Score > scores[j].Score
+		}
+		return scores[i].CandidateID < scores[j].CandidateID
+	})
+	return scores
+}
+
+func authorizeCoreMachineObservationExperiment(
+	experiment coreDiscoveryExperiment,
+	now time.Time,
+) coreAutonomyDecision {
+	decision := coreAutonomyDecision{
+		Decision: "deny", Level: "red", Scope: "no-action",
+		CandidateID: experiment.ID, SourceSHA256: experiment.SourceSHA256,
+		Reason: "The proposed machine experiment is outside the existing read-only observation capability.",
+		ProhibitedActions: []string{
+			"process signals", "process reconfiguration", "network access", "media startup",
+			"external communication", "production configuration changes",
+		},
+	}
+	if experiment.Domain != "machine_resource" ||
+		experiment.SafetyClass != "read_only_host_resource_observation" ||
+		experiment.RiskScore != 0 ||
+		experiment.ResourceBudget["maximum_samples"] != coreDiscoveryResourceSamples ||
+		experiment.ResourceBudget["minimum_interval_millis"] != coreDiscoveryResourceInterval.Milliseconds() ||
+		experiment.ResourceBudget["maximum_duration_millis"] > 30_000 ||
+		experiment.TimeoutMillis <= 0 || experiment.TimeoutMillis > 30_000 ||
+		experiment.ConditionFingerprint == "" {
+		return decision
+	}
+	expiresAt := now.Add(time.Duration(experiment.TimeoutMillis) * time.Millisecond)
+	decision.Decision, decision.Level = "allow", "green"
+	decision.Scope = "Core host resource observation only; no process mutation, network access, or media startup"
+	decision.Allowed = true
+	decision.Reason = "This exact bounded experiment uses the existing read-only observer capability and cannot mutate or launch a process."
+	decision.GrantedBy = "existing_core_read_only_observation_policy"
+	decision.IssuedAt, decision.ExpiresAt = &now, &expiresAt
+	return decision
+}
+
+func validateCoreMachineObservationAuthorization(
+	experiment coreDiscoveryExperiment,
+	authorization coreAutonomyDecision,
+	now time.Time,
+) error {
+	if !authorization.Allowed ||
+		authorization.GrantedBy != "existing_core_read_only_observation_policy" ||
+		authorization.CandidateID != experiment.ID ||
+		authorization.SourceSHA256 != experiment.SourceSHA256 ||
+		authorization.ExpiresAt == nil || !now.Before(*authorization.ExpiresAt) {
+		return errors.New("machine observation policy decision is absent, expired, or mismatched")
+	}
+	return nil
+}
+
+func runCoreMachineDiscoveryCycle(
+	ctx context.Context,
+	store string,
+	observe coreDiscoveryMachineObserver,
+	baseline coreObservation,
+	observationEvent, inventoryEvent coreLedgerEvent,
+	plan *coreDiscoveryPlan,
+	output coreDiscoveryCycleOutput,
+) (coreDiscoveryCycleOutput, error) {
+	output.Hypotheses = plan.Hypotheses
+	output.Experiment = &plan.Experiment
+	hypothesisEvent, err := appendCoreEvent(store, "discovery_hypotheses", coreDiscoveryVersion, plan.Hypotheses)
+	if err != nil {
+		return output, fmt.Errorf("persist machine-derived hypotheses: %w", err)
+	}
+	output.HypothesisEventID = hypothesisEvent.EventID
+	experimentEvent, err := appendCoreEvent(store, "discovery_experiment_proposed", coreDiscoveryVersion, plan.Experiment)
+	if err != nil {
+		return output, fmt.Errorf("persist machine observation experiment: %w", err)
+	}
+	output.ExperimentEventID = experimentEvent.EventID
+	decision := coreDecision{
+		AlgorithmVersion: coreDiscoveryVersion, Status: "selected",
+		Hypothesis: plan.Experiment.Hypothesis, Prediction: plan.Experiment.ExpectedResult,
+		Confidence: plan.Experiment.Confidence, Rationale: plan.ScoreReason,
+		EvidenceEventIDs: append([]string{observationEvent.EventID, hypothesisEvent.EventID, inventoryEvent.EventID},
+			plan.PriorEvidenceIDs...),
+		CandidateScores: output.CandidateScores,
+	}
+	for _, hypothesis := range plan.Hypotheses {
+		decision.Hypotheses = append(decision.Hypotheses, coreHypothesis{
+			ID: hypothesis.ID, Statement: hypothesis.Statement, Prediction: hypothesis.Prediction,
+			Confidence: hypothesis.Confidence, Status: hypothesis.Status,
+		})
+	}
+	decisionEvent, err := appendCoreEvent(store, "discovery_decision", coreDiscoveryVersion, decision)
+	if err != nil {
+		return output, fmt.Errorf("persist machine experiment selection: %w", err)
+	}
+	output.DecisionEventID = decisionEvent.EventID
+
+	authorization := authorizeCoreMachineObservationExperiment(plan.Experiment, time.Now().UTC())
+	output.Authorization = &authorization
+	authorizationEvent, err := appendCoreEvent(store, "autonomy_decision", coreDiscoveryVersion, authorization)
+	if err != nil {
+		return output, fmt.Errorf("persist machine observation policy decision: %w", err)
+	}
+	output.AuthorizationEventID = authorizationEvent.EventID
+	if !authorization.Allowed {
+		action := coreDiscoveryAction{
+			ID: plan.Experiment.ID + "/authorize", Kind: "machine_observation_authorization",
+			Status: "denied", Actor: "HAMI", Scope: authorization.Scope,
+			TargetEntityID: "machine", CapabilityID: plan.Experiment.CapabilityID,
+			ExperimentID: plan.Experiment.ID, AuthorizationEventID: authorizationEvent.EventID,
+			TargetOwnership: "The host is observed only through the existing platform adapter; no process action is permitted.",
+			PredictedEffect: plan.Experiment.ExpectedResult,
+			CleanupPlan:     "No mutation or child process is started.",
+			SourceSHA256:    plan.Experiment.SourceSHA256, EvidenceIDs: []string{authorizationEvent.EventID},
+			Class: coreEvidenceHypothesis, Provenance: coreDiscoveryVersion, OccurredAt: time.Now().UTC(),
+		}
+		if _, err := appendCoreEvent(store, "discovery_action", coreDiscoveryVersion, action); err != nil {
+			return output, fmt.Errorf("persist denied machine observation: %w", err)
+		}
+		output.Message = "Hami Core identified a resource question but its existing policy denied the proposed experiment."
+		return output, nil
+	}
+	if err := validateCoreMachineObservationAuthorization(
+		plan.Experiment, authorization, time.Now().UTC(),
+	); err != nil {
+		return output, err
+	}
+	startEvent, err := appendCoreEvent(store, "discovery_experiment_started", coreDiscoveryVersion, map[string]any{
+		"experiment": plan.Experiment, "authorization": authorization,
+		"runner": "existing Core read-only machine observer; no process mutation or network access",
+	})
+	if err != nil {
+		return output, fmt.Errorf("persist machine observation start: %w", err)
+	}
+	output.StartedEventID = startEvent.EventID
+	experimentCtx, cancelExperiment := context.WithTimeout(ctx, time.Duration(plan.Experiment.TimeoutMillis)*time.Millisecond)
+	result, lastObservation, err := runCoreMachineResourceExperiment(
+		experimentCtx, store, observe, baseline, observationEvent.EventID, plan.Experiment,
+	)
+	cancelExperiment()
+	if err != nil && result.Failure == "" {
+		result.FailureClass = "machine_observation_runner"
+		result.Failure = err.Error()
+		result.Status = "failed"
+		result.FinishedAt = time.Now().UTC()
+	}
+	resultEvent, appendErr := appendCoreEvent(store, "discovery_experiment_result", coreDiscoveryVersion, result)
+	if appendErr != nil {
+		return output, errors.Join(err, fmt.Errorf("persist machine observation result: %w", appendErr))
+	}
+	output.Result, output.ResultEventID = &result, resultEvent.EventID
+	if len(result.MachineSamples) > 0 {
+		output.MachineObservationEventID = result.MachineSamples[len(result.MachineSamples)-1].EventID
+		output.MachineObservation = &lastObservation
+		model := buildCoreMachineModel(lastObservation, output.MachineObservationEventID)
+		modelEvent, modelErr := appendCoreEvent(store, "machine_model", coreDiscoveryVersion, model)
+		if modelErr != nil {
+			return output, errors.Join(err, fmt.Errorf("persist post-experiment machine model: %w", modelErr))
+		}
+		output.MachineModelEventID = modelEvent.EventID
+	}
+	evaluation := evaluateCoreDiscovery(plan.Experiment, result, resultEvent.EventID)
+	output.Evaluation = &evaluation
+	evaluationEvent, err := appendCoreEvent(store, "discovery_evaluation", coreDiscoveryVersion, evaluation)
+	if err != nil {
+		return output, errors.Join(err, fmt.Errorf("persist machine experiment evaluation: %w", err))
+	}
+	output.EvaluationEventID = evaluationEvent.EventID
+	evidenceIDs := []string{
+		observationEvent.EventID, inventoryEvent.EventID, hypothesisEvent.EventID,
+		startEvent.EventID, resultEvent.EventID, evaluationEvent.EventID,
+	}
+	for _, sample := range result.MachineSamples {
+		evidenceIDs = append(evidenceIDs, sample.EventID)
+	}
+	confidence := 0.0
+	for _, value := range evaluation.UpdatedHypothesisConfidences {
+		if value > confidence {
+			confidence = value
+		}
+	}
+	if result.Status == "passed" {
+		record := coreDiscoveryRecord{
+			ID: "discovery-" + plan.Experiment.ID, Statement: evaluation.Interpretation,
+			Status: evaluation.Status, ExperimentID: plan.Experiment.ID, EvidenceIDs: deduplicateStrings(evidenceIDs),
+			SourceSHA256: plan.Experiment.SourceSHA256, Class: result.Class,
+			Provenance: coreDiscoveryVersion, Confidence: confidence, DiscoveredAt: time.Now().UTC(),
+			Limitations: append([]string(nil), evaluation.Limitations...),
+		}
+		discoveryEvent, err := appendCoreEvent(store, "discovery", coreDiscoveryVersion, record)
+		if err != nil {
+			return output, fmt.Errorf("persist machine-resource discovery: %w", err)
+		}
+		output.DiscoveryEventID, output.Discovery = discoveryEvent.EventID, &record
+	}
+	action := coreDiscoveryAction{
+		ID: plan.Experiment.ID + "/execute", Kind: "read_only_machine_resource_observation",
+		Status: result.Status, Actor: "HAMI", Scope: authorization.Scope,
+		TargetEntityID: "machine", CapabilityID: plan.Experiment.CapabilityID,
+		ExperimentID: plan.Experiment.ID, AuthorizationEventID: authorizationEvent.EventID,
+		TargetOwnership: "The host is observed through the existing platform adapter; no process is claimed, signaled, or reconfigured.",
+		PredictedEffect: plan.Experiment.ExpectedResult,
+		CleanupPlan:     "No mutation or child process is started; stop sampling at the three-sample budget or on cancellation.",
+		SourceSHA256:    plan.Experiment.SourceSHA256,
+		EvidenceIDs:     []string{authorizationEvent.EventID, startEvent.EventID, resultEvent.EventID, evaluationEvent.EventID},
+		Class:           result.Class, Provenance: coreDiscoveryVersion, OccurredAt: time.Now().UTC(),
+	}
+	if _, err := appendCoreEvent(store, "discovery_action", coreDiscoveryVersion, action); err != nil {
+		return output, errors.Join(err, fmt.Errorf("persist machine observation action: %w", err))
+	}
+	output.Message = "Hami Core generated competing machine-resource hypotheses from current telemetry, selected a bounded read-only observation window by expected information gain, compared the measured intervals with predictions, and persisted the evidence and remaining unknowns."
+	if result.Status != "passed" {
+		return output, errors.Join(err, fmt.Errorf("machine resource experiment %s failed: %s", result.ExperimentID, result.Failure))
+	}
+	return output, nil
+}
+
+func runCoreMachineResourceExperiment(
+	parent context.Context,
+	store string,
+	observe coreDiscoveryMachineObserver,
+	baseline coreObservation,
+	baselineEventID string,
+	experiment coreDiscoveryExperiment,
+) (coreDiscoveryExperimentResult, coreObservation, error) {
+	startedAt := time.Now().UTC()
+	result := coreDiscoveryExperimentResult{
+		Domain: "machine_resource", Status: "failed", ExperimentID: experiment.ID,
+		CandidateID: experiment.CandidateID, SourceSHA256: experiment.SourceSHA256,
+		ConditionFingerprint: experiment.ConditionFingerprint, StartedAt: startedAt,
+		Class: baseline.EvidenceClass, Provenance: coreDiscoveryVersion,
+		Measurement: "timestamped native host observations and consecutive counter deltas",
+		MachineSamples: []coreDiscoveryResourceSample{
+			summarizeCoreDiscoveryResourceSample(baseline, baselineEventID),
+		},
+	}
+	if result.Class == "" {
+		result.Class = coreEvidenceTest
+	}
+	if experiment.ResourceBudget["maximum_samples"] != coreDiscoveryResourceSamples {
+		result.FailureClass = "invalid_experiment_budget"
+		result.Failure = "machine observation sample budget did not match the bounded policy"
+		result.FinishedAt = time.Now().UTC()
+		return result, baseline, errors.New(result.Failure)
+	}
+	observations := []coreObservation{baseline}
+	for sampleNumber := 1; sampleNumber < coreDiscoveryResourceSamples; sampleNumber++ {
+		previous := observations[len(observations)-1]
+		wait := time.Until(previous.ObservedAt.Add(coreDiscoveryResourceInterval))
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-parent.Done():
+				timer.Stop()
+				result.FailureClass = "cancelled"
+				result.Failure = parent.Err().Error()
+				result.FinishedAt = time.Now().UTC()
+				result.Unknowns = []string{"The requested observation window was cancelled before all intervals were sampled."}
+				return result, previous, parent.Err()
+			case <-timer.C:
+			}
+		}
+		if err := parent.Err(); err != nil {
+			result.FailureClass = "cancelled"
+			result.Failure = err.Error()
+			result.FinishedAt = time.Now().UTC()
+			result.Unknowns = []string{"The requested observation window was cancelled before all intervals were sampled."}
+			return result, previous, err
+		}
+		observation, err := observe(parent, false)
+		if err != nil {
+			result.FailureClass = "observation_failed"
+			result.Failure = err.Error()
+			result.FinishedAt = time.Now().UTC()
+			result.Unknowns = []string{"A full interval series was not available because the platform observer failed."}
+			return result, previous, fmt.Errorf("observe machine sample %d: %w", sampleNumber+1, err)
+		}
+		observation, event, err := persistCoreDiscoveryMachineObservation(store, observation, previous, true)
+		if err != nil {
+			result.FailureClass = "ledger_persist_failed"
+			result.Failure = err.Error()
+			result.FinishedAt = time.Now().UTC()
+			return result, previous, fmt.Errorf("persist machine sample %d: %w", sampleNumber+1, err)
+		}
+		observations = append(observations, observation)
+		result.MachineSamples = append(
+			result.MachineSamples, summarizeCoreDiscoveryResourceSample(observation, event.EventID),
+		)
+	}
+	result.Status = "passed"
+	result.FinishedAt = time.Now().UTC()
+	result.HypothesisOutcomes, result.ObservedOutcome, result.Unknowns =
+		coreDiscoveryMachineOutcomes(experiment, result.MachineSamples)
+	return result, observations[len(observations)-1], nil
+}
+
+func summarizeCoreDiscoveryResourceSample(
+	observation coreObservation,
+	eventID string,
+) coreDiscoveryResourceSample {
+	sample := coreDiscoveryResourceSample{
+		EventID: eventID, ObservedAt: observation.ObservedAt,
+		EvidenceClass:                     observation.EvidenceClass,
+		ProcessInventoryStatus:            coreDiscoveryMeasurementStatus(observation, "process_inventory"),
+		ManagedChildOwnershipStillUnknown: true,
+	}
+	sample.MemoryPressureLevel = coreDiscoverySampleValue(observation, "memory_pressure_level")
+	sample.PhysicalMemoryBytes = coreDiscoverySampleValue(observation, "physical_memory_bytes")
+	sample.MemoryAvailableBytes = coreDiscoverySampleValue(observation, "memory_available_bytes")
+	sample.MemoryUsedBytes = coreDiscoverySampleValue(observation, "memory_used_bytes")
+	sample.CompressedStoredBytes = coreDiscoverySampleValue(observation, "memory_compressed_stored_bytes")
+	sample.CompressedOccupiedBytes = coreDiscoverySampleValue(observation, "memory_compressed_occupied_bytes")
+	sample.SwapUsedBytes = coreDiscoverySampleValue(observation, "swap_used_bytes")
+	sample.SwapInRate = coreDiscoverySampleValue(observation, "swapins_per_second")
+	sample.SwapOutRate = coreDiscoverySampleValue(observation, "swapouts_per_second")
+	sample.PageInRate = coreDiscoverySampleValue(observation, "pageins_per_second")
+	sample.PageOutRate = coreDiscoverySampleValue(observation, "pageouts_per_second")
+	sample.CPUIdlePercent = coreDiscoverySampleValue(observation, "system_cpu_idle_percent")
+	var selfFootprint, descendantFootprint float64
+	selfMeasured, descendantMeasured := false, false
+	for _, process := range observation.Processes {
+		switch process.ManagementScope {
+		case "core_self":
+			sample.CoreProcessCount++
+			if process.PhysicalFootprintStatus == "available" {
+				selfFootprint += float64(process.PhysicalFootprintBytes)
+				selfMeasured = true
+			}
+		case "current_core_descendant_unregistered":
+			sample.CoreDescendantCount++
+			if process.PhysicalFootprintStatus == "available" {
+				descendantFootprint += float64(process.PhysicalFootprintBytes)
+				descendantMeasured = true
+			}
+		}
+	}
+	if selfMeasured {
+		sample.CoreSelfPhysicalFootprintBytes = &selfFootprint
+	}
+	if descendantMeasured {
+		sample.CoreDescendantFootprintBytes = &descendantFootprint
+	}
+	return sample
+}
+
+func coreDiscoverySampleValue(observation coreObservation, name string) *float64 {
+	value, available := coreDiscoveryMeasurement(observation, name)
+	if !available {
+		return nil
+	}
+	return &value
+}
+
+func coreDiscoveryMachineOutcomes(
+	experiment coreDiscoveryExperiment,
+	samples []coreDiscoveryResourceSample,
+) (map[string]string, string, []string) {
+	outcomes := make(map[string]string)
+	unknowns := []string{
+		"Observed native counter deltas do not identify which unmanaged process or kernel subsystem caused system-wide pressure.",
+		"Current Core-descendant process-tree membership does not prove registration in the managed-child lifecycle.",
+	}
+	if len(samples) < coreDiscoveryResourceSamples {
+		return outcomes, "The observation window did not contain the required three timestamped samples.", append(
+			unknowns, "At least two comparable intervals are required to assess paging activity.",
+		)
+	}
+	activeHypothesisID, retainedHypothesisID, coreFootprintHypothesisID, compressionHypothesisID := "", "", "", ""
+	if len(experiment.HypothesisIDs) >= 4 {
+		activeHypothesisID, retainedHypothesisID, coreFootprintHypothesisID =
+			experiment.HypothesisIDs[0], experiment.HypothesisIDs[1], experiment.HypothesisIDs[2]
+		compressionHypothesisID = experiment.HypothesisIDs[3]
+	}
+	swapoutKnown, swapoutsZero, swapoutsActive := 0, true, false
+	pageoutKnown := 0
+	for _, sample := range samples[1:] {
+		if sample.SwapOutRate != nil {
+			swapoutKnown++
+			swapoutsZero = swapoutsZero && *sample.SwapOutRate == 0
+			swapoutsActive = swapoutsActive || *sample.SwapOutRate > 0
+		}
+		if sample.PageOutRate != nil {
+			pageoutKnown++
+		}
+	}
+	startSwap, endSwap := samples[0].SwapUsedBytes, samples[len(samples)-1].SwapUsedBytes
+	swapStable := false
+	swapDelta := ""
+	if startSwap != nil && endSwap != nil {
+		delta := math.Abs(*endSwap - *startSwap)
+		base := math.Max(math.Abs(*startSwap), 1)
+		swapStable = delta/base < 0.01
+		swapDelta = fmt.Sprintf("occupied swap changed by %.0f bytes", *endSwap-*startSwap)
+	} else {
+		unknowns = append(unknowns, "Swap occupancy could not be compared between the first and last sample.")
+	}
+	if swapoutsActive {
+		outcomes[activeHypothesisID] = "supported_for_observation_window"
+	} else if swapoutKnown == 2 && swapoutsZero {
+		outcomes[activeHypothesisID] = "not_supported_no_swapouts_observed"
+	} else {
+		outcomes[activeHypothesisID] = "inconclusive"
+		unknowns = append(unknowns, "Comparable swap-out interval rates were not available for both intervals.")
+	}
+	if swapoutKnown == 2 && swapoutsZero && swapStable {
+		outcomes[retainedHypothesisID] = "supported_as_temporal_description"
+	} else if swapoutsActive || !swapStable {
+		outcomes[retainedHypothesisID] = "not_supported_by_observed_intervals"
+	} else {
+		outcomes[retainedHypothesisID] = "inconclusive"
+	}
+	physicalFootprintMeasured, footprintAboveThreshold := 0, 0
+	for _, sample := range samples {
+		if sample.CoreSelfPhysicalFootprintBytes == nil || sample.PhysicalMemoryBytes == nil ||
+			*sample.PhysicalMemoryBytes <= 0 {
+			continue
+		}
+		physicalFootprintMeasured++
+		if *sample.CoreSelfPhysicalFootprintBytes/(*sample.PhysicalMemoryBytes) >= 0.01 {
+			footprintAboveThreshold++
+		}
+	}
+	switch {
+	case physicalFootprintMeasured == len(samples) && footprintAboveThreshold >= 2:
+		outcomes[coreFootprintHypothesisID] = "supported_by_measured_footprint_ratio_not_causality"
+	case physicalFootprintMeasured == len(samples):
+		outcomes[coreFootprintHypothesisID] = "not_supported_below_1_percent_measurement_criterion"
+	default:
+		outcomes[coreFootprintHypothesisID] = "unknown_footprint_telemetry_incomplete"
+		unknowns = append(unknowns, "Core physical footprint or physical-memory telemetry was incomplete in one or more samples.")
+	}
+	compressionMeasured, compressionAboveThreshold := 0, 0
+	for _, sample := range samples {
+		if sample.CompressedOccupiedBytes == nil || sample.PhysicalMemoryBytes == nil ||
+			*sample.PhysicalMemoryBytes <= 0 {
+			continue
+		}
+		compressionMeasured++
+		if *sample.CompressedOccupiedBytes/(*sample.PhysicalMemoryBytes) >= 0.01 {
+			compressionAboveThreshold++
+		}
+	}
+	switch {
+	case compressionMeasured == len(samples) && compressionAboveThreshold >= 2:
+		outcomes[compressionHypothesisID] = "supported_as_material_coobserved_state_not_causality"
+	case compressionMeasured == len(samples):
+		outcomes[compressionHypothesisID] = "not_supported_below_1_percent_measurement_criterion"
+	default:
+		outcomes[compressionHypothesisID] = "unknown_compression_telemetry_incomplete"
+		unknowns = append(unknowns, "Compressed-memory or physical-memory telemetry was incomplete in one or more samples.")
+	}
+	pageActivity, pageActivityKnown := false, 0
+	for _, sample := range samples[1:] {
+		if sample.PageInRate != nil {
+			pageActivityKnown++
+			pageActivity = pageActivity || *sample.PageInRate > 0
+		}
+		if sample.PageOutRate != nil {
+			pageActivityKnown++
+			pageActivity = pageActivity || *sample.PageOutRate > 0
+		}
+		if sample.SwapInRate != nil {
+			pageActivityKnown++
+			pageActivity = pageActivity || *sample.SwapInRate > 0
+		}
+	}
+	pressureLevels := make([]string, 0, len(samples))
+	for _, sample := range samples {
+		if sample.MemoryPressureLevel == nil {
+			pressureLevels = append(pressureLevels, "unknown")
+		} else {
+			pressureLevels = append(pressureLevels, strconv.FormatFloat(*sample.MemoryPressureLevel, 'f', -1, 64))
+		}
+	}
+	swapoutSummary := coreDiscoveryRateSummary(samples, func(sample coreDiscoveryResourceSample) *float64 {
+		return sample.SwapOutRate
+	})
+	swapinSummary := coreDiscoveryRateSummary(samples, func(sample coreDiscoveryResourceSample) *float64 {
+		return sample.SwapInRate
+	})
+	pageinSummary := coreDiscoveryRateSummary(samples, func(sample coreDiscoveryResourceSample) *float64 {
+		return sample.PageInRate
+	})
+	pageoutSummary := coreDiscoveryRateSummary(samples, func(sample coreDiscoveryResourceSample) *float64 {
+		return sample.PageOutRate
+	})
+	cpuIdleSummary := coreDiscoveryValueSummary(samples, func(sample coreDiscoveryResourceSample) *float64 {
+		return sample.CPUIdlePercent
+	})
+	compressionSummary := coreDiscoveryMemoryRatioSummary(samples, func(sample coreDiscoveryResourceSample) *float64 {
+		return sample.CompressedOccupiedBytes
+	})
+	coreFootprintSummary := coreDiscoveryMemoryRatioSummary(samples, func(sample coreDiscoveryResourceSample) *float64 {
+		return sample.CoreSelfPhysicalFootprintBytes
+	})
+	outcome := fmt.Sprintf(
+		"Across three samples pressure levels were %s; occupied swap was %s; compressed memory was %s; Core physical footprint was %s; swap-out rates were %s; swap-in rates were %s; page-in rates were %s; page-out rates were %s; CPU idle was %s; %s. %s. This describes the short observation window only and does not attribute the system condition to an unmanaged process or establish causation.",
+		strings.Join(pressureLevels, " → "), coreDiscoveryByteSummary(startSwap, endSwap),
+		compressionSummary, coreFootprintSummary, swapoutSummary, swapinSummary,
+		pageinSummary, pageoutSummary, cpuIdleSummary, swapDelta,
+		pageActivitySummary(pageActivity, pageActivityKnown),
+	)
+	if swapoutKnown != 2 || pageoutKnown != 2 {
+		unknowns = append(unknowns, "At least one native paging-rate interval was unavailable, so paging-activity attribution is incomplete.")
+	}
+	return outcomes, outcome, deduplicateStrings(unknowns)
+}
+
+func coreDiscoveryRateSummary(
+	samples []coreDiscoveryResourceSample,
+	value func(coreDiscoveryResourceSample) *float64,
+) string {
+	values := make([]string, 0, len(samples)-1)
+	for _, sample := range samples[1:] {
+		reading := value(sample)
+		if reading == nil {
+			values = append(values, "unknown")
+			continue
+		}
+		values = append(values, strconv.FormatFloat(*reading, 'f', 3, 64))
+	}
+	return strings.Join(values, " → ") + " pages/s"
+}
+
+func coreDiscoveryValueSummary(
+	samples []coreDiscoveryResourceSample,
+	value func(coreDiscoveryResourceSample) *float64,
+) string {
+	values := make([]string, 0, len(samples))
+	for _, sample := range samples {
+		reading := value(sample)
+		if reading == nil {
+			values = append(values, "unknown")
+			continue
+		}
+		values = append(values, strconv.FormatFloat(*reading, 'f', 2, 64))
+	}
+	return strings.Join(values, " → ") + "%"
+}
+
+func coreDiscoveryByteSummary(start, end *float64) string {
+	if start == nil || end == nil {
+		return "unknown"
+	}
+	return fmt.Sprintf("%.0f → %.0f bytes", *start, *end)
+}
+
+func coreDiscoveryMemoryRatioSummary(
+	samples []coreDiscoveryResourceSample,
+	value func(coreDiscoveryResourceSample) *float64,
+) string {
+	values := make([]string, 0, len(samples))
+	for _, sample := range samples {
+		reading := value(sample)
+		if reading == nil || sample.PhysicalMemoryBytes == nil || *sample.PhysicalMemoryBytes <= 0 {
+			values = append(values, "unknown")
+			continue
+		}
+		ratio := *reading / *sample.PhysicalMemoryBytes * 100
+		values = append(values, fmt.Sprintf("%.0f bytes (%.2f%% of physical memory)", *reading, ratio))
+	}
+	return strings.Join(values, " → ")
+}
+
+func pageActivitySummary(active bool, knownIntervals int) string {
+	if active {
+		return "one or more page-in/page-out/swap-in counters advanced"
+	}
+	if knownIntervals == 0 {
+		return "page-in/page-out/swap-in interval counters were unavailable"
+	}
+	return "no page-in/page-out/swap-in activity was observed"
+}
+
+func deduplicateStrings(values []string) []string {
+	seen := make(map[string]bool, len(values))
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		result = append(result, value)
+	}
+	return result
+}
+
+func evaluateCoreMachineResourceDiscovery(
+	experiment coreDiscoveryExperiment,
+	result coreDiscoveryExperimentResult,
+	resultEventID string,
+) coreDiscoveryEvaluation {
+	evaluation := coreDiscoveryEvaluation{
+		Status: "inconclusive", ExperimentID: experiment.ID, ResultEventID: resultEventID,
+		SourceSHA256: experiment.SourceSHA256, UpdatedHypothesisConfidences: make(map[string]float64),
+		Class: result.Class, Provenance: coreDiscoveryVersion, EvaluatedAt: time.Now().UTC(),
+		Limitations: []string{
+			"Three local observations characterize only this short time window.",
+			"Paging counter activity does not identify a process or prove the cause of memory pressure.",
+			"Core-descendant presence is not proof of registered managed-child ownership.",
+			"Unrelated process details are intentionally not collected or published.",
+		},
+	}
+	if result.Status != "passed" {
+		evaluation.Status = "failed"
+		evaluation.Interpretation = "The bounded read-only observation experiment did not complete; its partial samples and failure are retained, and this condition will not be retried during the cooldown."
+		evaluation.NextInvestigation = "Wait for a changed host condition or a supported telemetry capability before repeating the failed observation."
+		return evaluation
+	}
+	if len(experiment.HypothesisIDs) < 4 || len(result.MachineSamples) != coreDiscoveryResourceSamples {
+		evaluation.Interpretation = "The observation experiment completed with an incomplete hypothesis/sample contract; no competing explanation is accepted."
+		evaluation.NextInvestigation = "Repair the experiment contract before using its observations for causal claims."
+		return evaluation
+	}
+	activeID, retainedID, footprintID, compressionID :=
+		experiment.HypothesisIDs[0], experiment.HypothesisIDs[1], experiment.HypothesisIDs[2], experiment.HypothesisIDs[3]
+	for id, outcome := range result.HypothesisOutcomes {
+		switch outcome {
+		case "supported_for_observation_window", "supported_as_temporal_description",
+			"supported_as_material_coobserved_state_not_causality":
+			evaluation.UpdatedHypothesisConfidences[id] = 0.8
+		case "not_supported_no_swapouts_observed", "not_supported_by_observed_intervals",
+			"not_supported_below_1_percent_measurement_criterion":
+			evaluation.UpdatedHypothesisConfidences[id] = 0.2
+		default:
+			evaluation.UpdatedHypothesisConfidences[id] = 0.5
+		}
+	}
+	activeOutcome := result.HypothesisOutcomes[activeID]
+	retainedOutcome := result.HypothesisOutcomes[retainedID]
+	footprintOutcome := result.HypothesisOutcomes[footprintID]
+	compressionOutcome := result.HypothesisOutcomes[compressionID]
+	switch {
+	case activeOutcome == "supported_for_observation_window":
+		evaluation.Status = "supported"
+		evaluation.Interpretation = result.ObservedOutcome +
+			" The active-paging hypothesis is supported for this window; this is temporal correlation, not an identified cause of system pressure."
+		evaluation.NextInvestigation = "Only after a distinct pressure or paging-state transition, compare a new interval window; continue to leave unmanaged process attribution unknown."
+	case retainedOutcome == "supported_as_temporal_description":
+		evaluation.Status = "supported"
+		evaluation.Interpretation = result.ObservedOutcome +
+			" The retained-occupancy hypothesis is supported as a temporal description only. Stable occupied swap and zero swap-outs do not explain why pressure is present."
+		evaluation.NextInvestigation = "The cause remains unidentifiable with current telemetry. Wait for a meaningful state transition or add an OS-supported pressure-attribution capability; do not infer an unrelated-process cause."
+	case activeOutcome == "not_supported_no_swapouts_observed" &&
+		retainedOutcome == "not_supported_by_observed_intervals":
+		evaluation.Status = "not_supported"
+		evaluation.Interpretation = result.ObservedOutcome +
+			" Neither competing paging explanation fits the measured window; the available counters do not identify the pressure source."
+		evaluation.NextInvestigation = "Find a supported pressure-attribution measurement before proposing an intervention."
+	default:
+		evaluation.Interpretation = result.ObservedOutcome +
+			" The competing explanations remain unresolved because required interval telemetry was missing or conflicting."
+		evaluation.NextInvestigation = "Obtain the missing native interval counter or wait for a new timestamped observation; no process action is justified."
+	}
+	if footprintOutcome == "supported_by_measured_footprint_ratio_not_causality" {
+		evaluation.Interpretation += " Core's own process footprint crossed the stated 1% measurement criterion; this does not establish that it caused the system condition."
+	} else if footprintOutcome == "unknown_footprint_telemetry_incomplete" {
+		evaluation.Limitations = append(evaluation.Limitations, "Core's own physical-footprint measurement remains unknown because host or process telemetry was incomplete.")
+	}
+	if compressionOutcome == "supported_as_material_coobserved_state_not_causality" {
+		evaluation.Interpretation += " Compressed memory was a material co-observed state by the predefined 1% criterion; this does not establish that it caused the pressure or accumulated swap."
+	} else if compressionOutcome == "unknown_compression_telemetry_incomplete" {
+		evaluation.Limitations = append(evaluation.Limitations, "Compressed-memory co-observation remains unknown because host telemetry was incomplete.")
+	}
+	evaluation.Limitations = append(evaluation.Limitations, result.Unknowns...)
+	return evaluation
 }
 
 func latestMatchingCoreInventory(events []coreLedgerEvent, fingerprint string) (coreLedgerEvent, bool) {
@@ -1243,7 +3506,8 @@ func buildCoreDiscoveryPlans(inventory coreRepositoryInventory, functions []core
 			reject = "The larger input range fails to preserve the baseline ratio, suggesting a size-dependent branch or an unstable inference."
 		}
 		experiment := coreDiscoveryExperiment{
-			ID: experimentID, CandidateID: candidateID, Stage: stage,
+			Domain: "source_scaling",
+			ID:     experimentID, CandidateID: candidateID, Stage: stage,
 			FunctionID: function.ID, FunctionName: function.Name, SourcePath: function.SourcePath,
 			SourceSHA256: function.SourceSHA256, HypothesisIDs: hypothesisIDs,
 			EvidenceIDs: append([]string{function.EvidenceID}, priorEvidenceIDs...),
@@ -1531,6 +3795,9 @@ func evaluateCoreDiscovery(
 	result coreDiscoveryExperimentResult,
 	resultEventID string,
 ) coreDiscoveryEvaluation {
+	if experiment.Domain == "machine_resource" {
+		return evaluateCoreMachineResourceDiscovery(experiment, result, resultEventID)
+	}
 	evaluation := coreDiscoveryEvaluation{
 		Status: "failed", ExperimentID: experiment.ID,
 		ResultEventID: resultEventID, SourceSHA256: experiment.SourceSHA256,

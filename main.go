@@ -46,7 +46,6 @@ import (
 	"github.com/pion/stun/v4"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
-	"github.com/pion/webrtc/v4/pkg/media/h264reader"
 )
 
 const (
@@ -82,7 +81,8 @@ const (
 	// the post-clean state (pool 2,048, used 366, free 1,682):
 	// 1,918 > 512 fails, 366 <= 512 passes. Memory pressure level
 	// (NORMAL) stays a separate, independent check.
-	sfuHostMaxUsedSwapMiB = 512
+	sfuHostMaxUsedSwapMiB               = 512
+	sfuHostLocalExperimentMinFreeMemMiB = 4096
 	// sfuHostMinFreeMemNoSwapMiB is the free-memory headroom required
 	// when macOS holds no swap pool (total swap 0, as after a reboot):
 	// free swap is always 0 there and can never pass the swap rule,
@@ -334,15 +334,16 @@ var frameRateFlag = flag.Float64(
 var configuredVideoInterval time.Duration
 
 type streamSnapshot struct {
-	Codec               string `json:"codec"`
-	SSRC                uint32 `json:"ssrc"`
-	PayloadType         uint8  `json:"payload_type"`
-	PacketsReceived     uint64 `json:"packets_received"`
-	BytesReceived       uint64 `json:"bytes_received"`
-	FirstSequenceNumber uint16 `json:"first_sequence_number"`
-	LastSequenceNumber  uint16 `json:"last_sequence_number"`
-	FirstTimestamp      uint32 `json:"first_rtp_timestamp"`
-	LastTimestamp       uint32 `json:"last_rtp_timestamp"`
+	Codec                    string `json:"codec"`
+	SSRC                     uint32 `json:"ssrc"`
+	PayloadType              uint8  `json:"payload_type"`
+	PacketsReceived          uint64 `json:"packets_received"`
+	BytesReceived            uint64 `json:"bytes_received"`
+	RTPDatagramBytesReceived uint64 `json:"rtp_datagram_bytes_received"`
+	FirstSequenceNumber      uint16 `json:"first_sequence_number"`
+	LastSequenceNumber       uint16 `json:"last_sequence_number"`
+	FirstTimestamp           uint32 `json:"first_rtp_timestamp"`
+	LastTimestamp            uint32 `json:"last_rtp_timestamp"`
 }
 
 type streamCounter struct {
@@ -362,7 +363,7 @@ func (c *streamCounter) bind(codec string, ssrc uint32, payloadType uint8) error
 	return nil
 }
 
-func (c *streamCounter) record(sequence uint16, timestamp uint32, payloadBytes int) {
+func (c *streamCounter) record(sequence uint16, timestamp uint32, payloadBytes int, rtpDatagramBytes ...int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.snapshot.PacketsReceived == 0 {
@@ -373,6 +374,9 @@ func (c *streamCounter) record(sequence uint16, timestamp uint32, payloadBytes i
 	c.snapshot.LastTimestamp = timestamp
 	c.snapshot.PacketsReceived++
 	c.snapshot.BytesReceived += uint64(payloadBytes)
+	if len(rtpDatagramBytes) > 0 && rtpDatagramBytes[0] > 0 {
+		c.snapshot.RTPDatagramBytesReceived += uint64(rtpDatagramBytes[0])
+	}
 }
 
 func (c *streamCounter) snapshotResult() streamSnapshot {
@@ -520,6 +524,8 @@ type sfuProofResult struct {
 	DissolveMaxFraction            float64                    `json:"dissolve_max_fraction,omitempty"`
 	NACKMaxQueueAge                time.Duration              `json:"nack_max_queue_age_ns,omitempty"`
 	HostPreflight                  *sfuHostSnapshot           `json:"host_preflight,omitempty"`
+	ProcessUsage                   hamicore.ProcessUsage      `json:"process_usage,omitempty"`
+	ProcessUsageError              string                     `json:"process_usage_error,omitempty"`
 	LatencyEvidenceDirectory       string                     `json:"latency_evidence_directory,omitempty"`
 	FrameDiagnostics               *sfuFrameDiagnosticSummary `json:"frame_diagnostics,omitempty"`
 	MeasurementPass                *bool                      `json:"measurement_pass,omitempty"`
@@ -769,6 +775,83 @@ func sfuHostWatchdogFailures(snapshot sfuHostSnapshot) []string {
 	return failures
 }
 
+func sfuHostLocalExperimentPreflightFailures(snapshot sfuHostSnapshot) []string {
+	var failures []string
+	if !hostPressureSupported {
+		failures = append(failures, "memory pressure telemetry is unavailable")
+	} else if snapshot.PressureLevel != sfuHostNormalPressureLevel {
+		failures = append(failures, fmt.Sprintf(
+			"memory pressure level %d is not NORMAL (%d)",
+			snapshot.PressureLevel,
+			sfuHostNormalPressureLevel,
+		))
+	}
+	if snapshot.MemFreeMiB < sfuHostLocalExperimentMinFreeMemMiB {
+		failures = append(failures, fmt.Sprintf(
+			"reclaimable memory %.2f MiB is below the bounded local-trial floor %d MiB",
+			snapshot.MemFreeMiB,
+			sfuHostLocalExperimentMinFreeMemMiB,
+		))
+	}
+	if snapshot.FreeDiskBytes < sfuHostMinFreeDiskBytes {
+		failures = append(failures, fmt.Sprintf(
+			"free disk %d bytes is below %d bytes",
+			snapshot.FreeDiskBytes,
+			sfuHostMinFreeDiskBytes,
+		))
+	}
+	return failures
+}
+
+func sfuHostLocalExperimentWatchdogFailures(snapshot sfuHostSnapshot) []string {
+	var failures []string
+	if !hostPressureSupported {
+		failures = append(failures, "memory pressure telemetry became unavailable")
+	} else if snapshot.PressureLevel != sfuHostNormalPressureLevel {
+		failures = append(failures, fmt.Sprintf(
+			"memory pressure level %d is not NORMAL (%d)",
+			snapshot.PressureLevel,
+			sfuHostNormalPressureLevel,
+		))
+	}
+	if snapshot.FreeDiskBytes < sfuHostMinFreeDiskBytes {
+		failures = append(failures, fmt.Sprintf(
+			"free disk %d bytes is below %d bytes",
+			snapshot.FreeDiskBytes,
+			sfuHostMinFreeDiskBytes,
+		))
+	}
+	return failures
+}
+
+func validateBoundedLocalExperiment(
+	goos, mode string,
+	publishers, viewers, cells int,
+	duration time.Duration,
+	maxHeapBytes uint64,
+	allowUnsafeHost bool,
+) error {
+	const (
+		maxLocalExperimentDuration = 6 * time.Second
+		maxLocalExperimentHeap     = 256 << 20
+	)
+	if goos != "darwin" {
+		return errors.New("requires macOS memory-pressure telemetry")
+	}
+	if mode != "sfu-single" || allowUnsafeHost || publishers != 1 ||
+		viewers < 1 || viewers > 2 || cells != 1 ||
+		duration <= 0 || duration > maxLocalExperimentDuration {
+		return fmt.Errorf(
+			"limited to sfu-single, one publisher, 1-2 viewers, one cell, and duration <= %s; it cannot be combined with --allow-unsafe-host",
+			maxLocalExperimentDuration,
+		)
+	}
+	if maxHeapBytes == 0 || maxHeapBytes > maxLocalExperimentHeap {
+		return fmt.Errorf("--bounded-local-experiment max-heap-bytes must be nonzero and <= %d", maxLocalExperimentHeap)
+	}
+	return nil
+}
+
 // swapUsageReader is the swap-usage source behind readSwapMiBChecked.
 // It is a variable (not a direct call) so tests can stub a glitched
 // zero-total read without touching the kernel.
@@ -984,6 +1067,7 @@ func startSFUHostWatchdog(
 	ctx context.Context,
 	cancel context.CancelFunc,
 	baseline sfuHostSnapshot,
+	localExperiment bool,
 ) <-chan *sfuHostAbort {
 	done := make(chan *sfuHostAbort, 1)
 	go func() {
@@ -1018,7 +1102,11 @@ func startSFUHostWatchdog(
 					return
 				}
 				fmt.Fprintf(os.Stderr, "host_watchdog_sample=%s\n", encoded)
-				if failures := sfuHostWatchdogFailures(snapshot); len(failures) != 0 {
+				failures := sfuHostWatchdogFailures(snapshot)
+				if localExperiment {
+					failures = sfuHostLocalExperimentWatchdogFailures(snapshot)
+				}
+				if len(failures) != 0 {
 					done <- &sfuHostAbort{
 						Reason:        strings.Join(failures, "; "),
 						Snapshot:      &snapshot,
@@ -1042,16 +1130,22 @@ func counterDelta(baseline, current uint64) uint64 {
 }
 
 func runHamiCoreSubcommand(args []string) (bool, error) {
-	if len(args) == 0 || args[0] != "core" {
+	if len(args) == 0 {
 		return false, nil
 	}
-	return true, hamicore.Run(args[1:])
+	if args[0] == "core" {
+		return true, hamicore.Run(args[1:])
+	}
+	if hamicore.IsDirectMediaWorkerCommand(args[0]) {
+		return true, hamicore.Run(args)
+	}
+	return false, nil
 }
 
 func main() {
 	if handled, err := runHamiCoreSubcommand(os.Args[1:]); handled {
 		if err != nil {
-			fail("core: %v", err)
+			fail("Hami Core: %v", err)
 		}
 		return
 	}
@@ -1111,6 +1205,11 @@ func main() {
 		"allow-unsafe-host",
 		false,
 		"explicitly bypass the scale-proof host preflight and watchdog for this local invocation",
+	)
+	boundedLocalExperiment := flag.Bool(
+		"bounded-local-experiment",
+		false,
+		"authorize only a Core-managed, short sfu-single loopback trial; not a production admission override",
 	)
 	flag.DurationVar(
 		&sfuRetransmitWindow,
@@ -1195,6 +1294,17 @@ func main() {
 	if *sfuCells > 1 && *sfuFrameDiagnosticOutput != "" {
 		fail("--sfu-frame-diagnostic-output is not supported with --sfu-cells > 1 (use the per-cell JSON files)")
 	}
+	if *boundedLocalExperiment {
+		if *maxHeapBytes == 0 {
+			*maxHeapBytes = defaultSFUHeapBudget(*sfuPublishers, *sfuViewersPerPublisher)
+		}
+		if err := validateBoundedLocalExperiment(
+			runtime.GOOS, *mode, *sfuPublishers, *sfuViewersPerPublisher,
+			*sfuCells, *duration, *maxHeapBytes, *allowUnsafeHost,
+		); err != nil {
+			fail("--bounded-local-experiment %v", err)
+		}
+	}
 	// LADDER FIX 3: the upper bound is enforced by the parent (it only
 	// passes indexes below --sfu-cells); the child cannot know the cell
 	// count, so only the lower bound is checked here.
@@ -1219,6 +1329,9 @@ func main() {
 		*maxHeapBytes = defaultSFUHeapBudget(*sfuPublishers, *sfuViewersPerPublisher)
 		fmt.Fprintf(os.Stderr, "sfu-single default heap budget: maxHeapBytes=%d\n", *maxHeapBytes)
 	}
+	if *boundedLocalExperiment && (*maxHeapBytes == 0 || *maxHeapBytes > 256<<20) {
+		fail("--bounded-local-experiment requires a nonzero max-heap-bytes ceiling no greater than %d", 256<<20)
+	}
 	if *mode == "m9h" && !maxHeapBytesExplicit {
 		*maxHeapBytes = defaultSFUHeapBudgetForViewers(m9HViewerCount)
 		fmt.Fprintf(os.Stderr, "m9h default heap budget: maxHeapBytes=%d\n", *maxHeapBytes)
@@ -1228,6 +1341,8 @@ func main() {
 		var snapshot sfuHostSnapshot
 		var err error
 		if *allowUnsafeHost {
+			snapshot, err = readSFUHostSnapshot()
+		} else if *boundedLocalExperiment {
 			snapshot, err = readSFUHostSnapshot()
 		} else {
 			snapshot, err = waitForSFUHostPreflight()
@@ -1241,6 +1356,19 @@ func main() {
 				fail("read sfu-single host preflight: %v (write error result: %v)", err, writeErr)
 			}
 			fail("read sfu-single host preflight: %v", err)
+		}
+		if *boundedLocalExperiment {
+			if failures := sfuHostLocalExperimentPreflightFailures(snapshot); len(failures) != 0 {
+				writeErr := writeProofErrorResult(os.Stdout, proofErrorResult{
+					Error:         "bounded local experiment admission failed: " + strings.Join(failures, "; "),
+					Status:        "NOT_STARTED-BY-BOUNDED-LOCAL-ADMISSION",
+					HostPreflight: &snapshot,
+				})
+				if writeErr != nil {
+					fail("bounded local experiment admission failed: %s (write error result: %v)", strings.Join(failures, "; "), writeErr)
+				}
+				fail("bounded local experiment admission failed: %s", strings.Join(failures, "; "))
+			}
 		}
 		if *allowUnsafeHost {
 			encoded, marshalErr := json.Marshal(snapshot)
@@ -1515,7 +1643,7 @@ func main() {
 	if err = checkGoHeapBudget(*maxHeapBytes); err == nil {
 		heapBudgetDone = startHeapBudgetMonitor(ctx, *maxHeapBytes, cancel)
 		if isScaleProof && !*allowUnsafeHost {
-			hostWatchdogDone = startSFUHostWatchdog(ctx, cancel, *sfuHostPreflight)
+			hostWatchdogDone = startSFUHostWatchdog(ctx, cancel, *sfuHostPreflight, *boundedLocalExperiment)
 		}
 		switch *mode {
 		case "pair":
@@ -1550,6 +1678,7 @@ func main() {
 					*sfuMaxP99,
 					*sfuMaxDissolved,
 					sfuHostPreflight,
+					*boundedLocalExperiment,
 				)
 			}
 		case "m1h":
@@ -1613,6 +1742,13 @@ func main() {
 			fail("run local Pion %s proof: %v (write error result: %v)", *mode, err, writeErr)
 		}
 		fail("run local Pion %s proof: %v", *mode, err)
+	}
+	if proof, ok := result.(sfuProofResult); ok {
+		if err := hamicore.CollectProcessUsage(&proof.ProcessUsage); err != nil {
+			proof.ProcessUsageError = err.Error()
+			fmt.Fprintf(os.Stderr, "process resource measurement unavailable: %v\n", err)
+		}
+		result = proof
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
 		fail("write proof result: %v", err)
@@ -1878,167 +2014,8 @@ func validateMode(mode string, dev bool) error {
 	return fmt.Errorf("unsupported --mode %q (want %s)", mode, publicModeList)
 }
 
-// h264FirstMBInSlice reads first_mb_in_slice, the first ue(v) value
-// of a coded-slice NAL's slice header (after the one-byte NAL
-// header). The first slice of a picture has first_mb_in_slice == 0;
-// continuation slices have a larger value. An unparseable header
-// reports true (start a new picture): treating unknown data as a
-// new picture matches the old per-slice behaviour instead of
-// silently merging two pictures.
-func h264FirstMBInSlice(nal []byte) bool {
-	if len(nal) < 2 {
-		return true
-	}
-	// Strip emulation-prevention bytes (00 00 03 -> 00 00) to get
-	// the RBSP the Exp-Golomb reader runs over.
-	rbsp := make([]byte, 0, len(nal)-1)
-	for i := 1; i < len(nal); i++ {
-		if i+2 < len(nal) && nal[i] == 0 && nal[i+1] == 0 && nal[i+2] == 3 {
-			rbsp = append(rbsp, 0, 0)
-			i += 2
-			continue
-		}
-		rbsp = append(rbsp, nal[i])
-	}
-	bitPos := 0
-	readBit := func() (int, bool) {
-		if bitPos/8 >= len(rbsp) {
-			return 0, false
-		}
-		bit := (rbsp[bitPos/8] >> (7 - bitPos%8)) & 1
-		bitPos++
-		return int(bit), true
-	}
-	leadingZeros := 0
-	for {
-		bit, ok := readBit()
-		if !ok {
-			return true
-		}
-		if bit == 1 {
-			break
-		}
-		leadingZeros++
-		if leadingZeros > 31 {
-			return true
-		}
-	}
-	// ue(v): the value is 2^leadingZeros - 1 + suffix, but only
-	// whether it is zero matters here: it is zero exactly when
-	// leadingZeros == 0 (the first bit was 1).
-	return leadingZeros == 0
-}
-
 func readH264Frames(source io.Reader) ([]media.Sample, error) {
-	return readH264NALs(source, videoFrameDuration)
-}
-
-// readH264NALs is the NAL loop behind readH264Frames: every emitted
-// frame carries frameDuration. The historical caller stamps
-// videoFrameDuration (60 ms); the frame-rate flag path (job 3.2)
-// passes the send interval for the declared fps instead.
-func readH264NALs(source io.Reader, frameDuration time.Duration) ([]media.Sample, error) {
-	reader, err := h264reader.NewReader(source)
-	if err != nil {
-		return nil, fmt.Errorf("create H.264 reader: %w", err)
-	}
-
-	// Job 2.9: one Sample per PICTURE, not per slice NAL. A
-	// multi-slice picture (one IDR or P picture split across
-	// several slice NALs) used to become one Sample per slice,
-	// overcounting frames. Slices of one picture are consecutive
-	// NALs; a new picture starts at a slice whose
-	// first_mb_in_slice is 0, at an access-unit delimiter, or at
-	// a parameter set.
-	var sps, pps []byte
-	var frames []media.Sample
-	var pending []byte
-	pendingIsIDR := false
-	pendingHasSlice := false
-	flush := func() error {
-		if !pendingHasSlice {
-			pending = pending[:0]
-			return nil
-		}
-		if pendingIsIDR {
-			if len(sps) == 0 || len(pps) == 0 {
-				return errors.New("H.264 source must provide SPS and PPS before an IDR")
-			}
-			frame := make([]byte, 0, len(sps)+len(pps)+len(pending)+12)
-			frame = appendAnnexBNAL(frame, sps)
-			frame = appendAnnexBNAL(frame, pps)
-			frame = append(frame, pending...)
-			frames = append(frames, media.Sample{Data: frame, Duration: frameDuration})
-		} else {
-			if len(frames) == 0 {
-				return errors.New("H.264 source contains a non-IDR slice before its first SPS/PPS-backed IDR")
-			}
-			frames = append(frames, media.Sample{Data: append([]byte(nil), pending...), Duration: frameDuration})
-		}
-		pending = pending[:0]
-		pendingHasSlice = false
-		pendingIsIDR = false
-		return nil
-	}
-	for {
-		nal, err := reader.NextNAL()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read H.264 NAL: %w", err)
-		}
-		switch nal.UnitType {
-		case h264reader.NalUnitTypeSPS:
-			if err := flush(); err != nil {
-				return nil, err
-			}
-			sps = append(sps[:0], nal.Data...)
-		case h264reader.NalUnitTypePPS:
-			if err := flush(); err != nil {
-				return nil, err
-			}
-			pps = append(pps[:0], nal.Data...)
-		case h264reader.NalUnitTypeAUD:
-			if err := flush(); err != nil {
-				return nil, err
-			}
-		case h264reader.NalUnitTypeCodedSliceIdr,
-			h264reader.NalUnitTypeCodedSliceNonIdr,
-			h264reader.NalUnitTypeCodedSliceDataPartitionA:
-			isIDR := nal.UnitType == h264reader.NalUnitTypeCodedSliceIdr
-			if pendingHasSlice && h264FirstMBInSlice(nal.Data) {
-				if err := flush(); err != nil {
-					return nil, err
-				}
-			}
-			if !pendingHasSlice {
-				pendingIsIDR = isIDR
-			}
-			pending = appendAnnexBNAL(pending, nal.Data)
-			pendingHasSlice = true
-		case h264reader.NalUnitTypeCodedSliceDataPartitionB,
-			h264reader.NalUnitTypeCodedSliceDataPartitionC:
-			// Data partitions B/C never start a picture; they
-			// belong to the pending picture's slice.
-			if !pendingHasSlice {
-				return nil, errors.New("H.264 source contains a slice data partition before any slice")
-			}
-			pending = appendAnnexBNAL(pending, nal.Data)
-		}
-	}
-	if err := flush(); err != nil {
-		return nil, err
-	}
-	if len(frames) == 0 {
-		return nil, errors.New("H.264 source contains no SPS/PPS-backed IDR frames")
-	}
-	return frames, nil
-}
-
-func appendAnnexBNAL(dst, nal []byte) []byte {
-	dst = append(dst, 0, 0, 0, 1)
-	return append(dst, nal...)
+	return hamicore.ReadH264FramesWithDuration(source, videoFrameDuration)
 }
 
 func runLocalPair(
@@ -2136,7 +2113,7 @@ func runLocalPair(
 					}
 					return
 				}
-				counter.record(packet.SequenceNumber, packet.Timestamp, len(packet.Payload))
+				counter.record(packet.SequenceNumber, packet.Timestamp, len(packet.Payload), packet.MarshalSize())
 			}
 		}()
 	})
@@ -6259,6 +6236,7 @@ type sfuProofConfig struct {
 	proofID            string
 	tracks             []sfuTrackSpec
 	viewerTrackIndexes []int
+	frameLimit         uint64
 	// queueCapacity is a local-proof-only override for both direct and
 	// sharded RTP queues. Zero preserves the production queue capacities.
 	queueCapacity  int
@@ -11567,6 +11545,7 @@ func runLocalSFUScaleProofWithDiagnostics(
 		LatencyP99Max,
 		0.01,
 		nil,
+		false,
 	)
 }
 
@@ -11872,13 +11851,22 @@ func runLocalSFUScaleProofWithOptions(
 	maxP99 time.Duration,
 	maxDissolved float64,
 	hostPreflight *sfuHostSnapshot,
+	boundedLocalExperiment bool,
 ) (sfuProofResult, error) {
 	config, err := buildSFUScaleProofConfig(publisherCount, viewersPerPublisher)
 	if err != nil {
 		return sfuProofResult{}, err
 	}
-	if duration < MinDuration {
+	if duration < MinDuration && !boundedLocalExperiment {
 		return sfuProofResult{}, fmt.Errorf("SFU scale duration must be at least %s", MinDuration)
+	}
+	if boundedLocalExperiment {
+		config.proofID = "bounded-local-experiment"
+		config.frameLimit = uint64(len(videoFrames))
+		config.faultInjection = nil
+		config.exerciseRTCP = false
+		config.feedbackSettleDelay = 100 * time.Millisecond
+		config.logRTPPath = false
 	}
 	config.frameDiagnostics = frameDiagnostics
 	config.scoringMode = scoringMode
@@ -14433,6 +14421,7 @@ func runLocalSFUProofWithConfig(
 			config.videoInterval,
 			publisherSendStats,
 			config.cellIndex,
+			config.frameLimit,
 		)
 		var framesSent uint64
 		for _, frames := range framesByPublisher {
@@ -15438,7 +15427,7 @@ func newSFUViewerCapture(
 						}
 					}
 				}
-				counter.record(packet.SequenceNumber, packet.Timestamp, len(packet.Payload))
+				counter.record(packet.SequenceNumber, packet.Timestamp, len(packet.Payload), packet.MarshalSize())
 				if capture.latencyRecorder != nil && capture.latencyClock != nil ||
 					capture.frameDiagnostics != nil {
 					before := snapshotSFUFrameAssembler(assembler)
@@ -16564,6 +16553,7 @@ func sendSFUVideo(
 	videoInterval time.Duration,
 	publisherSendStats map[string]*m7hPublisherSendStats,
 	cellIndex int,
+	frameLimit uint64,
 ) (map[string]uint64, error) {
 	if videoInterval <= 0 {
 		// Job 3.1/3.2: when no interval is configured, the frames
@@ -16614,6 +16604,7 @@ func sendSFUVideo(
 				videoInterval,
 				publisherSendStats[publisherID],
 				phaseOffset,
+				frameLimit,
 			)
 			results <- sendResult{publisherID: publisherID, frames: sent, err: err}
 		}(publisherID, startOffset, phaseOffset)
@@ -16642,6 +16633,7 @@ func sendPublisherVideo(
 	videoInterval time.Duration,
 	sendStats *m7hPublisherSendStats,
 	framePhaseOffset uint64,
+	frameLimit uint64,
 ) (uint64, error) {
 	timer := time.NewTimer(startOffset)
 	defer timer.Stop()
@@ -16706,6 +16698,9 @@ func sendPublisherVideo(
 	if err := sendFrame(time.Now()); err != nil {
 		return framesSent, err
 	}
+	if frameLimit > 0 && framesSent >= frameLimit {
+		return framesSent, nil
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -16713,6 +16708,9 @@ func sendPublisherVideo(
 		case scheduledAt := <-ticker.C:
 			if err := sendFrame(scheduledAt); err != nil {
 				return framesSent, err
+			}
+			if frameLimit > 0 && framesSent >= frameLimit {
+				return framesSent, nil
 			}
 		}
 	}

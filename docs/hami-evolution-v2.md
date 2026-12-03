@@ -73,6 +73,24 @@ hash is checked immediately before execution. Do not authorize untrusted
 repository code. Any attempted benchmark, including a failed attempt, is
 recorded and is not automatically retried.
 
+## Measured benchmark evidence
+
+`hami-media core discover -evidence PATH` accepts a
+`hami-benchmark-evidence/v2` JSON artifact. Core verifies the artifact digest,
+TEST classification, required environment and repeated measurements, and each
+repository-relative source SHA-256 before appending it to the existing
+hash-chained ledger. Re-ingesting the identical artifact is idempotent.
+
+The next discovery cycle retrieves the persisted measurement, compares input
+profiles using medians and a robust repeat-spread floor, and can propose a
+source-pinned follow-up hypothesis with explicit alternatives, prediction,
+measurement criteria, risk, resource budget, and authorization scope. The
+hypothesis remains HYPOTHESIS; the source evidence remains TEST. Native
+benchmark execution is not implicit. This ingestion path currently has no
+scoped native-benchmark authorization input, so it records the decision and
+blocked action and does not launch the benchmark. Changed source hashes make
+the evidence stale and suppress derived candidates.
+
 ## Cross-domain proof
 
 Hami's first V2 investigation discovered

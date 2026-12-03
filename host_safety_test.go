@@ -66,7 +66,7 @@ func TestHostWatchdogAbortIsAbortedByHostNotCapacityFailure(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := startSFUHostWatchdog(ctx, cancel, baseline)
+	done := startSFUHostWatchdog(ctx, cancel, baseline, false)
 	select {
 	case abort := <-done:
 		if abort == nil {

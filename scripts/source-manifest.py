@@ -9,6 +9,20 @@ import sys
 from pathlib import Path
 
 MANIFEST_RELATIVE = Path("docs/source-manifest.json")
+NATIVE_BINARY_MAGIC = (
+    b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf",
+    b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf",
+)
+
+
+def is_generated_artifact(root: Path, path: Path) -> bool:
+    if "__pycache__" in path.parts or path.suffix == ".pyc":
+        return True
+    try:
+        with (root / path).open("rb") as handle:
+            return handle.read(4).startswith(NATIVE_BINARY_MAGIC)
+    except OSError:
+        return False
 
 
 def tracked_source_paths(root: Path) -> list[Path]:
@@ -24,7 +38,7 @@ def tracked_source_paths(root: Path) -> list[Path]:
         path = Path(raw_path.decode("utf-8"))
         if path == MANIFEST_RELATIVE or path.parts[0] == "results":
             continue
-        if (root / path).is_file():
+        if (root / path).is_file() and not is_generated_artifact(root, path):
             paths.append(path)
     return paths
 

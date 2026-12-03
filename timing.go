@@ -6,11 +6,10 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"io"
-	"math"
 	"time"
 
+	"github.com/kn33r0s3/hami-media/internal/hamicore"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
@@ -52,14 +51,7 @@ func rtpTicksForDuration(d time.Duration, clockRate uint32) uint32 {
 // in frames per second. Valid rates are 1..120 fps; anything else is
 // a configuration error, not a silent default.
 func videoIntervalForFrameRate(fps float64) (time.Duration, error) {
-	if math.IsNaN(fps) || math.IsInf(fps, 0) || fps < 1 || fps > 120 {
-		return 0, fmt.Errorf("frame rate %v fps is outside 1..120 fps", fps)
-	}
-	interval := time.Duration(math.Round(float64(time.Second) / fps))
-	if interval <= 0 {
-		return 0, fmt.Errorf("frame rate %v fps gives a non-positive send interval", fps)
-	}
-	return interval, nil
+	return hamicore.H264FrameInterval(fps)
 }
 
 // readH264FramesWithFrameRate parses a raw Annex-B H.264 stream and
@@ -80,10 +72,7 @@ func readH264FramesWithFrameRate(source io.Reader, fps float64) ([]media.Sample,
 // supplied by the caller. readH264Frames keeps the historical 60 ms
 // stamp (videoFrameDuration) for existing in-process callers.
 func readH264FramesWithDuration(source io.Reader, frameDuration time.Duration) ([]media.Sample, error) {
-	if frameDuration <= 0 {
-		return nil, errors.New("H.264 frame duration must be positive")
-	}
-	return readH264NALs(source, frameDuration)
+	return hamicore.ReadH264FramesWithDuration(source, frameDuration)
 }
 
 // proofVideoInterval returns the send interval for scale-proof

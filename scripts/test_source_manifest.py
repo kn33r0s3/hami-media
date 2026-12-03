@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import json
 import subprocess
 import tempfile
 import unittest
@@ -9,6 +10,25 @@ SCRIPT = Path(__file__).with_name("source-manifest.py")
 
 
 class SourceManifestTest(unittest.TestCase):
+    def test_manifest_skips_binaries_and_bytecode(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            (root / "example.go").write_text("package example\n")
+            (root / "tool").write_bytes(b"\x7fELF" + bytes(16))
+            (root / "hami-core").write_bytes(b"\xcf\xfa\xed\xfe" + bytes(16))
+            (root / "__pycache__").mkdir()
+            (root / "__pycache__" / "x.cpython-312.pyc").write_bytes(bytes(16))
+            subprocess.run(["git", "-C", str(root), "add", "-f", "."], check=True)
+            generate = subprocess.run(
+                ["python3", str(SCRIPT), "--root", str(root)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(generate.returncode, 0, generate.stderr)
+            document = json.loads((root / "docs" / "source-manifest.json").read_text())
+            self.assertEqual(sorted(document["files"]), ["example.go"])
+
     def test_check_detects_source_changes(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
