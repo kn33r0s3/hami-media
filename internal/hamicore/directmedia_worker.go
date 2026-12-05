@@ -14,6 +14,8 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -33,6 +35,7 @@ func currentDirectMediaWorkerContract() directMediaWorkerContract {
 	return directMediaWorkerContract{
 		Schema:                  "hami-media-direct-media-worker/v1",
 		Commands:                []string{"direct-media-publish", "direct-media-receive"},
+		Transports:              []string{"multicast", "unicast"},
 		ReceiverSelfTestCommand: "--self-test",
 	}
 }
@@ -57,6 +60,17 @@ type directMediaPacketRecord struct {
 	AtUnixNano     int64  `json:"at_unix_nano"`
 }
 
+type directMediaStringList []string
+
+func (values *directMediaStringList) String() string {
+	return strings.Join(*values, ",")
+}
+
+func (values *directMediaStringList) Set(value string) error {
+	*values = append(*values, value)
+	return nil
+}
+
 // ProcessUsage is the process-local CPU and peak RSS measurement returned by worker commands.
 type ProcessUsage struct {
 	PID         int     `json:"pid"`
@@ -69,12 +83,18 @@ type directMediaPublisherResult struct {
 	Role                  string                    `json:"role"`
 	StartedAt             time.Time                 `json:"started_at_utc"`
 	CompletedAt           time.Time                 `json:"completed_at_utc"`
+	Transport             string                    `json:"transport"`
 	SourceSHA256          string                    `json:"source_sha256"`
+	SourceBytes           uint64                    `json:"source_bytes"`
 	EncodedStreamSHA256   string                    `json:"encoded_stream_sha256"`
 	Frames                uint64                    `json:"frames"`
+	FrameRate             float64                   `json:"frame_rate"`
 	Packets               uint64                    `json:"packets"`
 	PayloadBytes          uint64                    `json:"payload_bytes"`
 	DatagramBytes         uint64                    `json:"datagram_bytes"`
+	EgressPackets         uint64                    `json:"egress_packets"`
+	EgressPayloadBytes    uint64                    `json:"egress_payload_bytes"`
+	Destinations          []string                  `json:"destinations,omitempty"`
 	TransmissionErrors    []string                  `json:"transmission_errors,omitempty"`
 	PacketRecords         []directMediaPacketRecord `json:"packet_records"`
 	Usage                 ProcessUsage              `json:"process_usage"`
@@ -89,10 +109,12 @@ type directMediaReceiverResult struct {
 	Role                string                    `json:"role"`
 	StartedAt           time.Time                 `json:"started_at_utc"`
 	CompletedAt         time.Time                 `json:"completed_at_utc"`
+	Transport           string                    `json:"transport"`
 	ReceiverID          string                    `json:"receiver_id"`
 	Interface           string                    `json:"interface"`
 	MulticastGroup      string                    `json:"multicast_group"`
 	Port                int                       `json:"port"`
+	LocalAddress        string                    `json:"local_address"`
 	Packets             uint64                    `json:"packets"`
 	PayloadBytes        uint64                    `json:"payload_bytes"`
 	DatagramBytes       uint64                    `json:"datagram_bytes"`
@@ -125,15 +147,17 @@ func (*directMediaTrackContext) SSRCForwardErrorCorrection() webrtc.SSRC { retur
 
 func (c *directMediaTrackContext) WriteStream() webrtc.TrackLocalWriter { return c.writer }
 
-func (*directMediaTrackContext) ID() string { return "hami-direct-multicast" }
+func (*directMediaTrackContext) ID() string { return "hami-direct-media" }
 
 func (*directMediaTrackContext) RTCPReader() interceptor.RTCPReader { return nil }
 
 type directMulticastRTPWriter struct {
-	conn   directMulticastPacketConn
-	group  *net.UDPAddr
-	mu     sync.Mutex
-	result directMediaPublisherResult
+	conn         directMulticastPacketConn
+	group        *net.UDPAddr
+	destinations []*net.UDPAddr
+	control      *ipv4.ControlMessage
+	mu           sync.Mutex
+	result       directMediaPublisherResult
 }
 
 type directMulticastPacketConn interface {
@@ -163,30 +187,55 @@ func (w *directMulticastRTPWriter) writePacket(packet *rtp.Packet) (int, error) 
 
 func (w *directMulticastRTPWriter) writeDatagram(raw []byte, packet *rtp.Packet) (int, error) {
 	at := time.Now().UTC()
-	n, err := w.conn.WriteTo(raw, nil, w.group)
-	if err != nil {
-		w.recordError(err)
-		return n, fmt.Errorf("write multicast RTP datagram: %w", err)
+	destinations := w.destinations
+	if len(destinations) == 0 && w.group != nil {
+		destinations = []*net.UDPAddr{w.group}
 	}
-	if n != len(raw) {
-		shortErr := io.ErrShortWrite
-		w.recordError(shortErr)
-		return n, shortErr
+	if len(destinations) == 0 {
+		err := errors.New("RTP writer has no destination")
+		w.recordError(err)
+		return 0, err
 	}
 	w.mu.Lock()
 	w.result.Packets++
 	w.result.PayloadBytes += uint64(len(packet.Payload))
-	w.result.DatagramBytes += uint64(n)
 	w.result.PacketRecords = append(w.result.PacketRecords, directMediaPacketRecord{
 		SequenceNumber: packet.SequenceNumber,
 		RTPTimestamp:   packet.Timestamp,
 		Marker:         packet.Marker,
-		DatagramBytes:  n,
+		DatagramBytes:  len(raw),
 		PayloadBytes:   len(packet.Payload),
 		AtUnixNano:     at.UnixNano(),
 	})
 	w.mu.Unlock()
-	return n, nil
+	for _, destination := range destinations {
+		n, err := w.conn.WriteTo(raw, w.control, destination)
+		if err != nil {
+			if n > 0 {
+				w.mu.Lock()
+				w.result.DatagramBytes += uint64(n)
+				w.mu.Unlock()
+			}
+			w.recordError(err)
+			return n, fmt.Errorf("write RTP datagram to %s: %w", destination, err)
+		}
+		if n != len(raw) {
+			if n > 0 {
+				w.mu.Lock()
+				w.result.DatagramBytes += uint64(n)
+				w.mu.Unlock()
+			}
+			shortErr := io.ErrShortWrite
+			w.recordError(shortErr)
+			return n, shortErr
+		}
+		w.mu.Lock()
+		w.result.DatagramBytes += uint64(n)
+		w.result.EgressPackets++
+		w.result.EgressPayloadBytes += uint64(len(packet.Payload))
+		w.mu.Unlock()
+	}
+	return len(raw), nil
 }
 
 func (w *directMulticastRTPWriter) recordError(err error) {
@@ -223,25 +272,74 @@ func runDirectMediaPublisher(args []string) error {
 	source := fs.String("source", "", "raw Annex-B H.264 input")
 	frameRate := fs.Float64("frame-rate", 0, "input frames per second")
 	ifaceName := fs.String("interface", "", "explicit outbound interface name")
+	transport := fs.String("transport", "multicast", "delivery transport: multicast or unicast")
 	groupText := fs.String("group", "", "explicit IPv4 multicast group in 239.0.0.0/8")
 	port := fs.Int("port", 0, "multicast UDP destination port")
 	ttl := fs.Int("ttl", -1, "multicast TTL (must be 1)")
+	var destinationTexts directMediaStringList
+	fs.Var(&destinationTexts, "destination", "private IPv4 unicast receiver IP:port (repeat once per receiver)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return errors.New("direct-media-publish takes no positional arguments")
 	}
-	if *source == "" || *frameRate <= 0 || *ifaceName == "" || *groupText == "" || *port < 1024 || *port > 65535 || *ttl != 1 {
-		return errors.New("source, positive frame-rate, interface, 239/8 group, port 1024..65535, and TTL 1 are required")
+	if *source == "" || *frameRate <= 0 || *ifaceName == "" {
+		return errors.New("source, positive frame-rate, and interface are required")
 	}
-	iface, err := directMulticastInterface(*ifaceName)
-	if err != nil {
-		return err
+	if *transport != "multicast" && *transport != "unicast" {
+		return errors.New("transport must be multicast or unicast")
 	}
-	group, err := directMulticastGroup(*groupText, *port)
-	if err != nil {
-		return err
+	var (
+		iface        *net.Interface
+		group        *net.UDPAddr
+		destinations []*net.UDPAddr
+		err          error
+	)
+	if *transport == "multicast" {
+		if *groupText == "" || *port < 1024 || *port > 65535 || *ttl != 1 || len(destinationTexts) != 0 {
+			return errors.New("multicast requires a 239/8 group, port 1024..65535, TTL 1, and no unicast destinations")
+		}
+		iface, err = directMulticastInterface(*ifaceName)
+		if err != nil {
+			return err
+		}
+		group, err = directMulticastGroup(*groupText, *port)
+		if err != nil {
+			return err
+		}
+		destinations = []*net.UDPAddr{group}
+	} else {
+		if *groupText != "" || *port != 0 || *ttl != -1 || len(destinationTexts) == 0 {
+			return errors.New("unicast requires one or more --destination IP:port values and does not accept group, port, or TTL")
+		}
+		if len(destinationTexts) > 10 {
+			return errors.New("unicast supports at most 10 destinations per bounded experiment")
+		}
+		iface, err = directMediaInterface(*ifaceName, false)
+		if err != nil {
+			return err
+		}
+		seen := make(map[string]bool, len(destinationTexts))
+		for _, destinationText := range destinationTexts {
+			destination, destinationErr := directMediaUnicastDestination(destinationText)
+			if destinationErr != nil {
+				return destinationErr
+			}
+			if !directMediaIPv4SubnetContains(directInterfaceIPv4Net(iface), destination.IP) {
+				return fmt.Errorf("unicast destination %s is not on interface %s IPv4 subnet", destination, iface.Name)
+			}
+			if seen[destination.String()] {
+				return fmt.Errorf("duplicate unicast destination %s", destination)
+			}
+			seen[destination.String()] = true
+			if *port == 0 {
+				*port = destination.Port
+			} else if destination.Port != *port {
+				return errors.New("all unicast destinations must use the same UDP port")
+			}
+			destinations = append(destinations, destination)
+		}
 	}
 	sourceBytes, err := os.ReadFile(*source)
 	if err != nil {
@@ -258,35 +356,53 @@ func runDirectMediaPublisher(args []string) error {
 	}
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: directInterfaceIPv4(iface), Port: 0})
 	if err != nil {
-		return fmt.Errorf("open multicast publisher socket on %s: %w", iface.Name, err)
+		return fmt.Errorf("open %s publisher socket on %s: %w", *transport, iface.Name, err)
 	}
 	defer conn.Close()
 	packetConn := ipv4.NewPacketConn(conn)
-	if err := packetConn.SetMulticastInterface(iface); err != nil {
-		return fmt.Errorf("select multicast interface %s: %w", iface.Name, err)
+	if *transport == "multicast" {
+		if err := packetConn.SetMulticastInterface(iface); err != nil {
+			return fmt.Errorf("select multicast interface %s: %w", iface.Name, err)
+		}
+		if err := packetConn.SetMulticastTTL(*ttl); err != nil {
+			return fmt.Errorf("set multicast TTL %d: %w", *ttl, err)
+		}
+		if err := packetConn.SetMulticastLoopback(true); err != nil {
+			return fmt.Errorf("enable local multicast loopback: %w", err)
+		}
 	}
-	if err := packetConn.SetMulticastTTL(*ttl); err != nil {
-		return fmt.Errorf("set multicast TTL %d: %w", *ttl, err)
+	var control *ipv4.ControlMessage
+	if *transport == "unicast" {
+		control = &ipv4.ControlMessage{IfIndex: iface.Index}
 	}
-	if err := packetConn.SetMulticastLoopback(true); err != nil {
-		return fmt.Errorf("enable local multicast loopback: %w", err)
+	destinationLabels := make([]string, len(destinations))
+	for index, destination := range destinations {
+		destinationLabels[index] = destination.String()
 	}
 	result := directMediaPublisherResult{
 		Role:                  "publisher",
 		StartedAt:             time.Now().UTC(),
+		Transport:             *transport,
 		SourceSHA256:          hex.EncodeToString(sourceHash[:]),
+		SourceBytes:           uint64(len(sourceBytes)),
 		EncodedStreamSHA256:   encodedHash,
 		Frames:                uint64(len(frames)),
+		FrameRate:             *frameRate,
 		Interface:             iface.Name,
-		MulticastGroup:        group.IP.String(),
+		Destinations:          destinationLabels,
 		Port:                  *port,
-		TTL:                   *ttl,
 		PacketizationIdentity: "Pion TrackLocalStaticSample.WriteSample (same H.264 sample packetizer and duration-based RTP timestamp clock as Hami SFU)",
 	}
+	if group != nil {
+		result.MulticastGroup = group.IP.String()
+		result.TTL = *ttl
+	}
 	writer := &directMulticastRTPWriter{
-		conn:   packetConn,
-		group:  group,
-		result: result,
+		conn:         packetConn,
+		group:        group,
+		destinations: destinations,
+		control:      control,
+		result:       result,
 	}
 	codec := webrtc.RTPCodecParameters{
 		RTPCodecCapability: webrtc.RTPCodecCapability{
@@ -296,7 +412,7 @@ func runDirectMediaPublisher(args []string) error {
 		},
 		PayloadType: 96,
 	}
-	track, err := webrtc.NewTrackLocalStaticSample(codec.RTPCodecCapability, "hami-video", "hami-direct-multicast")
+	track, err := webrtc.NewTrackLocalStaticSample(codec.RTPCodecCapability, "hami-video", "hami-direct-media")
 	if err != nil {
 		return fmt.Errorf("create H.264 sample track: %w", err)
 	}
@@ -304,17 +420,20 @@ func runDirectMediaPublisher(args []string) error {
 		return fmt.Errorf("bind H.264 sample track: %w", err)
 	}
 	defer track.Unbind(&directMediaTrackContext{writer: writer, codec: codec})
+	var publishErr error
 	for _, frame := range frames {
 		if err := track.WriteSample(frame); err != nil {
-			return fmt.Errorf("packetize/transmit H.264 sample: %w", err)
+			publishErr = fmt.Errorf("packetize/transmit H.264 sample: %w", err)
+			break
 		}
 		if err := sleepUntilNextDirectFrame(frame.Duration); err != nil {
-			return err
+			publishErr = err
+			break
 		}
 	}
 	var usage ProcessUsage
 	if err := CollectProcessUsage(&usage); err != nil {
-		return err
+		publishErr = errors.Join(publishErr, err)
 	}
 	writer.mu.Lock()
 	result = writer.result
@@ -322,16 +441,21 @@ func runDirectMediaPublisher(args []string) error {
 	result.Usage = usage
 	result.CompletedAt = time.Now().UTC()
 	if len(result.PacketRecords) > directMediaMaxPackets {
-		return fmt.Errorf("publisher packet count %d exceeds evidence bound %d", len(result.PacketRecords), directMediaMaxPackets)
+		publishErr = errors.Join(publishErr,
+			fmt.Errorf("publisher packet count %d exceeds evidence bound %d", len(result.PacketRecords), directMediaMaxPackets))
 	}
-	return json.NewEncoder(os.Stdout).Encode(result)
+	if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
+		return errors.Join(publishErr, err)
+	}
+	return publishErr
 }
 
 func runDirectMediaReceiver(args []string) error {
 	fs := flag.NewFlagSet("direct-media-receive", flag.ContinueOnError)
-	ifaceName := fs.String("interface", "", "explicit multicast interface name")
+	ifaceName := fs.String("interface", "", "explicit network interface name")
+	transport := fs.String("transport", "multicast", "delivery transport: multicast or unicast")
 	groupText := fs.String("group", "", "explicit IPv4 multicast group in 239.0.0.0/8")
-	port := fs.Int("port", 0, "multicast UDP destination port")
+	port := fs.Int("port", 0, "UDP destination/listen port")
 	receiverID := fs.String("receiver-id", "", "receiver identity")
 	recoveredPath := fs.String("recovered", "", "exclusive-created Annex-B output path")
 	selfTest := fs.Bool("self-test", false, "validate receiver command dispatch without opening a socket")
@@ -342,27 +466,54 @@ func runDirectMediaReceiver(args []string) error {
 		return errors.New("direct-media-receive takes no positional arguments")
 	}
 	if *selfTest {
-		if *ifaceName != "" || *groupText != "" || *port != 0 || *receiverID != "" || *recoveredPath != "" {
+		if *transport != "multicast" || *ifaceName != "" || *groupText != "" || *port != 0 ||
+			*receiverID != "" || *recoveredPath != "" {
 			return errors.New("--self-test cannot be combined with network or receiver options")
 		}
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{
 			"ready": true, "self_test": true, "command": "direct-media-receive", "network_started": false,
 		})
 	}
-	if *ifaceName == "" || *groupText == "" || *port < 1024 || *port > 65535 || *receiverID == "" || *recoveredPath == "" {
-		return errors.New("interface, 239/8 group, port 1024..65535, receiver-id, and recovered output path are required")
+	if *ifaceName == "" || *port < 1024 || *port > 65535 || *receiverID == "" || *recoveredPath == "" {
+		return errors.New("interface, port 1024..65535, receiver-id, and recovered output path are required")
 	}
-	iface, err := directMulticastInterface(*ifaceName)
-	if err != nil {
-		return err
+	if *transport != "multicast" && *transport != "unicast" {
+		return errors.New("transport must be multicast or unicast")
 	}
-	group, err := directMulticastGroup(*groupText, *port)
-	if err != nil {
-		return err
-	}
-	conn, err := net.ListenMulticastUDP("udp4", iface, group)
-	if err != nil {
-		return fmt.Errorf("join multicast group %s on %s: %w", group, iface.Name, err)
+	var (
+		iface *net.Interface
+		group *net.UDPAddr
+		conn  *net.UDPConn
+		err   error
+	)
+	if *transport == "multicast" {
+		if *groupText == "" {
+			return errors.New("multicast requires a 239/8 group")
+		}
+		iface, err = directMulticastInterface(*ifaceName)
+		if err != nil {
+			return err
+		}
+		group, err = directMulticastGroup(*groupText, *port)
+		if err != nil {
+			return err
+		}
+		conn, err = net.ListenMulticastUDP("udp4", iface, group)
+		if err != nil {
+			return fmt.Errorf("join multicast group %s on %s: %w", group, iface.Name, err)
+		}
+	} else {
+		if *groupText != "" {
+			return errors.New("unicast does not accept a multicast group")
+		}
+		iface, err = directMediaInterface(*ifaceName, false)
+		if err != nil {
+			return err
+		}
+		conn, err = net.ListenUDP("udp4", &net.UDPAddr{IP: directInterfaceIPv4(iface), Port: *port})
+		if err != nil {
+			return fmt.Errorf("listen for unicast RTP on %s:%d: %w", iface.Name, *port, err)
+		}
 	}
 	if err := conn.SetReadBuffer(4 << 20); err != nil {
 		_ = conn.Close()
@@ -377,18 +528,28 @@ func runDirectMediaReceiver(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	startedAt := time.Now().UTC()
-	if err := json.NewEncoder(os.Stdout).Encode(map[string]any{
-		"ready": true, "receiver_id": *receiverID, "interface": iface.Name, "group": group.IP.String(), "port": *port,
-	}); err != nil {
-		return fmt.Errorf("announce multicast receiver readiness: %w", err)
+	localAddress := conn.LocalAddr().String()
+	readiness := map[string]any{
+		"ready": true, "receiver_id": *receiverID, "transport": *transport,
+		"interface": iface.Name, "local_address": localAddress, "port": *port,
+	}
+	if group != nil {
+		readiness["group"] = group.IP.String()
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(readiness); err != nil {
+		return fmt.Errorf("announce %s receiver readiness: %w", *transport, err)
 	}
 	result := directMediaReceiverResult{
-		Role:           "receiver",
-		StartedAt:      startedAt,
-		ReceiverID:     *receiverID,
-		Interface:      iface.Name,
-		MulticastGroup: group.IP.String(),
-		Port:           *port,
+		Role:         "receiver",
+		StartedAt:    startedAt,
+		Transport:    *transport,
+		ReceiverID:   *receiverID,
+		Interface:    iface.Name,
+		LocalAddress: localAddress,
+		Port:         *port,
+	}
+	if group != nil {
+		result.MulticastGroup = group.IP.String()
 	}
 	streamHash := sha256.New()
 	var writer io.Writer = io.MultiWriter(output, streamHash)
@@ -412,7 +573,7 @@ func runDirectMediaReceiver(args []string) error {
 			if ctx.Err() != nil {
 				break
 			}
-			return fmt.Errorf("read multicast RTP: %w", readErr)
+			return fmt.Errorf("read %s RTP: %w", *transport, readErr)
 		}
 		packet := &rtp.Packet{}
 		if err := packet.Unmarshal(buf[:n]); err != nil {
@@ -571,12 +732,19 @@ func sleepUntilNextDirectFrame(duration time.Duration) error {
 }
 
 func directMulticastInterface(name string) (*net.Interface, error) {
+	return directMediaInterface(name, true)
+}
+
+func directMediaInterface(name string, requireMulticast bool) (*net.Interface, error) {
 	iface, err := net.InterfaceByName(name)
 	if err != nil {
-		return nil, fmt.Errorf("resolve multicast interface %q: %w", name, err)
+		return nil, fmt.Errorf("resolve network interface %q: %w", name, err)
 	}
-	if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagMulticast == 0 {
-		return nil, fmt.Errorf("interface %s must be up and advertise multicast support", name)
+	if iface.Flags&net.FlagUp == 0 {
+		return nil, fmt.Errorf("interface %s must be up", name)
+	}
+	if requireMulticast && iface.Flags&net.FlagMulticast == 0 {
+		return nil, fmt.Errorf("interface %s must advertise multicast support", name)
 	}
 	if len(directInterfaceIPv4(iface)) == 0 {
 		return nil, fmt.Errorf("interface %s has no IPv4 address", name)
@@ -585,6 +753,14 @@ func directMulticastInterface(name string) (*net.Interface, error) {
 }
 
 func directInterfaceIPv4(iface *net.Interface) net.IP {
+	ipNet := directInterfaceIPv4Net(iface)
+	if ipNet == nil {
+		return nil
+	}
+	return ipNet.IP.To4()
+}
+
+func directInterfaceIPv4Net(iface *net.Interface) *net.IPNet {
 	addresses, err := iface.Addrs()
 	if err != nil {
 		return nil
@@ -592,7 +768,7 @@ func directInterfaceIPv4(iface *net.Interface) net.IP {
 	for _, address := range addresses {
 		ipNet, ok := address.(*net.IPNet)
 		if ok && ipNet.IP.To4() != nil {
-			return ipNet.IP.To4()
+			return &net.IPNet{IP: ipNet.IP.To4(), Mask: ipNet.Mask}
 		}
 	}
 	return nil
@@ -607,6 +783,40 @@ func directMulticastGroup(group string, port int) (*net.UDPAddr, error) {
 		return nil, fmt.Errorf("multicast port %d must be in 1024..65535", port)
 	}
 	return &net.UDPAddr{IP: ip, Port: port}, nil
+}
+
+func directMediaUnicastDestination(value string) (*net.UDPAddr, error) {
+	host, portText, err := net.SplitHostPort(value)
+	if err != nil {
+		return nil, fmt.Errorf("unicast destination %q must be an IPv4 IP:port: %w", value, err)
+	}
+	ip := net.ParseIP(host).To4()
+	if strings.Contains(host, ":") || ip == nil ||
+		(!ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast()) {
+		return nil, fmt.Errorf("unicast destination %q must use a private, loopback, or link-local IPv4 address", value)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1024 || port > 65535 {
+		return nil, fmt.Errorf("unicast destination %q must use a UDP port in 1024..65535", value)
+	}
+	return &net.UDPAddr{IP: ip, Port: port}, nil
+}
+
+func directMediaIPv4SubnetContains(subnet *net.IPNet, address net.IP) bool {
+	if subnet == nil || !subnet.Contains(address) {
+		return false
+	}
+	network := append(net.IP(nil), subnet.IP.To4()...)
+	mask := subnet.Mask
+	if len(network) != net.IPv4len || len(mask) != net.IPv4len {
+		return false
+	}
+	broadcast := make(net.IP, net.IPv4len)
+	for index := range broadcast {
+		network[index] &= mask[index]
+		broadcast[index] = network[index] | ^mask[index]
+	}
+	return !address.Equal(network) && !address.Equal(broadcast)
 }
 
 // CollectProcessUsage fills process-local resource counters for a media worker or SFU proof.

@@ -9,6 +9,7 @@ date.
 |---|---|---|---|
 | 6.10 | Codec licensing review for commercial use | Awaiting approval | — none — |
 | 7.9 | Field test on real phones and mobile data | Awaiting approval | — none — |
+| 7.10 | Physical Wi-Fi access-point multicast/unicast experiment | Awaiting approval | — none — |
 | 8.11 | External penetration test before public launch | Awaiting approval | — none — |
 | 13.3 | CDN test with a real CDN (cost) | Awaiting approval | — none — edge-simulator-only measurement is unblocked and may proceed without this approval |
 | 18.3 | Swap-zero reading: mechanism identification | Awaiting approval | — none — recording it as OPEN in the known-results register (0.5) is allowed and does not need approval |

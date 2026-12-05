@@ -52,6 +52,7 @@ func TestDirectMulticastRTPWriterWritePreservesSerializedDatagram(t *testing.T) 
 			written = append([]byte(nil), datagram...)
 			return len(datagram), nil
 		}),
+		group: &net.UDPAddr{IP: net.ParseIP("239.255.42.99"), Port: 5000},
 	}
 	n, err := writer.Write(raw)
 	if err != nil {
@@ -67,6 +68,83 @@ func TestDirectMulticastRTPWriterWritePreservesSerializedDatagram(t *testing.T) 
 	if record.SequenceNumber != packet.SequenceNumber || record.RTPTimestamp != packet.Timestamp ||
 		record.Marker != packet.Marker || record.DatagramBytes != len(raw) || record.PayloadBytes != len(packet.Payload) {
 		t.Fatalf("packet record = %+v, does not describe the parsed RTP datagram", record)
+	}
+}
+
+func TestDirectMulticastRTPWriterFansOutUnicastWithoutChangingSourcePacket(t *testing.T) {
+	packet := &rtp.Packet{
+		Header:  rtp.Header{Version: 2, SequenceNumber: 7, Timestamp: 9000},
+		Payload: []byte{0x65, 0xaa},
+	}
+	raw, err := packet.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	destinations := []*net.UDPAddr{
+		{IP: net.ParseIP("192.168.1.10"), Port: 5000},
+		{IP: net.ParseIP("192.168.1.11"), Port: 5000},
+	}
+	var sent []string
+	control := &ipv4.ControlMessage{IfIndex: 42}
+	writer := &directMulticastRTPWriter{
+		conn: directMediaPacketConnFunc(func(datagram []byte, message *ipv4.ControlMessage, address net.Addr) (int, error) {
+			if !bytes.Equal(datagram, raw) {
+				t.Fatalf("unicast copy = %x, want original RTP datagram %x", datagram, raw)
+			}
+			if message == nil || message.IfIndex != control.IfIndex {
+				t.Fatalf("unicast interface control = %+v, want interface index %d", message, control.IfIndex)
+			}
+			sent = append(sent, address.String())
+			return len(datagram), nil
+		}),
+		destinations: destinations,
+		control:      control,
+	}
+	n, err := writer.Write(raw)
+	if err != nil {
+		t.Fatalf("Write() error = %v", err)
+	}
+	if n != len(raw) {
+		t.Fatalf("Write() returned %d bytes, want source datagram size %d", n, len(raw))
+	}
+	if len(sent) != len(destinations) || sent[0] != destinations[0].String() || sent[1] != destinations[1].String() {
+		t.Fatalf("sent destinations = %v, want %v", sent, destinations)
+	}
+	if writer.result.Packets != 1 || writer.result.EgressPackets != 2 ||
+		writer.result.DatagramBytes != uint64(len(raw)*2) ||
+		writer.result.EgressPayloadBytes != uint64(len(packet.Payload)*2) ||
+		len(writer.result.PacketRecords) != 1 {
+		t.Fatalf("unicast fan-out counters = %+v", writer.result)
+	}
+}
+
+func TestDirectMulticastRTPWriterPreservesPartialUnicastFanoutEvidence(t *testing.T) {
+	packet := &rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: 8}, Payload: []byte{0x65}}
+	raw, err := packet.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes := 0
+	writer := &directMulticastRTPWriter{
+		conn: directMediaPacketConnFunc(func(datagram []byte, _ *ipv4.ControlMessage, _ net.Addr) (int, error) {
+			writes++
+			if writes == 2 {
+				return 0, errors.New("receiver route unavailable")
+			}
+			return len(datagram), nil
+		}),
+		destinations: []*net.UDPAddr{
+			{IP: net.ParseIP("192.168.1.10"), Port: 5000},
+			{IP: net.ParseIP("192.168.1.11"), Port: 5000},
+		},
+	}
+	if _, err := writer.Write(raw); err == nil {
+		t.Fatal("Write() succeeded despite a failed destination")
+	}
+	if writer.result.Packets != 1 || writer.result.EgressPackets != 1 ||
+		writer.result.DatagramBytes != uint64(len(raw)) || len(writer.result.PacketRecords) != 1 ||
+		len(writer.result.TransmissionErrors) != 1 {
+		t.Fatalf("partial fanout evidence = %+v", writer.result)
 	}
 }
 
@@ -173,6 +251,48 @@ func TestDirectMediaGroupRequiresScopedIPv4Multicast(t *testing.T) {
 	}
 }
 
+func TestDirectMediaUnicastDestinationRequiresLocalIPv4AndUsablePort(t *testing.T) {
+	for _, value := range []string{
+		"192.168.1.20:5000",
+		"10.0.0.5:65535",
+		"127.0.0.1:5000",
+		"169.254.1.2:5000",
+	} {
+		if _, err := directMediaUnicastDestination(value); err != nil {
+			t.Errorf("directMediaUnicastDestination(%q): %v", value, err)
+		}
+	}
+	for _, value := range []string{
+		"8.8.8.8:5000",
+		"192.168.1.20:80",
+		"192.168.1.20:65536",
+		"receiver.example:5000",
+		"[::1]:5000",
+		"[::ffff:192.168.1.20]:5000",
+	} {
+		if _, err := directMediaUnicastDestination(value); err == nil {
+			t.Errorf("directMediaUnicastDestination(%q) unexpectedly succeeded", value)
+		}
+	}
+}
+
+func TestDirectMediaIPv4SubnetContainsRejectsNetworkAndBroadcastAddresses(t *testing.T) {
+	_, subnet, err := net.ParseCIDR("192.168.1.20/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range []string{"192.168.1.20", "192.168.1.99"} {
+		if !directMediaIPv4SubnetContains(subnet, net.ParseIP(address)) {
+			t.Errorf("subnet should contain receiver address %s", address)
+		}
+	}
+	for _, address := range []string{"192.168.1.0", "192.168.1.255", "192.168.2.1"} {
+		if directMediaIPv4SubnetContains(subnet, net.ParseIP(address)) {
+			t.Errorf("subnet should reject non-host address %s", address)
+		}
+	}
+}
+
 func TestDirectMediaWorkerContractIsValidatedBeforeUse(t *testing.T) {
 	valid := []byte(`{"schema":"hami-media-direct-media-worker/v1","commands":["direct-media-publish","direct-media-receive"],"receiver_self_test_command":"--self-test"}`)
 	if err := validateDirectMediaWorkerContract(valid); err != nil {
@@ -214,6 +334,13 @@ fi
 		!containsDirectMediaCommand(contract.Commands, "direct-media-receive") ||
 		contract.ReceiverSelfTestCommand != "--self-test" {
 		t.Fatalf("resolved worker contract = %+v", contract)
+	}
+}
+
+func TestDirectMediaWorkerContractAdvertisesComparisonTransports(t *testing.T) {
+	contract := currentDirectMediaWorkerContract()
+	if len(contract.Transports) != 2 || contract.Transports[0] != "multicast" || contract.Transports[1] != "unicast" {
+		t.Fatalf("worker transports = %v, want multicast and unicast", contract.Transports)
 	}
 }
 

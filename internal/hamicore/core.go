@@ -603,7 +603,7 @@ func printHamiCoreUsage(out io.Writer) {
 	fmt.Fprintln(out, "  hami-media core prepare-livekit [-output PATH]")
 	fmt.Fprintln(out, "  hami-media core probe-gpu [-store PATH]")
 	fmt.Fprintln(out, "  hami-media core verify [-store PATH]")
-	fmt.Fprintln(out, "  hami-media direct-media-contract | direct-media-publish ... | direct-media-receive ...")
+	fmt.Fprintln(out, "  hami-media direct-media-contract | direct-media-publish --transport multicast|unicast ... | direct-media-receive --transport multicast|unicast ...")
 	fmt.Fprintln(out, "  hami-media direct-media-receive --self-test")
 	fmt.Fprintln(out, "A count of 0 keeps observe running until interrupted; discovery-agent stops on interruption, its runtime limit, or 24 cycles. Discovery experiments use a restricted AST interpreter and require explicit authorization.")
 }

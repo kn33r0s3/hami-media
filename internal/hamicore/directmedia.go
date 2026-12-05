@@ -85,6 +85,7 @@ type directMediaCoreDiscovery struct {
 type directMediaWorkerContract struct {
 	Schema                  string   `json:"schema"`
 	Commands                []string `json:"commands"`
+	Transports              []string `json:"transports,omitempty"`
 	ReceiverSelfTestCommand string   `json:"receiver_self_test_command"`
 }
 
@@ -151,12 +152,18 @@ type directMediaPublisher struct {
 	Role                  string              `json:"role"`
 	StartedAt             time.Time           `json:"started_at_utc"`
 	CompletedAt           time.Time           `json:"completed_at_utc"`
+	Transport             string              `json:"transport"`
 	SourceSHA256          string              `json:"source_sha256"`
+	SourceBytes           uint64              `json:"source_bytes"`
 	EncodedStreamSHA256   string              `json:"encoded_stream_sha256"`
 	Frames                uint64              `json:"frames"`
+	FrameRate             float64             `json:"frame_rate"`
 	Packets               uint64              `json:"packets"`
 	PayloadBytes          uint64              `json:"payload_bytes"`
 	DatagramBytes         uint64              `json:"datagram_bytes"`
+	EgressPackets         uint64              `json:"egress_packets"`
+	EgressPayloadBytes    uint64              `json:"egress_payload_bytes"`
+	Destinations          []string            `json:"destinations,omitempty"`
 	TransmissionErrors    []string            `json:"transmission_errors,omitempty"`
 	PacketRecords         []directMediaPacket `json:"packet_records"`
 	Usage                 directMediaUsage    `json:"process_usage"`
@@ -171,10 +178,12 @@ type directMediaReceiver struct {
 	Role                string              `json:"role"`
 	StartedAt           time.Time           `json:"started_at_utc"`
 	CompletedAt         time.Time           `json:"completed_at_utc"`
+	Transport           string              `json:"transport"`
 	ReceiverID          string              `json:"receiver_id"`
 	Interface           string              `json:"interface"`
 	MulticastGroup      string              `json:"multicast_group"`
 	Port                int                 `json:"port"`
+	LocalAddress        string              `json:"local_address"`
 	Packets             uint64              `json:"packets"`
 	PayloadBytes        uint64              `json:"payload_bytes"`
 	DatagramBytes       uint64              `json:"datagram_bytes"`
