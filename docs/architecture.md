@@ -1,8 +1,10 @@
 # Architecture
 
-Status: written 25 Nov 2026 for job 17.3. Reviewed against the
-current tree (`main.go` sha
-`9b253fafc2a73a251101fd4435c98ec2c6e17b0f07d94594b6d918b2294fd19a`).
+Status: reconciled 6 Dec 2026 against Hami Media `main` at commit
+`5c6282ec15f74003d35832cfc9bd0730e92116a1`. Current `main.go` SHA-256:
+`e6d8ce84f60bdf49f0a8fbcfb6af4018fd26a6b0261c08d68708791ba1828d49`.
+Independent architecture review remains useful; this is a source inventory,
+not a production-readiness assertion.
 Independent review (by someone who did not write it) is still owed.
 
 ## What hami-media is
@@ -16,9 +18,9 @@ cloud service is needed. H.264 only; Opus audio on the audio rung.
 
 | Component | File | Role |
 |---|---|---|
-| Proof harness / CLI | `main.go` (15,604 lines) | All run modes (`pair`, `sfu`, `sfu-single`, `sfu-cascade`, `m7h`, `m9h`, `audio-rung1`, `m7h-sfu`, `turn-server`, `mint-token`, `capacity`); flag parsing; host preflight + watchdog; heap budget |
+| Proof harness / CLI | `main.go` (18,423 lines) | All run modes (`pair`, `sfu`, `sfu-single`, `sfu-cascade`, `m7h`, `m9h`, `audio-rung1`, `m7h-sfu`, `turn-server`, `mint-token`, `capacity`); flag parsing; host preflight + watchdog; heap budget |
 | Router | `main.go` (`sfuRouter`, track registry) | Holds publishers/tracks; fans publisher packets into bounded subscriber queues. Track keys include publisher, track, and RID/layer. |
-| Publisher / viewer clients | `main.go` (Pion peer connections) | WebRTC peer connections to the router; SRTP replay protection is currently OFF in three places (job 2.1, open) |
+| Publisher / viewer clients | `main.go` (Pion peer connections) | WebRTC peer connections to the router; SRTP replay protection is ON by default (only the explicit test-only build tag disables it) |
 | Frame assembler | `main.go` (`videoFrameAssembler`) | Reassembles RTP packets into frames; completes late frames on retransmit arrival (FIX 31); requires a known start boundary |
 | Retransmit / NACK | `main.go` (`rememberPacket`, packet cache, NACK workers) | Caches every layer incl. delta packets in the retransmit window (FIX 31); per-viewer NACK work is bounded and fairly scheduled, with upstream claims committed only after successful RTCP writes |
 | Subscriber queues | `main.go` (`sfuSubscription`, `enqueueRTP`) | Each viewer has bounded RTP and NACK work queues and an independent writer worker. Queues share immutable headerless source packets; packets with mutable CSRC/extension state receive pooled header-isolated copies. |
@@ -30,6 +32,10 @@ cloud service is needed. H.264 only; Opus audio on the audio rung.
 | Capacity detector | `capacity.go` + `platform_*.go` | Reads the device (cores, RAM, swap, disk, NICs) and recommends max publishers/viewers from measured anchors, scaled down for weaker machines |
 | Metrics | `main.go` (`/metrics`) | Prometheus `hami_sfu_rtp_*` metrics; loopback-only endpoint |
 | Latency / scoring | `latency.go` | Per-viewer latency stats, strict vs dissolve scoring, stall gate (p99-median > 50 ms, proven vs CPU starvation only) |
+| WHIP handler prototype | `whip.go` | SDP offer/answer handler with track callback; not wired to the live room router or production signaling path |
+| Multi-node prototype | `multinode.go` | In-memory node registry, logical room placement/recovery, and in-process worker cascade; no cross-host transport or durable shared state |
+| Recording helpers | `recording.go` | Consent, segment bookkeeping, MP4 remux, retention and deletion helpers; not connected to live room output |
+| Offline HLS/CMAF packager | `cmd/hami-packager/main.go`, `outputs/` | Converts an Annex-B H.264 file to fMP4/HLS artifacts; not live Egress |
 
 ## Room isolation and lifecycle
 
@@ -87,7 +93,13 @@ advantage. Those experiments remain gated by the host admission rule.
 
 ## What is NOT in this architecture (open jobs)
 
-- No multi-node (§11), no packager (§13.1), no supported SDKs (§10), no public
-  signaling API or wired request-rate middleware (8.5), no fuzz
-  targets (8.6). The M7-H signaling routes are internal loopback
-  endpoints only. See `docs/known-limitations.md`.
+- No production cross-host multi-node data plane or durable shared state; the
+  registry/cascade code is an in-memory prototype.
+- No live WHIP-to-room ingest; `whip.go` answers SDP but is not connected to
+  the room router. RTMP/SRT ingest is absent.
+- No live room egress/recording API; the packager is offline file-based and
+  recording helpers are not wired to the live media path.
+- No supported SDK matrix, webhooks, or wired WebRTC data channel. The
+  browser client remains experimental. Public deployment still requires a
+  separate TLS boundary and remote-network verification. See
+  `docs/known-limitations.md` and `docs/capability-status.md`.

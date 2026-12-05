@@ -166,6 +166,7 @@ Splitting the server core into an importable Go package is planned work. It is l
 
 ## Docs
 
+- [Capability status](docs/capability-status.md) — implemented vs locally tested vs remote-tested vs production-ready.
 - [Setup](docs/setup.md) — install, build, first run.
 - [Share the browser demo](docs/share-demo.md) — create temporary streamer and viewer links.
 - [Free large-audience live stream](docs/free-live-stream.md) — send one OBS feed to YouTube Live for viewer delivery.

@@ -1,6 +1,6 @@
 # Known limitations
 
-Status: updated 2 Dec 2026.
+Status: updated 6 Dec 2026 (source and exact-head CI review).
 Every failing test and every disabled feature is listed here. If a
 limitation is not in this file, it is either fixed or it was missed
 — report the miss, do not assume it away.
@@ -38,8 +38,10 @@ runners. They are sandbox failures, not code failures.
 
 ## Disabled / missing features
 
-- **SRTP replay protection OFF** in three places (viewer clients,
-  publisher clients, router) — job 2.1, confirmed bug, fix owed.
+- **SRTP replay protection is ON by default.** `srtp_replay_default.go`
+  returns `false` for the disable gate in ordinary builds. Only the explicit
+  test-only build tag `hami_disable_srtp_replay` disables replay protection;
+  never use that tag in production.
 - **H.264 multi-slice pictures overcounted as frames**
   (`readH264Frames`) — job 2.9, confirmed bug, fix owed.
 - **H.264 only** — VP8/VP9/AV1 neither tested nor listed as
@@ -111,8 +113,24 @@ runners. They are sandbox failures, not code failures.
   Existing per-subscription queues are bounded, but ingress/egress
   bandwidth, socket/file-descriptor pressure, and per-room CPU/memory
   budgets are not yet separately controlled or measured.
-- **No multi-node** (§11), packager (§13.1), supported SDKs (§10),
-  webhooks, or wired data channel.
+- **No production cross-host multi-node service.** `multinode.go` contains
+  an in-memory node registry, room-placement/heartbeat/recovery logic, and an
+  in-process worker-cascade model. It has no cross-host media transport or
+  durable shared state, and its recovery tests reassign logical room IDs; they
+  do not restore live PeerConnections or media sessions on another machine.
+- **WHIP is a prototype, not a functioning room-ingest service.** `whip.go`
+  implements an SDP offer/answer handler and a track callback, but the source
+  explicitly says the room-router integration is still pending. No end-to-end
+  WHIP-to-room media forwarding is established. RTMP and SRT ingest are not
+  implemented.
+- **Live egress and production recording are not integrated.** The standalone
+  `cmd/hami-packager` converts a local Annex-B H.264 file into fMP4/HLS
+  artifacts. `recording.go` contains consent, segment bookkeeping, MP4 remux,
+  retention, and deletion helpers, but neither is wired to the live room media
+  path or a running egress control API. These are useful prototypes, not a
+  live Egress/recording service.
+- **No supported SDK matrix, webhooks, or wired WebRTC data channel.** The
+  browser client remains experimental; native SDKs are not implemented.
 - **No hardened public browser deployment.** The `serve` mode is a
   browser-facing HTTP service and can bind to a non-loopback address, but it
   does not terminate TLS. Its automatic `/browser-token` endpoint is
@@ -121,10 +139,11 @@ runners. They are sandbox failures, not code failures.
   and NAT/TURN behavior have not passed an end-to-end test. Put signaling
   behind trusted HTTPS, expose only required UDP ranges, and do not treat this
   mode as production-ready without independent security and network review.
-- **No packager** — no HLS/CMAF output (jobs 13.1/13.2). No
-  recording, no RTMP/WHIP ingest.
-- **No multi-node** (§11) and no device matrix (§10.5, blocked on
-  physical devices).
+- **No live packager/egress service** — the file-based H.264 packager exists,
+  but it does not consume live room output. See the prototype boundaries above.
+- **No cross-host multi-node operation** and no physical-device matrix
+  (§10.5, blocked on physical devices). The in-memory multi-node prototype
+  is not a distributed deployment.
 - **Swap-zero mechanism unidentified** (job 18.3, needs owner
   approval); the no-pool rule is unproven in the zero-total edge
   case. Swap thresholds 2,048/2,500 MiB are superseded (job 18.2);
@@ -134,16 +153,22 @@ runners. They are sandbox failures, not code failures.
 - **20x10,000 fails systematically** at the macOS kernel loopback
   limit (~98% ingress wait) — not a code limit, but the ceiling on
   the reference machine (REPORT.md §4.5).
-- **`/health` returns ready unconditionally** — no failing-
-  dependency -> not-ready behavior (job 14.4 partial).
+- **Readiness is dependency-aware but scoped.** The M7-H `/health` handler
+  checks registered `sfuReadiness` dependencies and returns 503 when one fails.
+  This does not prove public-network reachability or a production SLO; only
+  registered dependencies are checked.
 - **Egress shards default off** (count 0); keep-or-delete decision
   owed under a matched benchmark (jobs 2.10, 5.9).
 - **No power figures anywhere** — by rule (job 18.6, done): no
   result contains a power figure without a meter measurement.
 - **No Docker image built yet** (no daemon in the VM) and no
   digest pin on the base images (job 17.1, partial).
-- **No supported SDKs.** `sdk/web/hami.js` is an experimental prototype
-  that calls routes the server does not implement; see `docs/sdk.md`.
-- **No CI run yet** (job 15.3, job content written, wiring owed to
-  cluster A). No nightly run yet (15.4, staged). No 24 h soak yet
-  (15.8, staged; pilot blocked by the VM UDP sandbox).
+- **No supported SDKs.** `sdk/web/hami.js` is an experimental browser client,
+  not a versioned, support-matrix-tested SDK. Native SDKs are not implemented;
+  see `docs/sdk.md`.
+- **CI is wired and exact-head green.** Commit
+  `5c6282ec15f74003d35832cfc9bd0730e92116a1` passed both `check` and
+  `loopback-integration` in [run 47557097787](https://github.com/kn33r0s3/hami-media/actions/runs/47557097787),
+  including source-manifest verification, browser SDK tests, gofmt, vet, full
+  tests, race tests, fuzz smoke, and loopback integration. A nightly run and a
+  24-hour soak are still not established.
