@@ -17,11 +17,12 @@ cloud service is needed. H.264 only; Opus audio on the audio rung.
 | Component | File | Role |
 |---|---|---|
 | Proof harness / CLI | `main.go` (15,604 lines) | All run modes (`pair`, `sfu`, `sfu-single`, `sfu-cascade`, `m7h`, `m9h`, `audio-rung1`, `m7h-sfu`, `turn-server`, `mint-token`, `capacity`); flag parsing; host preflight + watchdog; heap budget |
-| Router | `main.go` (`sfuRouter`, track registry) | Holds publishers/tracks; fans a publisher's packets out to every subscriber's queue. Keyed by publisher + track (`sfuTrackKey`); layer keying is open (job 2.6) |
+| Router | `main.go` (`sfuRouter`, track registry) | Holds publishers/tracks; fans publisher packets into bounded subscriber queues. Track keys include publisher, track, and RID/layer. |
 | Publisher / viewer clients | `main.go` (Pion peer connections) | WebRTC peer connections to the router; SRTP replay protection is currently OFF in three places (job 2.1, open) |
 | Frame assembler | `main.go` (`videoFrameAssembler`) | Reassembles RTP packets into frames; completes late frames on retransmit arrival (FIX 31); requires a known start boundary |
-| Retransmit / NACK | `main.go` (`rememberPacket`, packet cache, NACK workers) | Caches every layer incl. delta packets in the retransmit window (FIX 31); serves NACKs with aggregation (500 ms) and a per-NACK budget |
-| Subscriber queues | `main.go` (`sfuSubscription`, `enqueueRTP`) | Per-viewer bounded queues share immutable headerless source packets; packets with mutable CSRC/extension state receive pooled header-isolated copies. Drops oldest on full, counts drops once |
+| Retransmit / NACK | `main.go` (`rememberPacket`, packet cache, NACK workers) | Caches every layer incl. delta packets in the retransmit window (FIX 31); per-viewer NACK work is bounded and fairly scheduled, with upstream claims committed only after successful RTCP writes |
+| Subscriber queues | `main.go` (`sfuSubscription`, `enqueueRTP`) | Each viewer has bounded RTP and NACK work queues and an independent writer worker. Queues share immutable headerless source packets; packets with mutable CSRC/extension state receive pooled header-isolated copies. |
+| Adaptive simulcast | `main.go` + `adaptation.go` | For recognized H.264 RIDs, viewer REMB feedback selects among registered source layers. A per-viewer controller applies hysteresis, switches at an IDR boundary, and translates sequence/timestamp spaces and NACK routes. |
 | Audio mixer | `main.go` (`startAudioRTPMixer`) | In-process Opus mixing for the audio rung |
 | Auth | `auth.go` | HMAC-SHA256 join tokens (room, identity, roles, expiry); key >= 32 bytes from file (0600) or env; never logged. DONE (job 8.2) |
 | Room manager | `rooms.go`, `room_runtime.go` | Concurrent room registry, per-room media runtimes, lifecycle leases, and process-wide publisher/subscriber admission. |
@@ -60,10 +61,17 @@ or sustained noisy-neighbor behavior; see `docs/known-limitations.md`.
 ## Data flow (video)
 
 Publisher -> router (one copy per packet into the packet cache) ->
-per-viewer queue (shared payload, copied mutable header) ->
-viewer peer connection. RTCP feedback (NACK/PLI/FIR) flows back
-per viewer; the router maps it to the publisher (per-layer SSRC
-mapping is open, job 2.6).
+per-viewer bounded queue (shared payload, copied mutable header) ->
+per-viewer writer -> viewer peer connection. RTCP feedback flows back
+per viewer; NACKs use that viewer's bounded recovery queue and source
+sequence routes. REMB can request a rendition change; the worker switches
+only at a suitable keyframe and maintains downstream RTP continuity.
+
+Adaptive switching currently uses REMB only; TWCC-based estimation is not
+wired into this path. Its switching and continuity tests use synthetic RTP
+packets and deterministic writers. They do not establish browser negotiation,
+decoded-frame continuity, behavior under physical packet loss, or a capacity
+advantage. Those experiments remain gated by the host admission rule.
 
 ## Run modes
 

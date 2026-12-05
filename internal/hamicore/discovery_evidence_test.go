@@ -43,6 +43,10 @@ func TestCoreMeasuredBenchmarkEvidenceValidatesAndIngestsIdempotently(t *testing
 		record.IntegritySHA256 != record.Artifact.IntegritySHA256 {
 		t.Fatalf("ingested evidence lost identity, integrity, or TEST classification: %+v", record)
 	}
+	if record.Claims.Status != "insufficient_evidence" ||
+		record.Claims.GlobalMinimumStatus != "not_claimable" {
+		t.Fatalf("legacy evidence made unsupported claims: %+v", record.Claims)
+	}
 	events, err := readCoreLedger(store)
 	if err != nil {
 		t.Fatalf("verify ledger after ingestion: %v", err)
@@ -64,6 +68,80 @@ func TestCoreMeasuredBenchmarkEvidenceValidatesAndIngestsIdempotently(t *testing
 	events, err = readCoreLedger(store)
 	if err != nil || len(events) != 2 {
 		t.Fatalf("duplicate ingestion changed ledger: events=%d err=%v", len(events), err)
+	}
+}
+
+func TestCoreMeasuredBenchmarkClaimLevelsRequireDeclaredEvidence(t *testing.T) {
+	_, artifact := writeCoreMeasuredBenchmarkFixture(t, t.TempDir())
+	artifact.EffectContract = &coreEffectContract{
+		Statement:  "Preserve the operation output for every benchmark input.",
+		Guarantees: []string{"byte-identical output"},
+	}
+	artifact.Correctness.VerifiedGuarantees = []string{"byte-identical output"}
+	artifact.Boundary = &coreMeasurementBoundary{
+		Included: []string{"benchmark process operation"},
+		Excluded: []string{"compile time", "device energy", "network work"},
+	}
+	artifact.Methods = map[string]string{
+		"ns_per_op":          "paired Go benchmark samples; median and MAD",
+		"bytes_per_op":       "paired Go benchmark samples; median and MAD",
+		"allocations_per_op": "paired Go benchmark samples; median and MAD",
+	}
+	artifact.SearchSpace = &coreDiscoverySearchSpace{
+		ID:                    "declared-baseline-vs-optimized",
+		DeclaredCandidateIDs:  []string{"baseline", "optimized"},
+		EvaluatedCandidateIDs: []string{"optimized", "baseline"},
+		Exhaustive:            true,
+	}
+
+	claims := assessCoreMeasuredBenchmarkClaims(artifact)
+	if claims.Status != "assessed" ||
+		claims.BestMeasuredStatus != "assessed_by_metric_within_declared_boundary" ||
+		claims.ParetoStatus != "assessed_with_uncertainty_within_declared_boundary" ||
+		claims.SearchSpaceStatus != "declared_search_space_exhausted" ||
+		claims.GlobalMinimumStatus != "not_claimable" ||
+		len(claims.Profiles) != len(artifact.Profiles) {
+		t.Fatalf("complete declared comparison produced incorrect claim assessment: %+v", claims)
+	}
+	if got := claims.Profiles[0].ParetoEfficientCandidates; len(got) != 1 || got[0] != "optimized" {
+		t.Fatalf("strictly dominated baseline was not excluded from Pareto set: %v", got)
+	}
+	if got := claims.Profiles[0].CostVectors["optimized"]; len(got) != 3 ||
+		got[0].Dimension != "computation" || got[1].Dimension != "memory" {
+		t.Fatalf("measured costs lost their declared dimensions: %+v", got)
+	}
+
+	tradeoff := artifact
+	tradeoff.Profiles = append([]coreMeasuredBenchmarkProfile(nil), artifact.Profiles...)
+	tradeoff.Profiles[0].Optimized = append([]coreMeasuredBenchmarkSample(nil), artifact.Profiles[0].Optimized...)
+	for index := range tradeoff.Profiles[0].Optimized {
+		tradeoff.Profiles[0].Optimized[index].BytesPerOp = 2048
+	}
+	tradeoffClaims := assessCoreMeasuredBenchmarkClaims(tradeoff)
+	if got := tradeoffClaims.Profiles[0].ParetoEfficientCandidates; len(got) != 2 {
+		t.Fatalf("computation/communication tradeoff was collapsed to a single winner: %v", got)
+	}
+
+	incomplete := artifact
+	incomplete.SearchSpace = &coreDiscoverySearchSpace{
+		ID: "partial", DeclaredCandidateIDs: []string{"baseline", "optimized", "unmeasured"},
+		EvaluatedCandidateIDs: []string{"baseline", "optimized"}, Exhaustive: true,
+	}
+	incompleteClaims := assessCoreMeasuredBenchmarkClaims(incomplete)
+	if incompleteClaims.SearchSpaceStatus != "not_exhausted" ||
+		incompleteClaims.GlobalMinimumStatus != "not_claimable" {
+		t.Fatalf("incomplete search was promoted to exhaustive or global: %+v", incompleteClaims)
+	}
+
+	incomplete.Correctness.VerifiedGuarantees = nil
+	if got := assessCoreMeasuredBenchmarkClaims(incomplete); got.Status != "insufficient_evidence" {
+		t.Fatalf("unverified effect guarantee supported claims: %+v", got)
+	}
+
+	incomplete.EffectContract = nil
+	if got := assessCoreMeasuredBenchmarkClaims(incomplete); got.Status != "insufficient_evidence" ||
+		got.BestMeasuredStatus != "not_assessed" {
+		t.Fatalf("missing effect contract did not block claims: %+v", got)
 	}
 }
 

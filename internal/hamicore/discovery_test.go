@@ -17,6 +17,21 @@ import (
 	"time"
 )
 
+func TestCoreDiscoveryEvaluationKeepsMinimumClaimsUnproven(t *testing.T) {
+	evaluation := evaluateCoreDiscovery(
+		coreDiscoveryExperiment{ID: "source-scaling"},
+		coreDiscoveryExperimentResult{Status: "failed"},
+		"result-event",
+	)
+	if evaluation.Claims.Status != "insufficient_evidence" ||
+		evaluation.Claims.BestMeasuredStatus != "not_assessed" ||
+		evaluation.Claims.ParetoStatus != "not_assessed" ||
+		evaluation.Claims.SearchSpaceStatus != "not_exhausted" ||
+		evaluation.Claims.GlobalMinimumStatus != "not_claimable" {
+		t.Fatalf("ordinary source-discovery evaluation made unsupported minimum claims: %+v", evaluation.Claims)
+	}
+}
+
 func TestCoreAutonomousDiscoveryFindsAndLearnsUnfamiliarCapability(t *testing.T) {
 	root := t.TempDir()
 	functionName := "Probe" + randomDiscoverySuffix(t)
@@ -76,6 +91,12 @@ func connect(values []int) int {
 	}
 	if proposal.Experiment == nil || proposal.Experiment.FunctionName != functionName {
 		t.Fatalf("selected unfamiliar function = %+v, want %s", proposal.Experiment, functionName)
+	}
+	if proposal.Architecture == nil || proposal.ArchitectureEventID == "" ||
+		proposal.Architecture.SourceFingerprint != proposal.Inventory.Fingerprint ||
+		proposal.Architecture.InventoryEventID != proposal.InventoryEventID {
+		t.Fatalf("discovery omitted its source-pinned architecture model: architecture=%+v event=%q",
+			proposal.Architecture, proposal.ArchitectureEventID)
 	}
 	if proposal.Authorization == nil || proposal.Authorization.Allowed || proposal.Result != nil {
 		t.Fatalf("unauthorized proposal executed: authorization=%+v result=%+v", proposal.Authorization, proposal.Result)
@@ -149,7 +170,7 @@ func connect(values []int) int {
 	if len(restarted) == 0 {
 		t.Fatal("discovery history was not persisted")
 	}
-	foundInventory, foundGraphChunk, foundHypotheses, foundProposal, foundResult, foundEvaluation, foundDiscovery, foundAction := false, false, false, false, false, false, false, false
+	foundInventory, foundGraphChunk, foundArchitecture, foundHypotheses, foundProposal, foundResult, foundEvaluation, foundDiscovery, foundAction := false, false, false, false, false, false, false, false, false
 	eventByID := make(map[string]coreLedgerEvent, len(restarted))
 	for _, event := range restarted {
 		eventByID[event.EventID] = event
@@ -192,6 +213,8 @@ func connect(values []int) int {
 			}
 		case "repository_graph_chunk":
 			foundGraphChunk = true
+		case "architecture_model":
+			foundArchitecture = true
 		case "discovery_hypotheses":
 			foundHypotheses = true
 		case "discovery_experiment_proposed":
@@ -206,10 +229,11 @@ func connect(values []int) int {
 			foundAction = true
 		}
 	}
-	if !foundInventory || !foundGraphChunk || !foundHypotheses || !foundProposal || !foundResult ||
+	if !foundInventory || !foundGraphChunk || !foundArchitecture || !foundHypotheses || !foundProposal || !foundResult ||
 		!foundEvaluation || !foundDiscovery || !foundAction {
-		t.Fatalf("ledger lacks knowledge representation event types: inventory=%t hypotheses=%t proposal=%t result=%t evaluation=%t discovery=%t action=%t",
-			foundInventory, foundHypotheses, foundProposal, foundResult, foundEvaluation, foundDiscovery, foundAction)
+		t.Fatalf("ledger lacks knowledge representation event types: inventory=%t graph=%t architecture=%t hypotheses=%t proposal=%t result=%t evaluation=%t discovery=%t action=%t",
+			foundInventory, foundGraphChunk, foundArchitecture, foundHypotheses, foundProposal, foundResult,
+			foundEvaluation, foundDiscovery, foundAction)
 	}
 	if producer := coreEventProducer("discovery_experiment_result", baseline.Result); producer != "hami_core_restricted_ast_interpreter" {
 		t.Fatalf("result provenance producer = %q", producer)

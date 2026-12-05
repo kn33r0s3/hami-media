@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -748,13 +749,21 @@ func TestEgressShardDistributionIsStableAndBounded(t *testing.T) {
 		t.Fatal("egress queue stored the ingress packet pointer")
 	}
 
-	shard.nackQueue = make(chan sfuEgressNACKJob, 8)
-	subscription := &sfuSubscription{viewerID: "viewer-test"}
+	subscription := &sfuSubscription{
+		viewerID:    "viewer-test",
+		router:      shard.router,
+		egressShard: shard,
+		nackQueue:   make(chan queuedNACK, 8),
+	}
 	feedback := &rtcp.TransportLayerNack{SenderSSRC: 1, MediaSSRC: 2}
-	shard.enqueueNACK(subscription, feedback)
-	nackJob := <-shard.nackQueue
-	if nackJob.subscription != subscription || nackJob.feedback != feedback {
-		t.Fatal("NACK egress queue changed the recovery target")
+	subscription.enqueueNACK(feedback)
+	nackJob := <-subscription.nackQueue
+	shard.router.releaseNACKBudget()
+	if nackJob.feedback != feedback {
+		t.Fatal("subscription NACK queue changed the recovery target")
+	}
+	if got := subscription.feedbackSnapshot().NACKQueueDepth; got != 0 {
+		t.Fatalf("NACK depth after dequeue = %d, want 0", got)
 	}
 }
 
@@ -2265,6 +2274,55 @@ func TestM7HStatsHandlerStopsAfterRequestCancellation(t *testing.T) {
 	}
 }
 
+func TestM7HStatsHandlerExposesRouterDeliveryByteCounters(t *testing.T) {
+	router := &sfuRouter{}
+	router.rtpIngressPackets.Store(12)
+	router.rtpIngressPayloadBytes.Store(1200)
+	router.rtpForwarded.Store(36)
+	router.rtpForwardPayloadBytes.Store(3600)
+	router.rtpQueueDropped.Store(2)
+	request := httptest.NewRequest(http.MethodPost, "/stats", strings.NewReader(`{"viewer_ids":[]}`))
+	request.Header.Set("Authorization", "Bearer test-token")
+	response := httptest.NewRecorder()
+	server := &m7hRemoteSFUServer{router: router}
+
+	server.handleStats("test-token")(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("stats status = %d, body=%s", response.Code, response.Body.String())
+	}
+	var stats m7hRemoteSFUStats
+	if err := json.Unmarshal(response.Body.Bytes(), &stats); err != nil {
+		t.Fatalf("decode stats response: %v", err)
+	}
+	if !stats.RTPByteCountersAvailable ||
+		stats.RTPIngressPackets != 12 || stats.RTPIngressPayloadBytes != 1200 ||
+		stats.RTPForwardedPackets != 36 || stats.RTPForwardedPayloadBytes != 3600 ||
+		stats.RTPQueueDrops != 2 {
+		t.Fatalf("router delivery counters = %+v", stats)
+	}
+
+	zeroResponse := httptest.NewRecorder()
+	zeroRequest := httptest.NewRequest(http.MethodPost, "/stats", strings.NewReader(`{"viewer_ids":[]}`))
+	zeroRequest.Header.Set("Authorization", "Bearer test-token")
+	zeroServer := &m7hRemoteSFUServer{router: &sfuRouter{}}
+	zeroServer.handleStats("test-token")(zeroResponse, zeroRequest)
+	if zeroResponse.Code != http.StatusOK {
+		t.Fatalf("zero-counter stats status = %d, body=%s", zeroResponse.Code, zeroResponse.Body.String())
+	}
+	var zeroFields map[string]json.RawMessage
+	if err := json.Unmarshal(zeroResponse.Body.Bytes(), &zeroFields); err != nil {
+		t.Fatalf("decode zero-counter stats response: %v", err)
+	}
+	for _, field := range []string{
+		"rtp_ingress_packets", "rtp_ingress_payload_bytes",
+		"rtp_forwarded_packets", "rtp_forwarded_payload_bytes", "rtp_queue_depth",
+	} {
+		if value, ok := zeroFields[field]; !ok || string(value) != "0" {
+			t.Errorf("available zero counter %q = %s (present=%t), want 0", field, value, ok)
+		}
+	}
+}
+
 func TestNACKWorkerStopsAfterSubscriptionCloses(t *testing.T) {
 	subscription := &sfuSubscription{
 		active:    true,
@@ -2276,8 +2334,283 @@ func TestNACKWorkerStopsAfterSubscriptionCloses(t *testing.T) {
 
 	router := &sfuRouter{}
 	router.nackWorker(subscription)
-	if got := len(subscription.nackQueue); got != 1 {
-		t.Fatalf("queued NACKs remaining after stop = %d, want 1", got)
+	if got := len(subscription.nackQueue); got != 0 {
+		t.Fatalf("queued NACKs remaining after stop = %d, want 0", got)
+	}
+}
+
+func TestSubscriptionNACKDepthAndShutdownAccounting(t *testing.T) {
+	router := &sfuRouter{}
+	subscription := &sfuSubscription{
+		active:      true,
+		router:      router,
+		egressShard: &sfuEgressShard{},
+		nackQueue:   make(chan queuedNACK, 2),
+	}
+	subscription.enqueueNACK(&rtcp.TransportLayerNack{SenderSSRC: 1})
+	subscription.enqueueNACK(&rtcp.TransportLayerNack{SenderSSRC: 2})
+	if got := subscription.feedbackSnapshot().NACKQueueDepth; got != 2 {
+		t.Fatalf("per-subscription NACK depth = %d, want 2", got)
+	}
+	if got := router.nackPending.Load(); got != 2 {
+		t.Fatalf("global queued NACK budget = %d, want 2", got)
+	}
+
+	subscription.stop()
+	if got := subscription.feedbackSnapshot().NACKQueueDepth; got != 0 {
+		t.Fatalf("NACK depth after shutdown = %d, want 0", got)
+	}
+	if got := router.nackPending.Load(); got != 0 {
+		t.Fatalf("global queued NACK budget after shutdown = %d, want 0", got)
+	}
+}
+
+func TestNACKWorkerServicesRecoveryDuringContinuousRTP(t *testing.T) {
+	router := &sfuRouter{}
+	subscription := &sfuSubscription{
+		active:    true,
+		router:    router,
+		rtpQueue:  make(chan queuedRTP, 1),
+		nackQueue: make(chan queuedNACK, 1),
+	}
+	subscription.rtpQueue <- queuedRTP{
+		packet:     &rtp.Packet{Header: rtp.Header{SequenceNumber: 1}, Payload: []byte{1}},
+		enqueuedAt: time.Now(),
+		layer:      layerBase,
+	}
+	firstWrite := make(chan struct{}, 1)
+	continueWrite := make(chan struct{}, 1)
+	releaseWrite := make(chan struct{})
+	subscription.writeRTPOverride = func(*rtp.Packet) error {
+		firstWrite <- struct{}{}
+		select {
+		case <-continueWrite:
+			return nil
+		case <-releaseWrite:
+			return nil
+		}
+	}
+
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		router.nackWorker(subscription)
+	}()
+	select {
+	case <-firstWrite:
+	case <-time.After(time.Second):
+		t.Fatal("RTP worker did not start")
+	}
+	if !router.acquireNACKBudget() {
+		t.Fatal("could not reserve NACK budget")
+	}
+	subscription.nackQueue <- queuedNACK{
+		feedback:   &rtcp.TransportLayerNack{},
+		enqueuedAt: time.Now().Add(-time.Hour),
+	}
+	subscription.rtpQueue <- queuedRTP{
+		packet:     &rtp.Packet{Header: rtp.Header{SequenceNumber: 2}, Payload: []byte{1}},
+		enqueuedAt: time.Now(),
+		layer:      layerBase,
+	}
+
+	stopProducer := make(chan struct{})
+	producerDone := make(chan struct{})
+	go func() {
+		defer close(producerDone)
+		sequence := uint16(3)
+		for {
+			select {
+			case <-stopProducer:
+				return
+			case <-firstWrite:
+			}
+			select {
+			case <-stopProducer:
+				return
+			case subscription.rtpQueue <- queuedRTP{
+				packet:     &rtp.Packet{Header: rtp.Header{SequenceNumber: sequence}, Payload: []byte{1}},
+				enqueuedAt: time.Now(),
+				layer:      layerBase,
+			}:
+				sequence++
+			}
+			select {
+			case <-stopProducer:
+				return
+			case continueWrite <- struct{}{}:
+			}
+		}
+	}()
+	continueWrite <- struct{}{}
+
+	deadline := time.Now().Add(time.Second)
+	for subscription.feedbackSnapshot().NACKDroppedStale == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := subscription.feedbackSnapshot().NACKDroppedStale; got != 1 {
+		close(stopProducer)
+		close(releaseWrite)
+		<-producerDone
+		subscription.stop()
+		<-workerDone
+		t.Fatalf("stale recovery NACKs serviced = %d, want 1 under continuous RTP", got)
+	}
+	close(stopProducer)
+	close(releaseWrite)
+	<-producerDone
+	subscription.stop()
+	<-workerDone
+	if got := router.nackPending.Load(); got != 0 {
+		t.Fatalf("NACK budget after worker shutdown = %d, want 0", got)
+	}
+}
+
+func TestBlockedViewerWriterDoesNotBlockOtherShardViewers(t *testing.T) {
+	router := &sfuRouter{}
+	blockedStarted := make(chan struct{})
+	releaseBlocked := make(chan struct{})
+	healthyWritten := make(chan struct{}, 1)
+	newSubscription := func(viewerID string, writer func(*rtp.Packet) error) *sfuSubscription {
+		return &sfuSubscription{
+			viewerID:         viewerID,
+			router:           router,
+			active:           true,
+			rtpQueue:         make(chan queuedRTP, 4),
+			nackQueue:        make(chan queuedNACK, 2),
+			retransmittedAt:  make(map[uint16]time.Time),
+			writeRTPOverride: writer,
+		}
+	}
+	blocked := newSubscription("blocked", func(*rtp.Packet) error {
+		close(blockedStarted)
+		<-releaseBlocked
+		return nil
+	})
+	healthy := newSubscription("healthy", func(*rtp.Packet) error {
+		healthyWritten <- struct{}{}
+		return nil
+	})
+	shard := &sfuEgressShard{
+		subscriptions: map[string]*sfuSubscription{
+			blocked.viewerID: blocked,
+			healthy.viewerID: healthy,
+		},
+		queue:  make(chan sfuEgressJob, 4),
+		router: router,
+		closed: make(chan struct{}),
+	}
+	go shard.run()
+	blockedDone := make(chan struct{})
+	healthyDone := make(chan struct{})
+	go func() {
+		defer close(blockedDone)
+		router.nackWorker(blocked)
+	}()
+	go func() {
+		defer close(healthyDone)
+		router.nackWorker(healthy)
+	}()
+	shard.enqueue(&rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 1},
+		Payload: []byte{0x41},
+	}, layerBase, time.Now())
+	select {
+	case <-blockedStarted:
+	case <-time.After(time.Second):
+		t.Fatal("blocked viewer writer did not start")
+	}
+	select {
+	case <-healthyWritten:
+	case <-time.After(time.Second):
+		close(releaseBlocked)
+		blocked.stop()
+		healthy.stop()
+		shard.stop()
+		<-blockedDone
+		<-healthyDone
+		t.Fatal("blocked viewer prevented healthy shard viewer write")
+	}
+	close(releaseBlocked)
+	blocked.stop()
+	healthy.stop()
+	shard.stop()
+	<-blockedDone
+	<-healthyDone
+}
+
+func TestAdaptiveSubscriptionSwitchesLayersWithContinuousRTP(t *testing.T) {
+	now := time.Now()
+	middle := &sfuPublishedTrack{key: sfuTrackKey{PublisherID: "publisher", TrackID: "camera", Layer: "middle"}}
+	top := &sfuPublishedTrack{key: sfuTrackKey{PublisherID: "publisher", TrackID: "camera", Layer: "top"}}
+	var written []rtp.Packet
+	subscription := &sfuSubscription{
+		key:              middle.key,
+		source:           middle,
+		candidateSources: []*sfuPublishedTrack{middle},
+		active:           true,
+		h264Video:        true,
+		rtpQueue:         make(chan queuedRTP, 4),
+		nackQueue:        make(chan queuedNACK, 1),
+		writeRTPOverride: func(packet *rtp.Packet) error {
+			written = append(written, *packet)
+			return nil
+		},
+	}
+	if !subscription.addAdaptiveSource(top) {
+		t.Fatal("late top-layer registration was not added to the subscription")
+	}
+	subscription.adaptiveSourceMode.Store(true)
+	subscription.activeSource.Store(middle)
+	subscription.adaptation = newAdaptiveRenditionController("middle")
+	subscription.adaptation.forceTarget("top", now)
+	router := &sfuRouter{}
+
+	enqueueAndForward := func(source *sfuPublishedTrack, packet *rtp.Packet, layer packetLayer) {
+		t.Helper()
+		if _, err := subscription.enqueueRTPFromSource(source, packet, layer, now); err != nil {
+			t.Fatalf("enqueue %s packet %d: %v", source.key.Layer, packet.SequenceNumber, err)
+		}
+		select {
+		case queued := <-subscription.rtpQueue:
+			router.forwardQueuedRTP(subscription, queued)
+			releaseQueuedRTP(queued)
+		default:
+			t.Fatalf("%s packet %d was not queued", source.key.Layer, packet.SequenceNumber)
+		}
+	}
+	enqueueAndForward(middle, &rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 100, Timestamp: 90000, Marker: true},
+		Payload: []byte{0x41},
+	}, layerDelta)
+	enqueueAndForward(top, &rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 500, Timestamp: 450000},
+		Payload: []byte{0x65},
+	}, layerKey)
+	enqueueAndForward(top, &rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 501, Timestamp: 450000, Marker: true},
+		Payload: []byte{0x41},
+	}, layerDelta)
+
+	if len(written) != 3 {
+		t.Fatalf("written packets = %d, want 3", len(written))
+	}
+	wantSequences := []uint16{100, 101, 102}
+	for index, want := range wantSequences {
+		if written[index].SequenceNumber != want {
+			t.Errorf("written packet %d sequence = %d, want %d", index, written[index].SequenceNumber, want)
+		}
+	}
+	if written[1].Timestamp != written[0].Timestamp+sourceFrameDurationTicks(top) ||
+		written[2].Timestamp != written[1].Timestamp {
+		t.Fatalf("timestamps after switch = [%d %d %d], want continuous frame timing",
+			written[0].Timestamp, written[1].Timestamp, written[2].Timestamp)
+	}
+	if got := subscription.currentSource(); got != top {
+		t.Fatalf("active RID = %v, want top", got)
+	}
+	if got := subscription.ridSwitches.Load(); got != 1 {
+		t.Fatalf("RID switches = %d, want 1", got)
 	}
 }
 
@@ -2310,28 +2643,91 @@ func TestNACKSelectionDeduplicatesCapsAndPrioritizesRecentSequence(t *testing.T)
 	}
 }
 
-// TestFilterUpstreamForwardableDedupsWithinWindow pins LADDER FIX 2:
-// the same upstream-lost sequence forwards once per
-// sfuRetransmitWindow per track, not once per viewer NACK. Probes
-// are not deduped here (handleNACK forwards those separately).
-func TestFilterUpstreamForwardableDedupsWithinWindow(t *testing.T) {
+func TestUpstreamNACKFailedWriteCanBeRetried(t *testing.T) {
+	origWindow := sfuRetransmitWindow
+	defer func() { sfuRetransmitWindow = origWindow }()
+	sfuRetransmitWindow = 500 * time.Millisecond
+
+	track := &sfuPublishedTrack{}
+	now := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	writeErr := errors.New("publisher RTCP write failed")
+	if _, err := track.forwardNACKs(1, 2, nil, []uint16{100}, clock, func([]rtcp.Packet) error {
+		return writeErr
+	}); !errors.Is(err, writeErr) {
+		t.Fatalf("failed write error = %v, want %v", err, writeErr)
+	}
+
+	var forwarded []uint16
+	didForward, err := track.forwardNACKs(1, 2, nil, []uint16{100}, clock, func(packets []rtcp.Packet) error {
+		for _, packet := range packets {
+			nack, ok := packet.(*rtcp.TransportLayerNack)
+			if !ok {
+				t.Fatalf("forwarded packet type = %T, want TransportLayerNack", packet)
+			}
+			forwarded = append(forwarded, nackPairSequences(nack.Nacks)...)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("retry after failed write: %v", err)
+	}
+	if !didForward || len(forwarded) != 1 || forwarded[0] != 100 {
+		t.Fatalf("retry forwarded=%v didForward=%t, want [100] and true", forwarded, didForward)
+	}
+
+	didForward, err = track.forwardNACKs(1, 2, nil, []uint16{100}, clock, func([]rtcp.Packet) error {
+		t.Fatal("duplicate sequence was written during the deduplication window")
+		return nil
+	})
+	if err != nil || didForward {
+		t.Fatalf("duplicate within window: forwarded=%t err=%v, want false and nil", didForward, err)
+	}
+
+	now = now.Add(sfuRetransmitWindow + time.Millisecond)
+	didForward, err = track.forwardNACKs(1, 2, nil, []uint16{100}, clock, func([]rtcp.Packet) error {
+		return nil
+	})
+	if err != nil || !didForward {
+		t.Fatalf("forward after window: forwarded=%t err=%v, want true and nil", didForward, err)
+	}
+}
+
+func TestUpstreamNACKClaimsDeduplicateConcurrentViewers(t *testing.T) {
 	track := &sfuPublishedTrack{}
 	now := time.Now()
-	first := track.filterUpstreamForwardable([]uint16{100, 101, 102}, now)
-	if len(first) != 3 {
-		t.Fatalf("first forward: got %d sequences, want 3", len(first))
+	const viewers = 32
+	start := make(chan struct{})
+	type claimResult struct {
+		sequences []uint16
+		token     uint64
 	}
-	again := track.filterUpstreamForwardable([]uint16{100, 101, 102}, now.Add(100*time.Millisecond))
-	if len(again) != 0 {
-		t.Fatalf("repeat within window: got %d sequences, want 0", len(again))
+	results := make(chan claimResult, viewers)
+	var wait sync.WaitGroup
+	for range viewers {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			<-start
+			claimed, token := track.claimUpstreamForwardable([]uint16{222}, now)
+			results <- claimResult{sequences: claimed, token: token}
+		}()
 	}
-	partial := track.filterUpstreamForwardable([]uint16{101, 103}, now.Add(100*time.Millisecond))
-	if len(partial) != 1 || partial[0] != 103 {
-		t.Fatalf("partial repeat: got %v, want [103]", partial)
+	close(start)
+	wait.Wait()
+	close(results)
+
+	winners := 0
+	var winningToken uint64
+	for result := range results {
+		if len(result.sequences) == 1 && result.sequences[0] == 222 {
+			winners++
+			winningToken = result.token
+		}
 	}
-	after := track.filterUpstreamForwardable([]uint16{100}, now.Add(sfuRetransmitWindow+time.Millisecond))
-	if len(after) != 1 || after[0] != 100 {
-		t.Fatalf("after window: got %v, want [100]", after)
+	track.releaseUpstreamNACKClaims([]uint16{222}, winningToken)
+	if winners != 1 {
+		t.Fatalf("concurrent claim winners = %d, want 1", winners)
 	}
 }
 

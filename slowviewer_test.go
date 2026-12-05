@@ -122,17 +122,22 @@ func TestSlowViewerShardLayerFilter(t *testing.T) {
 		active:    true,
 		h264Video: true,
 		downTrack: downTrack,
+		rtpQueue:  make(chan queuedRTP, sfuRTPQueueSize),
+		nackQueue: make(chan queuedNACK, nackQueueSize),
 	}
 	subscription.setMaxLayer(layerKey)
 	shard := &sfuEgressShard{
 		subscriptions: map[string]*sfuSubscription{subscription.viewerID: subscription},
 		queue:         make(chan sfuEgressJob, 16),
-		nackQueue:     make(chan sfuEgressNACKJob, 16),
 		router:        router,
 		closed:        make(chan struct{}),
 	}
 	go shard.run()
-	defer close(shard.closed)
+	go router.nackWorker(subscription)
+	defer func() {
+		subscription.stop()
+		shard.stop()
+	}()
 	now := time.Now()
 	shard.queue <- sfuEgressJob{
 		packet:     &rtp.Packet{Header: rtp.Header{SequenceNumber: 100}, Payload: []byte{0x41, 0x9a}},

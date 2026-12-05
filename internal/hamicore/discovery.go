@@ -270,8 +270,9 @@ type coreMeasuredBenchmarkOperation struct {
 }
 
 type coreMeasuredBenchmarkCorrectness struct {
-	Status     string `json:"status"`
-	Comparison string `json:"comparison"`
+	Status             string   `json:"status"`
+	Comparison         string   `json:"comparison"`
+	VerifiedGuarantees []string `json:"verified_guarantees,omitempty"`
 }
 
 type coreMeasuredBenchmarkArtifact struct {
@@ -286,7 +287,60 @@ type coreMeasuredBenchmarkArtifact struct {
 	Profiles        []coreMeasuredBenchmarkProfile   `json:"profiles"`
 	Correctness     coreMeasuredBenchmarkCorrectness `json:"correctness"`
 	Limitations     []string                         `json:"limitations"`
+	EffectContract  *coreEffectContract              `json:"effect_contract,omitempty"`
+	Boundary        *coreMeasurementBoundary         `json:"measurement_boundary,omitempty"`
+	Methods         map[string]string                `json:"measurement_methods,omitempty"`
+	SearchSpace     *coreDiscoverySearchSpace        `json:"search_space,omitempty"`
 	IntegritySHA256 string                           `json:"integrity_sha256"`
+}
+
+type coreEffectContract struct {
+	Statement  string   `json:"statement"`
+	Guarantees []string `json:"guarantees"`
+}
+
+type coreMeasurementBoundary struct {
+	Included []string `json:"included"`
+	Excluded []string `json:"excluded"`
+}
+
+type coreDiscoverySearchSpace struct {
+	ID                    string   `json:"id"`
+	DeclaredCandidateIDs  []string `json:"declared_candidate_ids"`
+	EvaluatedCandidateIDs []string `json:"evaluated_candidate_ids"`
+	Exhaustive            bool     `json:"exhaustive"`
+}
+
+type coreClaimCostMeasurement struct {
+	Dimension   string  `json:"dimension"`
+	Metric      string  `json:"metric"`
+	Unit        string  `json:"unit"`
+	Direction   string  `json:"direction"`
+	Value       float64 `json:"value"`
+	Uncertainty float64 `json:"uncertainty"`
+	Method      string  `json:"method"`
+}
+
+type coreProfileClaimAssessment struct {
+	Profile                   string                                `json:"profile"`
+	BestMeasuredByMetric      map[string][]string                   `json:"best_measured_by_metric"`
+	ParetoEfficientCandidates []string                              `json:"pareto_efficient_candidates"`
+	CostVectors               map[string][]coreClaimCostMeasurement `json:"cost_vectors"`
+}
+
+type coreDiscoveryClaimAssessment struct {
+	Status              string                       `json:"status"`
+	EffectContract      string                       `json:"effect_contract,omitempty"`
+	EffectGuarantees    []string                     `json:"effect_guarantees,omitempty"`
+	BestMeasuredStatus  string                       `json:"best_measured_status"`
+	ParetoStatus        string                       `json:"pareto_status"`
+	SearchSpaceStatus   string                       `json:"search_space_status"`
+	GlobalMinimumStatus string                       `json:"global_minimum_status"`
+	Profiles            []coreProfileClaimAssessment `json:"profiles,omitempty"`
+	MeasurementBoundary *coreMeasurementBoundary     `json:"measurement_boundary,omitempty"`
+	MeasurementMethods  map[string]string            `json:"measurement_methods,omitempty"`
+	RollbackStatus      string                       `json:"rollback_status"`
+	Limitations         []string                     `json:"limitations,omitempty"`
 }
 
 type coreMeasuredBenchmarkEvidence struct {
@@ -298,6 +352,7 @@ type coreMeasuredBenchmarkEvidence struct {
 	Relations       []coreKnowledgeRelation       `json:"relations"`
 	Capability      coreDiscoveredCapability      `json:"capability"`
 	Artifact        coreMeasuredBenchmarkArtifact `json:"artifact"`
+	Claims          coreDiscoveryClaimAssessment  `json:"claims"`
 }
 
 type coreEvidenceCandidateStatus struct {
@@ -334,17 +389,18 @@ type coreDiscoveryResourceSample struct {
 }
 
 type coreDiscoveryEvaluation struct {
-	Status                       string             `json:"status"`
-	Interpretation               string             `json:"interpretation"`
-	ExperimentID                 string             `json:"experiment_id"`
-	ResultEventID                string             `json:"result_event_id"`
-	SourceSHA256                 string             `json:"source_sha256"`
-	UpdatedHypothesisConfidences map[string]float64 `json:"updated_hypothesis_confidences"`
-	NextInvestigation            string             `json:"next_investigation,omitempty"`
-	Limitations                  []string           `json:"limitations,omitempty"`
-	Class                        coreEvidenceClass  `json:"evidence_class"`
-	Provenance                   string             `json:"provenance"`
-	EvaluatedAt                  time.Time          `json:"evaluated_at_utc"`
+	Status                       string                       `json:"status"`
+	Interpretation               string                       `json:"interpretation"`
+	Claims                       coreDiscoveryClaimAssessment `json:"claims"`
+	ExperimentID                 string                       `json:"experiment_id"`
+	ResultEventID                string                       `json:"result_event_id"`
+	SourceSHA256                 string                       `json:"source_sha256"`
+	UpdatedHypothesisConfidences map[string]float64           `json:"updated_hypothesis_confidences"`
+	NextInvestigation            string                       `json:"next_investigation,omitempty"`
+	Limitations                  []string                     `json:"limitations,omitempty"`
+	Class                        coreEvidenceClass            `json:"evidence_class"`
+	Provenance                   string                       `json:"provenance"`
+	EvaluatedAt                  time.Time                    `json:"evaluated_at_utc"`
 }
 
 type coreDiscoveryRecord struct {
@@ -394,12 +450,14 @@ type coreDiscoveryCycleOutput struct {
 	Message                   string                         `json:"message"`
 	EvidenceIngestionEventID  string                         `json:"evidence_ingestion_event_id,omitempty"`
 	EvidenceIngestionStatus   string                         `json:"evidence_ingestion_status,omitempty"`
+	EvidenceClaims            *coreDiscoveryClaimAssessment  `json:"evidence_claims,omitempty"`
 	MachineObservationEventID string                         `json:"machine_observation_event_id,omitempty"`
 	MachineModelEventID       string                         `json:"machine_model_event_id,omitempty"`
 	MachineObservation        *coreObservation               `json:"machine_observation,omitempty"`
 	EvidenceCandidates        []coreEvidenceCandidateStatus  `json:"evidence_candidates,omitempty"`
 	FollowupStatus            string                         `json:"followup_status,omitempty"`
 	InventoryEventID          string                         `json:"inventory_event_id"`
+	ArchitectureEventID       string                         `json:"architecture_event_id,omitempty"`
 	HypothesisEventID         string                         `json:"hypothesis_event_id,omitempty"`
 	ExperimentEventID         string                         `json:"experiment_event_id,omitempty"`
 	DecisionEventID           string                         `json:"decision_event_id,omitempty"`
@@ -409,6 +467,7 @@ type coreDiscoveryCycleOutput struct {
 	EvaluationEventID         string                         `json:"evaluation_event_id,omitempty"`
 	DiscoveryEventID          string                         `json:"discovery_event_id,omitempty"`
 	Inventory                 coreRepositoryInventory        `json:"inventory"`
+	Architecture              *coreDeliveryArchitecture      `json:"delivery_architecture,omitempty"`
 	Hypotheses                []coreDiscoveryHypothesis      `json:"hypotheses,omitempty"`
 	Experiment                *coreDiscoveryExperiment       `json:"experiment,omitempty"`
 	CandidateScores           []coreCandidateScore           `json:"candidate_scores,omitempty"`
@@ -470,6 +529,12 @@ func runCoreDiscoverCommand(args []string) error {
 	if evidenceEvent.EventID != "" {
 		output.EvidenceIngestionEventID = evidenceEvent.EventID
 		output.EvidenceIngestionStatus = evidenceStatus
+		var evidence coreMeasuredBenchmarkEvidence
+		if decodeErr := json.Unmarshal(evidenceEvent.Payload, &evidence); decodeErr != nil {
+			err = errors.Join(err, fmt.Errorf("decode ingested evidence claims: %w", decodeErr))
+		} else {
+			output.EvidenceClaims = &evidence.Claims
+		}
 	}
 	if writeErr := writeCoreJSON(os.Stdout, output); writeErr != nil {
 		return errors.Join(err, writeErr)
@@ -743,7 +808,256 @@ func buildCoreMeasuredBenchmarkEvidence(
 		IntegritySHA256: artifact.IntegritySHA256, Evidence: evidence,
 		Operation: entity, Relations: []coreKnowledgeRelation{relation},
 		Capability: capability, Artifact: artifact,
+		Claims: assessCoreMeasuredBenchmarkClaims(artifact),
 	}
+}
+
+func assessCoreMeasuredBenchmarkClaims(
+	artifact coreMeasuredBenchmarkArtifact,
+) coreDiscoveryClaimAssessment {
+	assessment := coreDiscoveryClaimAssessment{
+		Status: "insufficient_evidence", BestMeasuredStatus: "not_assessed",
+		ParetoStatus: "not_assessed", SearchSpaceStatus: "not_exhausted",
+		GlobalMinimumStatus: "not_claimable", RollbackStatus: "not_applicable_read_only_benchmark",
+		Limitations: []string{
+			"Global minimum is not inferred from the cheapest candidate observed; this evaluator has no proof checker for the relevant mechanism space.",
+			"Cost claims apply only to the explicitly declared measurement boundary and cannot establish total-system savings when relevant work is excluded.",
+			"Benchmark guarantee verification is reported by the artifact harness and is not an independent formal proof.",
+			"Benchmark evidence ingestion does not apply a live configuration; promotion and rollback remain governed by the managed operator.",
+		},
+	}
+	if artifact.EffectContract != nil {
+		assessment.EffectContract = artifact.EffectContract.Statement
+		assessment.EffectGuarantees = normalizedCoreClaimStrings(artifact.EffectContract.Guarantees)
+	}
+	if artifact.Boundary != nil {
+		assessment.MeasurementBoundary = artifact.Boundary
+	}
+	assessment.MeasurementMethods = artifact.Methods
+	if artifact.EffectContract == nil ||
+		strings.TrimSpace(artifact.EffectContract.Statement) == "" ||
+		len(normalizedCoreClaimStrings(artifact.EffectContract.Guarantees)) == 0 ||
+		len(normalizedCoreClaimStrings(artifact.EffectContract.Guarantees)) != len(artifact.EffectContract.Guarantees) {
+		assessment.Limitations = append(assessment.Limitations,
+			"Effect contract and required guarantees are missing; neither candidate is admissible.")
+		return assessment
+	}
+	if artifact.Boundary == nil ||
+		len(normalizedCoreClaimStrings(artifact.Boundary.Included)) == 0 ||
+		len(normalizedCoreClaimStrings(artifact.Boundary.Included)) != len(artifact.Boundary.Included) ||
+		len(normalizedCoreClaimStrings(artifact.Boundary.Excluded)) == 0 ||
+		len(normalizedCoreClaimStrings(artifact.Boundary.Excluded)) != len(artifact.Boundary.Excluded) {
+		assessment.Limitations = append(assessment.Limitations,
+			"Measurement boundary must explicitly identify included and excluded work.")
+		return assessment
+	}
+	if !strings.EqualFold(strings.TrimSpace(artifact.Correctness.Status), "pass") ||
+		strings.TrimSpace(artifact.Correctness.Comparison) == "" {
+		assessment.Limitations = append(assessment.Limitations,
+			"Effect equivalence has not been verified against the declared contract.")
+		return assessment
+	}
+	verifiedGuarantees := make(map[string]bool, len(artifact.Correctness.VerifiedGuarantees))
+	for _, guarantee := range artifact.Correctness.VerifiedGuarantees {
+		verifiedGuarantees[strings.TrimSpace(guarantee)] = true
+	}
+	for _, guarantee := range assessment.EffectGuarantees {
+		if !verifiedGuarantees[guarantee] {
+			assessment.Limitations = append(assessment.Limitations,
+				fmt.Sprintf("Declared effect guarantee %q lacks an explicit verification result.", guarantee))
+			return assessment
+		}
+	}
+	metrics := []string{"ns_per_op", "bytes_per_op", "allocations_per_op"}
+	for _, metric := range metrics {
+		if strings.TrimSpace(artifact.Methods[metric]) == "" {
+			assessment.Limitations = append(assessment.Limitations,
+				fmt.Sprintf("Measurement method for %s is missing.", metric))
+			return assessment
+		}
+	}
+	if len(artifact.Profiles) < 2 {
+		assessment.Limitations = append(assessment.Limitations,
+			"At least two input profiles are required for an evidence-based comparison.")
+		return assessment
+	}
+	for _, profile := range artifact.Profiles {
+		if len(profile.Baseline) < 3 || len(profile.Baseline) != len(profile.Optimized) {
+			assessment.Limitations = append(assessment.Limitations,
+				fmt.Sprintf("Profile %q lacks complete paired measurements.", profile.Name))
+			return assessment
+		}
+	}
+	assessment.Status = "assessed"
+	assessment.BestMeasuredStatus = "assessed_by_metric_within_declared_boundary"
+	assessment.ParetoStatus = "assessed_with_uncertainty_within_declared_boundary"
+	for _, profile := range artifact.Profiles {
+		claim := assessCoreProfileClaims(profile, artifact.Methods)
+		assessment.Profiles = append(assessment.Profiles, claim)
+	}
+	if coreSearchSpaceExhausted(artifact.SearchSpace) {
+		assessment.SearchSpaceStatus = "declared_search_space_exhausted"
+	} else {
+		assessment.Limitations = append(assessment.Limitations,
+			"The declared mechanism search space is absent, incomplete, or not marked exhaustive.")
+	}
+	return assessment
+}
+
+func normalizedCoreClaimStrings(values []string) []string {
+	result := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		result = append(result, value)
+	}
+	return result
+}
+
+func assessCoreProfileClaims(
+	profile coreMeasuredBenchmarkProfile,
+	methods map[string]string,
+) coreProfileClaimAssessment {
+	metricSamples := func(samples []coreMeasuredBenchmarkSample) map[string][]float64 {
+		values := map[string][]float64{
+			"ns_per_op": {}, "bytes_per_op": {}, "allocations_per_op": {},
+		}
+		for _, sample := range samples {
+			values["ns_per_op"] = append(values["ns_per_op"], sample.NSPerOp)
+			values["bytes_per_op"] = append(values["bytes_per_op"], float64(sample.BytesPerOp))
+			values["allocations_per_op"] = append(values["allocations_per_op"], float64(sample.AllocationsPerOp))
+		}
+		return values
+	}
+	baseline, optimized := metricSamples(profile.Baseline), metricSamples(profile.Optimized)
+	result := coreProfileClaimAssessment{
+		Profile:              profile.Name,
+		BestMeasuredByMetric: make(map[string][]string),
+		CostVectors: map[string][]coreClaimCostMeasurement{
+			"baseline": {}, "optimized": {},
+		},
+	}
+	metricUnits := map[string]string{
+		"ns_per_op": "ns/op", "bytes_per_op": "bytes/op",
+		"allocations_per_op": "allocations/op",
+	}
+	metricDimensions := map[string]string{
+		"ns_per_op": "computation", "bytes_per_op": "memory",
+		"allocations_per_op": "memory",
+	}
+	for _, metric := range []string{"ns_per_op", "bytes_per_op", "allocations_per_op"} {
+		baseMedian := coreMedianFloat(baseline[metric])
+		optimizedMedian := coreMedianFloat(optimized[metric])
+		result.BestMeasuredByMetric[metric] = []string{"baseline"}
+		if optimizedMedian < baseMedian {
+			result.BestMeasuredByMetric[metric] = []string{"optimized"}
+		} else if optimizedMedian == baseMedian {
+			result.BestMeasuredByMetric[metric] = []string{"baseline", "optimized"}
+		}
+		result.CostVectors["baseline"] = append(result.CostVectors["baseline"], coreClaimCostMeasurement{
+			Dimension: metricDimensions[metric], Metric: metric, Unit: metricUnits[metric],
+			Direction: "minimize", Value: baseMedian,
+			Uncertainty: coreMedianAbsoluteDeviation(baseline[metric], baseMedian),
+			Method:      methods[metric],
+		})
+		result.CostVectors["optimized"] = append(result.CostVectors["optimized"], coreClaimCostMeasurement{
+			Dimension: metricDimensions[metric], Metric: metric, Unit: metricUnits[metric],
+			Direction: "minimize", Value: optimizedMedian,
+			Uncertainty: coreMedianAbsoluteDeviation(optimized[metric], optimizedMedian),
+			Method:      methods[metric],
+		})
+	}
+	if !coreCostVectorRobustlyDominates(result.CostVectors["optimized"], result.CostVectors["baseline"]) {
+		result.ParetoEfficientCandidates = append(result.ParetoEfficientCandidates, "baseline")
+	}
+	if !coreCostVectorRobustlyDominates(result.CostVectors["baseline"], result.CostVectors["optimized"]) {
+		result.ParetoEfficientCandidates = append(result.ParetoEfficientCandidates, "optimized")
+	}
+	return result
+}
+
+func coreMedianAbsoluteDeviation(values []float64, median float64) float64 {
+	deviations := make([]float64, len(values))
+	for index, value := range values {
+		deviations[index] = math.Abs(value - median)
+	}
+	return coreMedianFloat(deviations)
+}
+
+func coreCostVectorRobustlyDominates(left, right []coreClaimCostMeasurement) bool {
+	if len(left) == 0 || len(left) != len(right) {
+		return false
+	}
+	strict := false
+	for index := range left {
+		if left[index].Dimension != right[index].Dimension ||
+			left[index].Metric != right[index].Metric ||
+			left[index].Unit != right[index].Unit ||
+			left[index].Direction != right[index].Direction ||
+			left[index].Method != right[index].Method {
+			return false
+		}
+		leftLower := left[index].Value - left[index].Uncertainty
+		leftUpper := left[index].Value + left[index].Uncertainty
+		rightLower := right[index].Value - right[index].Uncertainty
+		rightUpper := right[index].Value + right[index].Uncertainty
+		switch left[index].Direction {
+		case "minimize":
+			if leftUpper > rightLower {
+				return false
+			}
+			strict = strict || leftUpper < rightLower
+		case "maximize":
+			if leftLower < rightUpper {
+				return false
+			}
+			strict = strict || leftLower > rightUpper
+		default:
+			return false
+		}
+	}
+	return strict
+}
+
+func unassessedCoreDiscoveryClaims() coreDiscoveryClaimAssessment {
+	return coreDiscoveryClaimAssessment{
+		Status: "insufficient_evidence", BestMeasuredStatus: "not_assessed",
+		ParetoStatus: "not_assessed", SearchSpaceStatus: "not_exhausted",
+		GlobalMinimumStatus: "not_claimable", RollbackStatus: "not_applicable",
+		Limitations: []string{
+			"This discovery result contains no effect-equivalence contract and complete multi-dimensional cost vector.",
+			"Global minimum is not inferred from the cheapest candidate observed; no proof checker covers the relevant mechanism space.",
+		},
+	}
+}
+
+func coreSearchSpaceExhausted(space *coreDiscoverySearchSpace) bool {
+	if space == nil || strings.TrimSpace(space.ID) == "" || !space.Exhaustive ||
+		len(space.DeclaredCandidateIDs) != 2 || len(space.EvaluatedCandidateIDs) != 2 ||
+		len(space.DeclaredCandidateIDs) != len(space.EvaluatedCandidateIDs) {
+		return false
+	}
+	declared := make(map[string]bool, len(space.DeclaredCandidateIDs))
+	for _, id := range space.DeclaredCandidateIDs {
+		if strings.TrimSpace(id) == "" || declared[id] {
+			return false
+		}
+		declared[id] = true
+	}
+	if !declared["baseline"] || !declared["optimized"] {
+		return false
+	}
+	for _, id := range space.EvaluatedCandidateIDs {
+		if !declared[id] {
+			return false
+		}
+		delete(declared, id)
+	}
+	return len(declared) == 0
 }
 
 func runCoreDiscoveryAgentCommand(args []string) error {
@@ -982,6 +1296,25 @@ func runCoreDiscoveryCycleContextWithOptions(
 	events, err = readCoreLedger(store)
 	if err != nil {
 		return output, fmt.Errorf("reload inventory evidence: %w", err)
+	}
+	architecture, err := buildCoreDeliveryArchitecture(
+		inventory, functions, inventoryEvent.EventID, events,
+	)
+	if err != nil {
+		return output, fmt.Errorf("reconstruct source delivery architecture: %w", err)
+	}
+	architectureEvent, err := persistCoreDeliveryArchitecture(store, architecture, events)
+	if err != nil {
+		return output, fmt.Errorf("persist source delivery architecture: %w", err)
+	}
+	if err := json.Unmarshal(architectureEvent.Payload, &architecture); err != nil {
+		return output, fmt.Errorf("decode persisted source delivery architecture: %w", err)
+	}
+	output.Architecture = &architecture
+	output.ArchitectureEventID = architectureEvent.EventID
+	events, err = readCoreLedger(store)
+	if err != nil {
+		return output, fmt.Errorf("reload architecture evidence: %w", err)
 	}
 	plans := buildCoreDiscoveryPlans(inventory, functions, events)
 	measuredPlans, evidenceStatuses, err := buildCoreMeasuredBenchmarkPlans(root, events)
@@ -2819,7 +3152,8 @@ func evaluateCoreMachineResourceDiscovery(
 	evaluation := coreDiscoveryEvaluation{
 		Status: "inconclusive", ExperimentID: experiment.ID, ResultEventID: resultEventID,
 		SourceSHA256: experiment.SourceSHA256, UpdatedHypothesisConfidences: make(map[string]float64),
-		Class: result.Class, Provenance: coreDiscoveryVersion, EvaluatedAt: time.Now().UTC(),
+		Claims: unassessedCoreDiscoveryClaims(),
+		Class:  result.Class, Provenance: coreDiscoveryVersion, EvaluatedAt: time.Now().UTC(),
 		Limitations: []string{
 			"Three local observations characterize only this short time window.",
 			"Paging counter activity does not identify a process or prove the cause of memory pressure.",
@@ -3802,6 +4136,7 @@ func evaluateCoreDiscovery(
 		Status: "failed", ExperimentID: experiment.ID,
 		ResultEventID: resultEventID, SourceSHA256: experiment.SourceSHA256,
 		UpdatedHypothesisConfidences: make(map[string]float64),
+		Claims:                       unassessedCoreDiscoveryClaims(),
 		Class:                        coreEvidenceTest, Provenance: coreDiscoveryVersion, EvaluatedAt: time.Now().UTC(),
 	}
 	if result.Status != "passed" {

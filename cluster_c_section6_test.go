@@ -123,6 +123,34 @@ func TestClusterCLayerSelectionFromBandwidth(t *testing.T) {
 	}
 }
 
+func TestAdaptiveREMBTargetUsesAvailableLayersAndExpires(t *testing.T) {
+	cfg, err := loadProfileConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := selectAvailableLayerForBandwidth(cfg, 100, []string{"middle", "top"}); got != "middle" {
+		t.Fatalf("low-bandwidth selection without base = %q, want middle", got)
+	}
+
+	now := time.Now()
+	controller := newAdaptiveRenditionController("middle")
+	for sample := 1; sample <= sfuAdaptiveMinimumSamples; sample++ {
+		_, target, accepted := controller.observeREMB(100_000, now, []string{"base", "middle"})
+		if !accepted || target != "base" {
+			t.Fatalf("REMB sample %d = target %q accepted %t, want base and accepted", sample, target, accepted)
+		}
+		if ready := controller.targetReady("base", now); ready != (sample == sfuAdaptiveMinimumSamples) {
+			t.Fatalf("target ready after sample %d = %t", sample, ready)
+		}
+	}
+	if ready := controller.targetReady("base", now.Add(sfuAdaptiveFeedbackMaxAge+time.Millisecond)); ready {
+		t.Fatal("stale REMB target remained eligible")
+	}
+	if got := controller.current(); got != "middle" {
+		t.Fatalf("current RID after stale feedback = %q, want middle", got)
+	}
+}
+
 // 6.6: keyframe-aligned switching, no gap > 1 GOP (2 s).
 func TestClusterCKeyframeAlignedSwitching(t *testing.T) {
 	now := time.Now()

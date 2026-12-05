@@ -38,6 +38,8 @@ def tracked_source_paths(root: Path) -> list[Path]:
         path = Path(raw_path.decode("utf-8"))
         if path == MANIFEST_RELATIVE or path.parts[0] == "results":
             continue
+        if path.suffix == ".patch":
+            continue
         if (root / path).is_file() and not is_generated_artifact(root, path):
             paths.append(path)
     return paths

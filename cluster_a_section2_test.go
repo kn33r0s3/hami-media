@@ -760,7 +760,6 @@ func TestEgressShardStopsWhenStopped(t *testing.T) {
 	shard := &sfuEgressShard{
 		subscriptions: make(map[string]*sfuSubscription),
 		queue:         make(chan sfuEgressJob, 4),
-		nackQueue:     make(chan sfuEgressNACKJob, 4),
 		closed:        make(chan struct{}),
 	}
 	baseline := runtime.NumGoroutine()
@@ -780,6 +779,62 @@ func TestEgressShardStopsWhenStopped(t *testing.T) {
 	}
 	shard.stop()
 	goroutineCountSoon(t, baseline, 5*time.Second)
+}
+
+func TestEgressShardFanoutCopiesPacketBeforeReleasingJob(t *testing.T) {
+	router := &sfuRouter{}
+	subscription := &sfuSubscription{
+		viewerID: "viewer-1",
+		active:   true,
+		rtpQueue: make(chan queuedRTP, 1),
+	}
+	subscription.setMaxLayer(layerDelta)
+	shard := &sfuEgressShard{
+		subscriptions: map[string]*sfuSubscription{subscription.viewerID: subscription},
+		queue:         make(chan sfuEgressJob, 1),
+		router:        router,
+		closed:        make(chan struct{}),
+	}
+	payload := []byte{0x65, 0x88, 0x84}
+	shard.queue <- sfuEgressJob{
+		packet: copyRTPPacketWithSharedPayload(&rtp.Packet{
+			Header:  rtp.Header{SequenceNumber: 42, Timestamp: 99, SSRC: 7},
+			Payload: payload,
+		}),
+		layer:      layerBase,
+		enqueuedAt: time.Now(),
+	}
+
+	done := make(chan struct{})
+	go func() {
+		shard.run()
+		close(done)
+	}()
+
+	var queued queuedRTP
+	select {
+	case queued = <-subscription.rtpQueue:
+	case <-time.After(5 * time.Second):
+		shard.stop()
+		t.Fatal("shard did not enqueue the packet for its subscriber")
+	}
+	shard.stop()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shard did not release its queued packet on shutdown")
+	}
+
+	if got := queued.packet.SequenceNumber; got != 42 {
+		t.Errorf("queued sequence = %d after shard released its job packet, want 42", got)
+	}
+	if got := queued.packet.SSRC; got != 7 {
+		t.Errorf("queued SSRC = %d after shard released its job packet, want 7", got)
+	}
+	if !bytes.Equal(queued.packet.Payload, payload) {
+		t.Errorf("queued payload = %v after shard released its job packet, want %v", queued.packet.Payload, payload)
+	}
+	releaseQueuedRTP(queued)
 }
 
 // TestRegisterTrackErrorStartsNoShardGoroutines (job 2.10): a failed

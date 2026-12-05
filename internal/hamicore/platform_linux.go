@@ -124,11 +124,16 @@ func readCorePlatformSnapshot(_ context.Context, includeStatic bool) (corePlatfo
 			corePlatformReading("network_interfaces_up", "count", "net.Interfaces; excludes loopback", up, nil),
 		)
 	}
-	received, sent, err := readCoreLinuxNetworkCounters()
+	networkInterfaces, interfaceErr := readCoreLinuxNetworkInterfaceCounters()
+	received, sent, counterErr := sumCoreNetworkCounters(networkInterfaces)
+	if interfaceErr != nil {
+		counterErr = interfaceErr
+	}
+	snapshot.NetworkInterfaces = networkInterfaces
 	snapshot.NetworkCountersAt = time.Now().UTC()
 	snapshot.Measurements = append(snapshot.Measurements,
-		corePlatformReading("network_receive_bytes", "bytes", "/proc/net/dev; interface names discarded", received, err),
-		corePlatformReading("network_transmit_bytes", "bytes", "/proc/net/dev; interface names discarded", sent, err),
+		corePlatformReading("network_receive_bytes", "bytes", "/proc/net/dev; interface names discarded", received, counterErr),
+		corePlatformReading("network_transmit_bytes", "bytes", "/proc/net/dev; interface names discarded", sent, counterErr),
 	)
 
 	var stat syscall.Statfs_t
@@ -283,30 +288,19 @@ func readCoreLinuxNetworkCounters() (uint64, uint64, error) {
 	if err != nil {
 		return 0, 0, fmt.Errorf("read /proc/net/dev: %w", err)
 	}
-	var received, sent uint64
-	found := false
-	for _, line := range strings.Split(string(data), "\n")[2:] {
-		name, counters, ok := strings.Cut(line, ":")
-		if !ok || strings.TrimSpace(name) == "lo" {
-			continue
-		}
-		fields := strings.Fields(counters)
-		if len(fields) < 9 {
-			continue
-		}
-		rx, rxErr := strconv.ParseUint(fields[0], 10, 64)
-		tx, txErr := strconv.ParseUint(fields[8], 10, 64)
-		if rxErr != nil || txErr != nil {
-			continue
-		}
-		received += rx
-		sent += tx
-		found = true
+	interfaces, err := parseCoreLinuxNetworkInterfaceCounters(string(data))
+	if err != nil {
+		return 0, 0, err
 	}
-	if !found {
-		return 0, 0, fmt.Errorf("/proc/net/dev exposed no non-loopback counters")
+	return sumCoreNetworkCounters(interfaces)
+}
+
+func readCoreLinuxNetworkInterfaceCounters() ([]coreNetworkInterfaceCounter, error) {
+	data, err := os.ReadFile("/proc/net/dev")
+	if err != nil {
+		return nil, fmt.Errorf("read /proc/net/dev: %w", err)
 	}
-	return received, sent, nil
+	return parseCoreLinuxNetworkInterfaceCounters(string(data))
 }
 
 func readCoreLinuxHardwareCapabilities() []coreCapability {

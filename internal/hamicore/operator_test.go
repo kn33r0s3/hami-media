@@ -2,6 +2,7 @@ package hamicore
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -140,6 +141,86 @@ func TestOperatorRequiresCorrectnessAndTailLatencyBeforePromotion(t *testing.T) 
 	dropped[0].QueueDrops = 1
 	if operatorCandidateImproves(baseline, dropped) {
 		t.Fatal("candidate with queue drops was promoted")
+	}
+}
+
+func TestOperatorClaimsRespectMeasuredBoundarySearchAndRollback(t *testing.T) {
+	baseline := []operatorRTPTrial{
+		operatorTestTrial(2, 20*time.Millisecond),
+		operatorTestTrial(2, 20*time.Millisecond),
+	}
+	candidate := []operatorRTPTrial{
+		operatorTestTrial(1, 15*time.Millisecond),
+		operatorTestTrial(1, 15*time.Millisecond),
+	}
+	for index := range baseline {
+		baseline[index].Elapsed = int64(time.Second)
+		candidate[index].Elapsed = int64(time.Second)
+		baseline[index].HeapAllocBytes = 2048
+		candidate[index].HeapAllocBytes = 1024
+	}
+	claims := assessOperatorDecisionClaims(operatorDecision{
+		Baseline: baseline, Candidate: candidate, RollbackStatus: "verified",
+	})
+	if claims.Status != "assessed_within_declared_boundary" ||
+		claims.GlobalMinimumStatus != "not_claimable" ||
+		claims.SearchSpaceStatus != "not_exhausted" ||
+		claims.RollbackStatus != "verified" {
+		t.Fatalf("operator claim levels lost boundary, search, or rollback limits: %+v", claims)
+	}
+	if got := claims.Profiles[0].ParetoEfficientCandidates; len(got) != 1 || got[0] != "candidate" {
+		t.Fatalf("strictly dominated baseline was not excluded: %v", got)
+	}
+	if len(claims.MeasurementBoundary.Excluded) == 0 {
+		t.Fatal("operator claim omitted work outside its measured boundary")
+	}
+
+	incomplete := assessOperatorDecisionClaims(operatorDecision{Baseline: baseline})
+	if incomplete.Status != "insufficient_evidence" ||
+		incomplete.BestMeasuredStatus != "not_assessed" ||
+		incomplete.GlobalMinimumStatus != "not_claimable" {
+		t.Fatalf("single-arm evidence supported a comparison: %+v", incomplete)
+	}
+}
+
+func TestOperatorCyclePersistsClaimAssessmentWithExistingDecision(t *testing.T) {
+	dir := t.TempDir()
+	store := filepath.Join(dir, "knowledge.jsonl")
+	outputDir := filepath.Join(dir, "cycles")
+	if err := os.Mkdir(outputDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	baseline := []operatorRTPTrial{
+		operatorTestTrial(2, 20*time.Millisecond),
+		operatorTestTrial(2, 20*time.Millisecond),
+	}
+	candidate := []operatorRTPTrial{
+		operatorTestTrial(1, 15*time.Millisecond),
+		operatorTestTrial(1, 15*time.Millisecond),
+	}
+	for index := range baseline {
+		baseline[index].Elapsed = int64(time.Second)
+		candidate[index].Elapsed = int64(time.Second)
+	}
+	decision := operatorDecision{
+		Status: "rejected_and_rolled_back", Baseline: baseline, Candidate: candidate,
+		RollbackStatus: "verified", RollbackVerified: true,
+	}
+	if err := persistOperatorDecision(store, outputDir, decision, "auth-event"); err != nil {
+		t.Fatalf("persist operator decision: %v", err)
+	}
+	events, err := readCoreLedger(store)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("operator decision ledger events=%d err=%v", len(events), err)
+	}
+	var persisted operatorDecision
+	if err := json.Unmarshal(events[0].Payload, &persisted); err != nil {
+		t.Fatalf("decode persisted operator decision: %v", err)
+	}
+	if persisted.Claims.Status != "assessed_within_declared_boundary" ||
+		persisted.Claims.RollbackStatus != "verified" ||
+		persisted.Claims.GlobalMinimumStatus != "not_claimable" {
+		t.Fatalf("persisted operator cycle omitted its bounded claims or rollback: %+v", persisted.Claims)
 	}
 }
 

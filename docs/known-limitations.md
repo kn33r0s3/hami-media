@@ -43,8 +43,16 @@ runners. They are sandbox failures, not code failures.
 - **H.264 multi-slice pictures overcounted as frames**
   (`readH264Frames`) — job 2.9, confirmed bug, fix owed.
 - **H.264 only** — VP8/VP9/AV1 neither tested nor listed as
-  supported (job 6.9). Simulcast layers collide on track keys
-  (job 2.6).
+  supported (job 6.9).
+- **Adaptive RID switching is not end-to-end certified.** The current
+  implementation consumes receiver REMB, applies per-subscription
+  hysteresis, and switches recognized H.264 RID sources at IDR boundaries.
+  Deterministic RTP tests cover source addition, sequence/timestamp
+  continuity, and stale feedback. TWCC-based adaptation, real browser
+  negotiation, decoded-frame continuity, physical packet loss, and a
+  matched LiveKit comparison remain unverified. The fresh host reading for
+  this change was 4,444 MiB used swap against the unchanged 512 MiB limit;
+  no media, load, or LiveKit experiment was started.
 - **Slow-viewer handling is bounded, not full congestion control.** The
   per-subscription queue policy steps down after eight consecutive queue-full
   drops and eventually stops a viewer that remains stalled. Its layer filter
@@ -84,6 +92,10 @@ runners. They are sandbox failures, not code failures.
   `HAMI_RUN_MULTIROOM_OVERLOAD=1 HAMI_MULTIROOM_OVERLOAD_DURATION=3s go test . -run '^TestMultiroomNoisyNeighborProof$' -count=1 -v`.
   Reproduce the slow-viewer comparison with
   `go test . -run '^TestLocalSFUSlowViewerIsolationDirectVsEgressShards$' -count=3 -v`.
+  The direct/sharded comparison and full `go test ./... -count=1` passed
+  after shard fan-out was changed to give each subscriber queue an owned RTP
+  packet copy. This verifies the local integration case, not sustained or
+  production-network isolation.
   The original browser test can be reproduced with
   `go build -o /tmp/hami-media-multiroom-e2e .` followed by
   `HAMI_E2E_BINARY=/tmp/hami-media-multiroom-e2e node test/browser_e2e.mjs`.

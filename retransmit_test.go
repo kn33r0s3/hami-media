@@ -103,6 +103,91 @@ func TestRetransmitWindowDrivesCacheHorizon(t *testing.T) {
 	}
 }
 
+func TestPacketCacheRefreshMaintainsReceiptOrderAcrossSequenceWrap(t *testing.T) {
+	origWindow := sfuRetransmitWindow
+	defer func() { sfuRetransmitWindow = origWindow }()
+	sfuRetransmitWindow = 500 * time.Millisecond
+
+	now := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
+	track := &sfuPublishedTrack{
+		packetCache: make(map[uint16]*rtp.Packet),
+		packetClock: func() time.Time { return now },
+	}
+	remember := func(sequence uint16, payload []byte) {
+		track.rememberPacket(&rtp.Packet{
+			Header:  rtp.Header{SequenceNumber: sequence},
+			Payload: payload,
+		}, layerDelta)
+	}
+
+	remember(65535, []byte{1})
+	now = now.Add(100 * time.Millisecond)
+	remember(0, []byte{2})
+	now = now.Add(300 * time.Millisecond)
+	remember(65535, []byte{3, 4, 5})
+
+	if got := track.packetCachePackets.Load(); got != 2 {
+		t.Fatalf("cached packets after duplicate refresh = %d, want 2", got)
+	}
+	if got := track.packetCachePayloadBytes.Load(); got != 4 {
+		t.Fatalf("cached payload bytes after duplicate refresh = %d, want 4", got)
+	}
+
+	now = now.Add(201 * time.Millisecond)
+	packets, missing := track.cachedPackets([]uint16{0, 65535})
+	if len(missing) != 1 || missing[0] != 0 {
+		t.Fatalf("expired sequences = %v, want [0]", missing)
+	}
+	if got := track.packetCachePackets.Load(); got != 1 {
+		t.Fatalf("cached packets after expiration = %d, want 1", got)
+	}
+	if got := track.packetCachePayloadBytes.Load(); got != 3 {
+		t.Fatalf("cached payload bytes after expiration = %d, want 3", got)
+	}
+
+	packets, missing = track.cachedPackets([]uint16{65535})
+	if len(missing) != 0 || len(packets) != 1 {
+		t.Fatalf("refreshed sequence 65535: packets=%d missing=%v, want one packet", len(packets), missing)
+	}
+	if got := packets[0].Payload; len(got) != 3 || got[0] != 3 {
+		t.Fatalf("refreshed payload = %v, want [3 4 5]", got)
+	}
+}
+
+func TestPacketCacheRefreshMovesEntryToEvictionTail(t *testing.T) {
+	now := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
+	track := &sfuPublishedTrack{
+		packetCache: make(map[uint16]*rtp.Packet),
+		packetClock: func() time.Time { return now },
+	}
+	remember := func(sequence uint16, payload []byte) {
+		track.rememberPacket(&rtp.Packet{
+			Header:  rtp.Header{SequenceNumber: sequence},
+			Payload: payload,
+		}, layerDelta)
+	}
+
+	for sequence := uint16(0); sequence < uint16(len(track.packetOrder)); sequence++ {
+		remember(sequence, []byte{1})
+	}
+	now = now.Add(time.Millisecond)
+	remember(0, []byte{2, 3, 4})
+	remember(uint16(len(track.packetOrder)), []byte{5})
+
+	if _, exists := track.packetCache[0]; !exists {
+		t.Fatal("refreshed sequence 0 was evicted instead of the oldest receipt")
+	}
+	if _, exists := track.packetCache[1]; exists {
+		t.Fatal("sequence 1 should be evicted as the oldest receipt")
+	}
+	if got := track.packetCachePackets.Load(); got != int64(len(track.packetOrder)) {
+		t.Fatalf("cached packets = %d, want %d", got, len(track.packetOrder))
+	}
+	if got := track.packetCachePayloadBytes.Load(); got != int64(len(track.packetOrder))+2 {
+		t.Fatalf("cached payload bytes = %d, want %d", got, len(track.packetOrder)+2)
+	}
+}
+
 // TestRetransmitWindowDrivesNACKAggregation (4.3): the NACK dedup
 // window is the same single value — a retransmit inside the window is
 // skipped as a duplicate, past it the sequence is fresh again.

@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -132,38 +133,39 @@ type operatorRTPTrial struct {
 }
 
 type operatorDecision struct {
-	Status                   string                  `json:"status"`
-	Objective                string                  `json:"objective"`
-	NextInvestigation        string                  `json:"next_investigation,omitempty"`
-	ObservedGOMAXPROCS       int                     `json:"observed_gomaxprocs"`
-	LogicalCPUs              int                     `json:"logical_cpus"`
-	CandidateGOMAXPROCS      int                     `json:"derived_gomaxprocs"`
-	CandidateQueueLimit      int                     `json:"derived_queue_limit"`
-	Hypotheses               []string                `json:"hypotheses"`
-	Rationale                string                  `json:"rationale"`
-	Baseline                 []operatorRTPTrial      `json:"baseline_trials,omitempty"`
-	Candidate                []operatorRTPTrial      `json:"candidate_trials,omitempty"`
-	SelectedTrial            *operatorRTPTrial       `json:"selected_trial,omitempty"`
-	RollbackTrial            *operatorRTPTrial       `json:"rollback_verification,omitempty"`
-	Capabilities             []operatorCapability    `json:"capabilities"`
-	Authorization            operatorAuthorization   `json:"authorization"`
-	SourceSHA256             map[string]string       `json:"source_sha256"`
-	BinarySHA256             string                  `json:"binary_sha256"`
-	MachineIdentity          string                  `json:"machine_identity_sha256"`
-	OperatingSystem          string                  `json:"operating_system"`
-	Architecture             string                  `json:"architecture"`
-	Kernel                   string                  `json:"kernel,omitempty"`
-	PhysicalMemoryBytes      uint64                  `json:"physical_memory_bytes,omitempty"`
-	PriorCycleCount          int                     `json:"prior_cycle_count"`
-	PriorCycleStatus         string                  `json:"prior_cycle_status,omitempty"`
-	PriorConfigurationReused bool                    `json:"prior_configuration_reused"`
-	ArtifactPath             string                  `json:"artifact_path,omitempty"`
-	StartedAt                time.Time               `json:"started_at_utc"`
-	FinishedAt               time.Time               `json:"finished_at_utc"`
-	Improved                 bool                    `json:"improved"`
-	RollbackVerified         bool                    `json:"rollback_verified"`
-	RollbackStatus           string                  `json:"rollback_status"`
-	ResourceAssessment       *coreResourceAssessment `json:"resource_assessment,omitempty"`
+	Status                   string                       `json:"status"`
+	Objective                string                       `json:"objective"`
+	NextInvestigation        string                       `json:"next_investigation,omitempty"`
+	ObservedGOMAXPROCS       int                          `json:"observed_gomaxprocs"`
+	LogicalCPUs              int                          `json:"logical_cpus"`
+	CandidateGOMAXPROCS      int                          `json:"derived_gomaxprocs"`
+	CandidateQueueLimit      int                          `json:"derived_queue_limit"`
+	Hypotheses               []string                     `json:"hypotheses"`
+	Rationale                string                       `json:"rationale"`
+	Baseline                 []operatorRTPTrial           `json:"baseline_trials,omitempty"`
+	Candidate                []operatorRTPTrial           `json:"candidate_trials,omitempty"`
+	SelectedTrial            *operatorRTPTrial            `json:"selected_trial,omitempty"`
+	RollbackTrial            *operatorRTPTrial            `json:"rollback_verification,omitempty"`
+	Capabilities             []operatorCapability         `json:"capabilities"`
+	Authorization            operatorAuthorization        `json:"authorization"`
+	SourceSHA256             map[string]string            `json:"source_sha256"`
+	BinarySHA256             string                       `json:"binary_sha256"`
+	MachineIdentity          string                       `json:"machine_identity_sha256"`
+	OperatingSystem          string                       `json:"operating_system"`
+	Architecture             string                       `json:"architecture"`
+	Kernel                   string                       `json:"kernel,omitempty"`
+	PhysicalMemoryBytes      uint64                       `json:"physical_memory_bytes,omitempty"`
+	PriorCycleCount          int                          `json:"prior_cycle_count"`
+	PriorCycleStatus         string                       `json:"prior_cycle_status,omitempty"`
+	PriorConfigurationReused bool                         `json:"prior_configuration_reused"`
+	ArtifactPath             string                       `json:"artifact_path,omitempty"`
+	StartedAt                time.Time                    `json:"started_at_utc"`
+	FinishedAt               time.Time                    `json:"finished_at_utc"`
+	Improved                 bool                         `json:"improved"`
+	RollbackVerified         bool                         `json:"rollback_verified"`
+	RollbackStatus           string                       `json:"rollback_status"`
+	Claims                   coreDiscoveryClaimAssessment `json:"claims"`
+	ResourceAssessment       *coreResourceAssessment      `json:"resource_assessment,omitempty"`
 }
 
 type managedMediaService struct {
@@ -773,6 +775,7 @@ func appendOperatorTrial(store, eventType string, trial operatorRTPTrial) error 
 }
 
 func persistOperatorDecision(store, outputDir string, decision operatorDecision, authorizationEventID string) error {
+	decision.Claims = assessOperatorDecisionClaims(decision)
 	name, err := operatorRandomID()
 	if err != nil {
 		return err
@@ -852,6 +855,150 @@ func validateOperatorAuthorization(scope operatorAuthorization, now time.Time) e
 		}
 	}
 	return nil
+}
+
+func assessOperatorDecisionClaims(decision operatorDecision) coreDiscoveryClaimAssessment {
+	rollbackStatus := decision.RollbackStatus
+	if rollbackStatus == "" {
+		rollbackStatus = "not_run"
+	}
+	assessment := coreDiscoveryClaimAssessment{
+		Status: "insufficient_evidence", EffectContract: "Deliver every authorized loopback RTP packet with zero queue drops, verified room isolation, and p99 latency within the configured hard limit.",
+		EffectGuarantees: []string{
+			"all sent RTP packets are received",
+			"zero queue drops",
+			"two-room isolation verified",
+			"p99 latency remains within the configured hard limit",
+			"managed process cleanup verified",
+		},
+		BestMeasuredStatus: "not_assessed", ParetoStatus: "not_assessed",
+		SearchSpaceStatus: "not_exhausted", GlobalMinimumStatus: "not_claimable",
+		RollbackStatus: rollbackStatus,
+		MeasurementBoundary: &coreMeasurementBoundary{
+			Included: []string{
+				"managed Hami-media child process CPU and heap-allocation counters",
+				"RTP delivery, queue-drop, and publisher-to-viewer latency outcomes in the loopback trial",
+			},
+			Excluded: []string{
+				"client-side computation and memory",
+				"network bytes, airtime, and external network-path costs",
+				"device energy, decoded media quality, kernel, and hardware costs",
+			},
+		},
+		MeasurementMethods: map[string]string{
+			"process_cpu_seconds": "median across repeated managed-process trials; uncertainty is median absolute deviation",
+			"heap_alloc_bytes":    "median across repeated managed-process trials; uncertainty is median absolute deviation",
+			"media_p99_ns":        "median of per-trial publisher-to-viewer p99; uncertainty is median absolute deviation",
+		},
+		Limitations: []string{
+			"Claims are limited to the listed loopback process boundary; excluded work prevents total-system efficiency claims.",
+			"The operator derives and tests a bounded candidate; it does not enumerate the relevant mechanism space.",
+			"Global minimum is not inferred from observed trials and is blocked without a verified proof over the mechanism space.",
+		},
+	}
+	if len(decision.Baseline) < 2 || len(decision.Candidate) < 2 ||
+		!operatorTrialGroupMeasured(decision.Baseline) ||
+		!operatorTrialGroupMeasured(decision.Candidate) {
+		assessment.Limitations = append(assessment.Limitations,
+			"At least two healthy matched baseline and candidate trials are required before comparative claims are assessed.")
+		return assessment
+	}
+	assessment.Status = "assessed_within_declared_boundary"
+	assessment.BestMeasuredStatus = "assessed_by_metric_within_declared_boundary"
+	assessment.ParetoStatus = "assessed_with_uncertainty_within_declared_boundary"
+	assessment.Profiles = []coreProfileClaimAssessment{
+		operatorProfileClaimAssessment(decision.Baseline, decision.Candidate),
+	}
+	return assessment
+}
+
+func operatorTrialGroupHealthy(trials []operatorRTPTrial) bool {
+	for _, trial := range trials {
+		if !operatorTrialHealthy(trial) {
+			return false
+		}
+	}
+	return true
+}
+
+func operatorTrialGroupMeasured(trials []operatorRTPTrial) bool {
+	if !operatorTrialGroupHealthy(trials) {
+		return false
+	}
+	for _, trial := range trials {
+		if trial.Elapsed <= 0 || trial.ProcessCPU <= 0 ||
+			math.IsNaN(trial.ProcessCPU) || math.IsInf(trial.ProcessCPU, 0) {
+			return false
+		}
+	}
+	return true
+}
+
+func operatorProfileClaimAssessment(
+	baseline, candidate []operatorRTPTrial,
+) coreProfileClaimAssessment {
+	metricSamples := func(trials []operatorRTPTrial) map[string][]float64 {
+		values := map[string][]float64{
+			"process_cpu_seconds": {}, "heap_alloc_bytes": {}, "media_p99_ns": {},
+		}
+		for _, trial := range trials {
+			values["process_cpu_seconds"] = append(values["process_cpu_seconds"], trial.ProcessCPU)
+			values["heap_alloc_bytes"] = append(values["heap_alloc_bytes"], float64(trial.HeapAllocBytes))
+			values["media_p99_ns"] = append(values["media_p99_ns"], float64(trial.MediaP99))
+		}
+		return values
+	}
+	baseSamples, candidateSamples := metricSamples(baseline), metricSamples(candidate)
+	methods := map[string]string{
+		"process_cpu_seconds": "median managed-process CPU seconds over repeated trials",
+		"heap_alloc_bytes":    "median managed-process heap allocations over repeated trials",
+		"media_p99_ns":        "median per-trial publisher-to-viewer p99 over repeated trials",
+	}
+	units := map[string]string{
+		"process_cpu_seconds": "s", "heap_alloc_bytes": "bytes", "media_p99_ns": "ns",
+	}
+	result := coreProfileClaimAssessment{
+		Profile:              "managed-loopback-trial",
+		BestMeasuredByMetric: make(map[string][]string),
+		CostVectors: map[string][]coreClaimCostMeasurement{
+			"baseline": {}, "candidate": {},
+		},
+	}
+	for _, metric := range []string{"process_cpu_seconds", "heap_alloc_bytes", "media_p99_ns"} {
+		baseMedian := coreMedianFloat(baseSamples[metric])
+		candidateMedian := coreMedianFloat(candidateSamples[metric])
+		dimension := "memory"
+		if metric == "process_cpu_seconds" {
+			dimension = "computation"
+		} else if metric == "media_p99_ns" {
+			dimension = "outcome"
+		}
+		result.BestMeasuredByMetric[metric] = []string{"baseline"}
+		if candidateMedian < baseMedian {
+			result.BestMeasuredByMetric[metric] = []string{"candidate"}
+		} else if candidateMedian == baseMedian {
+			result.BestMeasuredByMetric[metric] = []string{"baseline", "candidate"}
+		}
+		result.CostVectors["baseline"] = append(result.CostVectors["baseline"], coreClaimCostMeasurement{
+			Dimension: dimension, Metric: metric, Unit: units[metric],
+			Direction: "minimize", Value: baseMedian,
+			Uncertainty: coreMedianAbsoluteDeviation(baseSamples[metric], baseMedian),
+			Method:      methods[metric],
+		})
+		result.CostVectors["candidate"] = append(result.CostVectors["candidate"], coreClaimCostMeasurement{
+			Dimension: dimension, Metric: metric, Unit: units[metric],
+			Direction: "minimize", Value: candidateMedian,
+			Uncertainty: coreMedianAbsoluteDeviation(candidateSamples[metric], candidateMedian),
+			Method:      methods[metric],
+		})
+	}
+	if !coreCostVectorRobustlyDominates(result.CostVectors["candidate"], result.CostVectors["baseline"]) {
+		result.ParetoEfficientCandidates = append(result.ParetoEfficientCandidates, "baseline")
+	}
+	if !coreCostVectorRobustlyDominates(result.CostVectors["baseline"], result.CostVectors["candidate"]) {
+		result.ParetoEfficientCandidates = append(result.ParetoEfficientCandidates, "candidate")
+	}
+	return result
 }
 
 func deriveOperatorGOMAXPROCS(current, logicalCPUs int, baseline []operatorRTPTrial) int {

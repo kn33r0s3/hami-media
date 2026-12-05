@@ -98,7 +98,7 @@ const (
 	// -nack-max-queue-age) drives all three retransmit horizons: the
 	// queue age before stale RTP is dropped (forwardQueuedRTP), the
 	// NACK aggregation/dedup window (selectNACKSequences,
-	// filterUpstreamForwardable), and the per-track packet-cache
+	// claimUpstreamForwardable), and the per-track packet-cache
 	// horizon (rememberPacket evicts packets older than the window).
 	// The 512-packet ring stays as a hard cap, not a horizon: at 5 fps
 	// it would otherwise hold ~34 s of packets. The window is safe
@@ -438,6 +438,10 @@ type sfuFeedbackCounts struct {
 	FIRForwarded          uint64 `json:"fir_forwarded_upstream"`
 	PLIReceived           uint64 `json:"pli_received"`
 	FIRReceived           uint64 `json:"fir_received"`
+	REMBReceived          uint64 `json:"remb_received"`
+	BandwidthEstimateKbps int64  `json:"bandwidth_estimate_kbps"`
+	SelectedRID           string `json:"selected_rid,omitempty"`
+	RIDSwitches           uint64 `json:"rid_switches"`
 }
 
 type sfuRTPForwardingSnapshot struct {
@@ -506,6 +510,12 @@ type sfuProofResult struct {
 	CleanupVerified                bool                       `json:"cleanup_verified"`
 	ForwardingErrors               []string                   `json:"forwarding_errors"`
 	RTPQueueDrops                  uint64                     `json:"rtp_queue_drops"`
+	RTPIngressPackets              uint64                     `json:"rtp_ingress_packets"`
+	RTPIngressPayloadBytes         uint64                     `json:"rtp_ingress_payload_bytes"`
+	RTPForwardedPackets            uint64                     `json:"rtp_forwarded_packets"`
+	RTPForwardedPayloadBytes       uint64                     `json:"rtp_forwarded_payload_bytes"`
+	RTPQueueDepth                  int                        `json:"rtp_queue_depth"`
+	RTPByteCountersStatus          string                     `json:"rtp_byte_counters_status"`
 	RTPIntentionalShed             uint64                     `json:"rtp_intentional_shed"`
 	RTPQueueDropShed               uint64                     `json:"rtp_queue_drop_shed_packets"`
 	RTPWriteErrors                 uint64                     `json:"rtp_write_errors"`
@@ -5850,16 +5860,16 @@ type sfuPublishedTrack struct {
 	lastSequence            uint16
 	packetCachePackets      atomic.Int64
 	packetCachePayloadBytes atomic.Int64
-	// upstreamForwardedAt records, per RTP sequence number, when this
-	// track last forwarded a NACK for it upstream (LADDER FIX 2).
-	// Guarded by packetMu; shared by all subscriptions of the track
-	// so 375 viewers NACKing the same upstream-lost packet forward it
-	// once per sfuRetransmitWindow, not 375 times. Without this,
-	// the publisher retransmits once per forwarded NACK and each
-	// retransmit fans out to all 375 viewers — the 20x7500 run 2
-	// storm (26,281 upstream forwards, 147,485 router retransmits,
-	// p99 med 344 ms, 4,431 viewers short).
-	upstreamForwardedAt map[uint16]time.Time
+	// upstreamNACKClaims deduplicates shared upstream loss while
+	// allowing a failed RTCP write to release its claim for retry.
+	upstreamNACKClaims    map[uint16]upstreamNACKClaim
+	nextUpstreamNACKClaim uint64
+}
+
+type upstreamNACKClaim struct {
+	token     uint64
+	claimedAt time.Time
+	inFlight  bool
 }
 
 type sfuViewer struct {
@@ -5874,6 +5884,26 @@ type sfuSubscription struct {
 	key         sfuTrackKey
 	source      *sfuPublishedTrack
 	egressShard *sfuEgressShard
+	// Candidate sources and packet-continuity state are guarded by mu.
+	candidateSources    []*sfuPublishedTrack
+	adaptiveSourceMode  atomic.Bool
+	activeSource        atomic.Pointer[sfuPublishedTrack]
+	pendingRTPSource    *sfuPublishedTrack
+	pendingRTPFrame     bool
+	adaptation          *adaptiveRenditionController
+	rtpSequenceOffsets  map[sfuTrackKey]uint16
+	rtpTimestampOffsets map[sfuTrackKey]uint32
+	lastInputSequence   map[sfuTrackKey]uint16
+	hasInputSequence    map[sfuTrackKey]bool
+	lastOutputSequence  uint16
+	hasOutputSequence   bool
+	lastOutputTimestamp uint32
+	hasOutputTimestamp  bool
+	nackRoutes          map[uint16]sfuNACKRoute
+	nackRouteOrder      [sfuNACKHistoryPackets]sfuNACKRouteOrder
+	nackRouteStart      int
+	nackRouteCount      int
+	nextNACKRouteID     uint64
 	// Job 4.6: deterministic fault injection for this viewer. When
 	// set, writeRTP drops selected packets before the downtrack, so
 	// a test can lose a packet (or a frame) and watch the NACK /
@@ -5918,15 +5948,20 @@ type sfuSubscription struct {
 	nackQueue       chan queuedNACK
 	rtpQueueClosed  bool
 	// nackQueueClosed records that nackQueue was closed; guarded by mu.
-	nackQueueClosed    bool
-	rtpQueueEnqueued   atomic.Uint64
-	rtpQueueDequeued   atomic.Uint64
-	rtpQueueDropped    atomic.Uint64
-	rtpIntentionalShed atomic.Uint64
-	rtpWriteSucceeded  atomic.Uint64
-	rtpWriteFailed     atomic.Uint64
-	rtpQueueLimit      atomic.Int64
-	forwardingSample   func(time.Duration)
+	nackQueueClosed       bool
+	nackInFlight          atomic.Uint64
+	writeRTPOverride      func(*rtp.Packet) error
+	rembReceived          atomic.Uint64
+	bandwidthEstimateKbps atomic.Int64
+	ridSwitches           atomic.Uint64
+	rtpQueueEnqueued      atomic.Uint64
+	rtpQueueDequeued      atomic.Uint64
+	rtpQueueDropped       atomic.Uint64
+	rtpIntentionalShed    atomic.Uint64
+	rtpWriteSucceeded     atomic.Uint64
+	rtpWriteFailed        atomic.Uint64
+	rtpQueueLimit         atomic.Int64
+	forwardingSample      func(time.Duration)
 }
 
 type sfuRouter struct {
@@ -5993,18 +6028,32 @@ type queuedRTP struct {
 	enqueuedAt     time.Time
 	layer          packetLayer
 	ownsPacketCopy bool
+	source         *sfuPublishedTrack
+}
+
+type sfuNACKRoute struct {
+	id              uint64
+	source          *sfuPublishedTrack
+	inputSequence   uint16
+	timestampOffset uint32
+	receivedAt      time.Time
+}
+
+type sfuRoutedNACK struct {
+	outputSequence uint16
+	route          sfuNACKRoute
+}
+
+type sfuNACKRouteOrder struct {
+	sequence uint16
+	id       uint64
 }
 
 type sfuEgressJob struct {
 	packet     *rtp.Packet
 	enqueuedAt time.Time
 	layer      packetLayer
-}
-
-type sfuEgressNACKJob struct {
-	subscription *sfuSubscription
-	feedback     *rtcp.TransportLayerNack
-	enqueuedAt   time.Time
+	source     *sfuPublishedTrack
 }
 
 type sfuEgressShard struct {
@@ -6016,7 +6065,6 @@ type sfuEgressShard struct {
 	// taking the shard RLock on every egress job.
 	subscriptionsVersion atomic.Uint64
 	queue                chan sfuEgressJob
-	nackQueue            chan sfuEgressNACKJob
 	router               *sfuRouter
 	source               *sfuPublishedTrack
 	closeOnce            sync.Once
@@ -6076,12 +6124,21 @@ func (shard *sfuEgressShard) enqueue(packet *rtp.Packet, l packetLayer, enqueued
 	if packet == nil {
 		return
 	}
+	select {
+	case <-shard.closed:
+		return
+	default:
+	}
 	job := sfuEgressJob{
 		packet:     copyRTPPacketWithSharedPayload(packet),
 		enqueuedAt: enqueuedAt,
 		layer:      l,
+		source:     shard.source,
 	}
 	select {
+	case <-shard.closed:
+		releaseRTPPacketCopy(job.packet)
+		return
 	case shard.queue <- job:
 		return
 	default:
@@ -6110,53 +6167,12 @@ func (shard *sfuEgressShard) enqueue(packet *rtp.Packet, l packetLayer, enqueued
 		shard.recordQueueDrop()
 	}
 	select {
+	case <-shard.closed:
+		releaseRTPPacketCopy(job.packet)
 	case shard.queue <- job:
 	default:
 		releaseRTPPacketCopy(job.packet)
 		shard.recordQueueDrop()
-	}
-}
-
-func (shard *sfuEgressShard) enqueueNACK(subscription *sfuSubscription, feedback *rtcp.TransportLayerNack) {
-	if subscription == nil || feedback == nil {
-		return
-	}
-	// LADDER FIX 7: count NACK receipt/enqueue here, mirroring
-	// subscription.enqueueNACK. The shard path never called
-	// recordNACKReceived, so with egress shards on every viewer's
-	// NACKReceived stayed 0 even though the feedback flowed (the
-	// publisher got nack 2013 / pli 500 / fir 500 per track in run 5
-	// and the wait passed) — the final verdict check requires
-	// NACKReceived > 0, so run 5 failed on viewer-1. The missing
-	// count also made the FIX 8 retry think all 2,500 viewers were
-	// missing feedback and run 3 useless full passes (+225 s wall).
-	subscription.recordNACKReceived()
-	if !shard.router.acquireNACKBudget() {
-		subscription.recordNACKDroppedQueueFull()
-		return
-	}
-	job := sfuEgressNACKJob{
-		subscription: subscription,
-		feedback:     feedback,
-		enqueuedAt:   time.Now(),
-	}
-	select {
-	case shard.nackQueue <- job:
-		subscription.recordNACKEnqueued()
-		return
-	default:
-		select {
-		case <-shard.nackQueue:
-			shard.router.releaseNACKBudget()
-		default:
-		}
-		select {
-		case shard.nackQueue <- job:
-			subscription.recordNACKEnqueued()
-		default:
-			subscription.recordNACKDroppedStale()
-			shard.router.releaseNACKBudget()
-		}
 	}
 }
 
@@ -6168,7 +6184,14 @@ func (shard *sfuEgressShard) run() {
 	for {
 		select {
 		case <-shard.closed:
-			return
+			for {
+				select {
+				case job := <-shard.queue:
+					releaseRTPPacketCopy(job.packet)
+				default:
+					return
+				}
+			}
 		case job := <-shard.queue:
 			// Version-gated subscriber snapshot (see forwardTrack):
 			// rebuild only when the set changes, not per job.
@@ -6187,33 +6210,11 @@ func (shard *sfuEgressShard) run() {
 				cachedVersion = version
 			}
 			for _, subscription := range subscriptions {
-				// Job 4.7: the layer filter applies on the shard
-				// path too — a stepped-down viewer does not receive
-				// packets above its current max layer. (The shard
-				// queue is shared, so per-subscription queue-full
-				// strikes are a direct-path signal only; see the
-				// 4.7 evidence note.)
-				if subscription.filterLayer(job.layer) {
-					continue
-				}
-				shard.router.forwardQueuedRTP(subscription, queuedRTP{
-					packet:     job.packet,
-					enqueuedAt: job.enqueuedAt,
-					layer:      job.layer,
-				})
+				shard.router.enqueueRTPFromSourceCopy(subscription, job.source, job.packet, job.layer, job.enqueuedAt)
 			}
 			// One copy is shared across all subscriptions in the
 			// shard; release it once, after the fan-out loop.
 			releaseRTPPacketCopy(job.packet)
-		case job := <-shard.nackQueue:
-			shard.router.releaseNACKBudget()
-			if time.Since(job.enqueuedAt) > job.subscription.nackFeedbackMaxAge() {
-				job.subscription.recordNACKDroppedStale()
-				continue
-			}
-			if err := shard.router.handleNACK(job.subscription, job.feedback); err != nil {
-				shard.router.recordError(fmt.Errorf("handle viewer %s NACK on shard: %w", job.subscription.viewerID, err))
-			}
 		}
 	}
 }
@@ -6932,7 +6933,6 @@ func (r *sfuRouter) registerTrack(publisherID string, remote *webrtc.TrackRemote
 		track.egressShards[index] = &sfuEgressShard{
 			subscriptions: make(map[string]*sfuSubscription),
 			queue:         make(chan sfuEgressJob, queueCapacityOrDefault(r.egressQueueCapacity, sfuEgressShardQueueSize)),
-			nackQueue:     make(chan sfuEgressNACKJob, nackQueueSize*32),
 			router:        r,
 			source:        track,
 			closed:        make(chan struct{}),
@@ -6953,6 +6953,27 @@ func (r *sfuRouter) registerTrack(publisherID string, remote *webrtc.TrackRemote
 		return fmt.Errorf("publisher track %q is already registered", key.TrackID)
 	}
 	r.tracks[key] = track
+	if kind == "video" {
+		if _, recognized := sfuRenditionRank(key.Layer); recognized {
+			for viewerID, viewer := range r.viewers {
+				for _, subscription := range viewer.subscriptions {
+					if subscription.key.PublisherID != publisherID ||
+						subscription.key.TrackID != key.TrackID ||
+						!subscription.h264Video {
+						continue
+					}
+					if !subscription.addAdaptiveSource(track) {
+						continue
+					}
+					track.subscribers[viewerID] = subscription
+					track.subscribersVersion.Add(1)
+					for _, shard := range track.egressShards {
+						shard.add(subscription)
+					}
+				}
+			}
+		}
+	}
 	r.mu.Unlock()
 
 	// Start workers only after successful registration so rejected tracks do
@@ -7069,29 +7090,66 @@ func (r *sfuRouter) subscribe(viewerID string, key sfuTrackKey) error {
 		r.mu.Unlock()
 		return fmt.Errorf("add viewer downtrack: %w", err)
 	}
+	candidateSources := []*sfuPublishedTrack{source}
+	if source.kind == "video" {
+		if _, known := sfuRenditionRank(source.key.Layer); known {
+			candidateSources = candidateSources[:0]
+			for candidateKey, candidate := range r.tracks {
+				if candidateKey.PublisherID == key.PublisherID &&
+					candidateKey.TrackID == key.TrackID &&
+					candidate.kind == "video" {
+					if _, recognized := sfuRenditionRank(candidateKey.Layer); recognized {
+						candidateSources = append(candidateSources, candidate)
+					}
+				}
+			}
+		}
+	}
+	sort.Slice(candidateSources, func(i, j int) bool {
+		left, _ := sfuRenditionRank(candidateSources[i].key.Layer)
+		right, _ := sfuRenditionRank(candidateSources[j].key.Layer)
+		return left < right
+	})
 	subscription := &sfuSubscription{
-		viewerID:        viewerID,
-		key:             key,
-		source:          source,
-		router:          r,
-		h264Video:       source.remote.Codec().MimeType == webrtc.MimeTypeH264,
-		viewerPeer:      viewer.peer,
-		downTrack:       downTrack,
-		sender:          sender,
-		active:          true,
-		retransmittedAt: make(map[uint16]time.Time),
-		rtpQueue:        make(chan queuedRTP, queueCapacityOrDefault(r.rtpQueueCapacity, sfuRTPQueueSize)),
-		nackQueue:       make(chan queuedNACK, nackQueueSize),
+		viewerID:         viewerID,
+		key:              key,
+		source:           source,
+		candidateSources: candidateSources,
+		router:           r,
+		h264Video:        source.remote.Codec().MimeType == webrtc.MimeTypeH264,
+		viewerPeer:       viewer.peer,
+		downTrack:        downTrack,
+		sender:           sender,
+		active:           true,
+		retransmittedAt:  make(map[uint16]time.Time),
+		rtpQueue:         make(chan queuedRTP, queueCapacityOrDefault(r.rtpQueueCapacity, sfuRTPQueueSize)),
+		nackQueue:        make(chan queuedNACK, nackQueueSize),
+	}
+	if len(candidateSources) > 1 {
+		subscription.adaptiveSourceMode.Store(true)
+		subscription.activeSource.Store(source)
+		subscription.adaptation = newAdaptiveRenditionController(source.key.Layer)
+		subscription.rtpSequenceOffsets = make(map[sfuTrackKey]uint16, len(candidateSources))
+		subscription.rtpTimestampOffsets = make(map[sfuTrackKey]uint32, len(candidateSources))
+		subscription.lastInputSequence = make(map[sfuTrackKey]uint16, len(candidateSources))
+		subscription.hasInputSequence = make(map[sfuTrackKey]bool, len(candidateSources))
 	}
 	if r.forwardingSample != nil {
 		subscription.forwardingSample = func(elapsed time.Duration) {
 			r.forwardingSample(viewerID, elapsed)
 		}
 	}
-	if len(source.egressShards) > 0 {
-		shardIndex := egressShardIndex(viewerID, len(source.egressShards))
-		subscription.egressShard = source.egressShards[shardIndex]
-		subscription.egressShard.add(subscription)
+	for _, candidate := range candidateSources {
+		candidate.subscribers[viewerID] = subscription
+		candidate.subscribersVersion.Add(1)
+		if len(candidate.egressShards) > 0 {
+			shardIndex := egressShardIndex(viewerID, len(candidate.egressShards))
+			shard := candidate.egressShards[shardIndex]
+			shard.add(subscription)
+			if candidate == source {
+				subscription.egressShard = shard
+			}
+		}
 	}
 	// Job 4.6: attach this viewer's fault injector, if one was
 	// installed with SetFaultInjector (or via sfuProofConfig).
@@ -7101,14 +7159,10 @@ func (r *sfuRouter) subscribe(viewerID string, key sfuTrackKey) error {
 	// Job 4.7: a new viewer starts at the top layer.
 	subscription.setMaxLayer(layerDelta)
 	viewer.subscriptions[key] = subscription
-	source.subscribers[viewerID] = subscription
-	source.subscribersVersion.Add(1)
 	r.mu.Unlock()
 
 	go r.forwardFeedback(subscription)
-	if subscription.egressShard == nil {
-		go r.nackWorker(subscription)
-	}
+	go r.nackWorker(subscription)
 	return nil
 }
 
@@ -7129,11 +7183,11 @@ func (r *sfuRouter) unsubscribe(viewerID string, key sfuTrackKey) error {
 		return fmt.Errorf("viewer %q is not subscribed to track %q", viewerID, key.TrackID)
 	}
 	delete(viewer.subscriptions, key)
-	if source := r.tracks[key]; source != nil {
+	for _, source := range subscription.sourceSnapshot() {
 		delete(source.subscribers, viewerID)
 		source.subscribersVersion.Add(1)
-		if subscription.egressShard != nil {
-			subscription.egressShard.remove(viewerID)
+		for _, shard := range source.egressShards {
+			shard.remove(viewerID)
 		}
 	}
 	r.mu.Unlock()
@@ -7168,9 +7222,13 @@ func (r *sfuRouter) unregisterTrackIfCurrent(key sfuTrackKey, expected *sfuPubli
 		delete(viewer.allowed, key)
 	}
 	for viewerID, subscription := range source.subscribers {
-		subscriptions = append(subscriptions, subscription)
-		if viewer := r.viewers[viewerID]; viewer != nil {
-			delete(viewer.subscriptions, key)
+		now := time.Now()
+		remaining := subscription.removeCandidateSource(source, now)
+		if remaining == 0 {
+			subscriptions = append(subscriptions, subscription)
+			if viewer := r.viewers[viewerID]; viewer != nil {
+				delete(viewer.subscriptions, subscription.key)
+			}
 		}
 	}
 	source.subscribers = make(map[string]*sfuSubscription)
@@ -7210,11 +7268,14 @@ func (r *sfuRouter) removeViewer(viewerID string) error {
 	delete(r.viewers, viewerID)
 	delete(r.faultInjectors, viewerID)
 	subscriptions := make([]*sfuSubscription, 0, len(viewer.subscriptions))
-	for key, subscription := range viewer.subscriptions {
+	for _, subscription := range viewer.subscriptions {
 		subscriptions = append(subscriptions, subscription)
-		if source := r.tracks[key]; source != nil {
+		for _, source := range subscription.sourceSnapshot() {
 			delete(source.subscribers, viewerID)
 			source.subscribersVersion.Add(1)
+			for _, shard := range source.egressShards {
+				shard.remove(viewerID)
+			}
 		}
 	}
 	viewer.subscriptions = make(map[sfuTrackKey]*sfuSubscription)
@@ -7373,6 +7434,12 @@ type m7hRemoteSFUStats struct {
 	ForwardingByViewer          map[string]sfuRTPForwardingSnapshot `json:"forwarding_by_viewer"`
 	ICECandidatePairsByViewer   map[string]string                   `json:"ice_candidate_pairs_by_viewer,omitempty"`
 	RTPQueueDrops               uint64                              `json:"rtp_queue_drops"`
+	RTPIngressPackets           uint64                              `json:"rtp_ingress_packets"`
+	RTPIngressPayloadBytes      uint64                              `json:"rtp_ingress_payload_bytes"`
+	RTPForwardedPackets         uint64                              `json:"rtp_forwarded_packets"`
+	RTPForwardedPayloadBytes    uint64                              `json:"rtp_forwarded_payload_bytes"`
+	RTPQueueDepth               int                                 `json:"rtp_queue_depth"`
+	RTPByteCountersAvailable    bool                                `json:"rtp_byte_counters_available"`
 	RTPIntentionalShed          uint64                              `json:"rtp_intentional_shed"`
 	RTPWriteErrors              uint64                              `json:"rtp_write_errors"`
 	RTPKeyframeRecoverySamples  uint64                              `json:"rtp_keyframe_recovery_samples"`
@@ -9620,11 +9687,18 @@ func (server *m7hRemoteSFUServer) handleStats(token string) http.HandlerFunc {
 				}
 			}
 		}
+		forwardingMetrics := server.router.forwardingStats()
 		stats := m7hRemoteSFUStats{
 			FeedbackByViewer:            feedback,
 			ForwardingByViewer:          forwarding,
 			ICECandidatePairsByViewer:   candidatePairs,
 			RTPQueueDrops:               server.router.rtpQueueDropped.Load(),
+			RTPIngressPackets:           forwardingMetrics.RTPIngressPackets,
+			RTPIngressPayloadBytes:      forwardingMetrics.RTPIngressPayloadBytes,
+			RTPForwardedPackets:         forwardingMetrics.RTPForwardedPackets,
+			RTPForwardedPayloadBytes:    forwardingMetrics.RTPForwardedPayloadBytes,
+			RTPQueueDepth:               forwardingMetrics.RTPQueueDepth,
+			RTPByteCountersAvailable:    true,
 			RTPIntentionalShed:          server.router.rtpIntentionalShed.Load(),
 			RTPWriteErrors:              server.router.rtpDropped.Load(),
 			RTPKeyframeRecoverySamples:  server.router.rtpRecoverySamples.Load(),
@@ -10265,6 +10339,58 @@ drain:
 	return evicted
 }
 
+func (r *sfuRouter) enqueueRTP(subscription *sfuSubscription, packet *rtp.Packet, layer packetLayer, enqueuedAt time.Time) {
+	r.enqueueRTPFromSource(subscription, nil, packet, layer, enqueuedAt)
+}
+
+func (r *sfuRouter) enqueueRTPFromSource(
+	subscription *sfuSubscription,
+	source *sfuPublishedTrack,
+	packet *rtp.Packet,
+	layer packetLayer,
+	enqueuedAt time.Time,
+) {
+	r.enqueueRTPFromSourceWithCopy(subscription, source, packet, layer, enqueuedAt, false)
+}
+
+func (r *sfuRouter) enqueueRTPFromSourceCopy(
+	subscription *sfuSubscription,
+	source *sfuPublishedTrack,
+	packet *rtp.Packet,
+	layer packetLayer,
+	enqueuedAt time.Time,
+) {
+	r.enqueueRTPFromSourceWithCopy(subscription, source, packet, layer, enqueuedAt, true)
+}
+
+func (r *sfuRouter) enqueueRTPFromSourceWithCopy(
+	subscription *sfuSubscription,
+	source *sfuPublishedTrack,
+	packet *rtp.Packet,
+	layer packetLayer,
+	enqueuedAt time.Time,
+	forceCopy bool,
+) {
+	if subscription == nil || subscription.filterLayer(layer) {
+		return
+	}
+	dropped, err := subscription.enqueueRTPFromSourceWithCopy(source, packet, layer, enqueuedAt, forceCopy)
+	if dropped {
+		r.rtpQueueDropped.Add(1)
+		r.rtpQueueDropShed.Add(1)
+		r.recordRTPIntentionalShed(subscription)
+		r.requestRecoveryKeyframe(subscription)
+		subscription.recordQueueFullDrop()
+	} else {
+		subscription.recordSuccessfulEnqueue()
+	}
+	if err != nil && subscription.isActive() {
+		r.rtpDropped.Add(1)
+		r.recordError(fmt.Errorf("forward track %s to viewer %s: %w",
+			subscription.key.TrackID, subscription.viewerID, err))
+	}
+}
+
 func (r *sfuRouter) forwardTrack(source *sfuPublishedTrack) {
 	// The track codec never changes; classify every packet against it.
 	codec := source.remote.Codec().RTPCodecCapability.MimeType
@@ -10360,28 +10486,7 @@ func (r *sfuRouter) forwardTrack(source *sfuPublishedTrack) {
 				cachedVersion = version
 			}
 			for _, subscription := range subscriptions {
-				// Job 4.7: a stepped-down viewer does not receive
-				// packets above its current max layer.
-				if subscription.filterLayer(l) {
-					continue
-				}
-				dropped, err := subscription.enqueueRTP(packet, l, now)
-				if dropped {
-					r.rtpQueueDropped.Add(1)
-					r.rtpQueueDropShed.Add(1)
-					r.recordRTPIntentionalShed(subscription)
-					r.requestRecoveryKeyframe(subscription)
-					// Job 4.7: consecutive queue-full drops step
-					// the viewer down a layer, then drop it.
-					subscription.recordQueueFullDrop()
-				} else {
-					subscription.recordSuccessfulEnqueue()
-				}
-				if err != nil && subscription.isActive() {
-					r.rtpDropped.Add(1)
-					r.recordError(fmt.Errorf("forward track %s to viewer %s: %w",
-						source.key.TrackID, subscription.viewerID, err))
-				}
+				r.enqueueRTPFromSource(subscription, source, packet, l, now)
 			}
 		}
 	}
@@ -10416,6 +10521,7 @@ func (t *sfuPublishedTrack) rememberPacket(packet *rtp.Packet, l packetLayer) {
 			t.packetReceivedAt = make(map[uint16]time.Time)
 		}
 		t.packetReceivedAt[sequence] = now
+		t.movePacketToReceiptTail(sequence)
 		return
 	}
 	if t.packetCount == len(t.packetOrder) {
@@ -10438,6 +10544,25 @@ func (t *sfuPublishedTrack) rememberPacket(packet *rtp.Packet, l packetLayer) {
 	t.packetReceivedAt[sequence] = now
 	t.packetCachePackets.Add(1)
 	t.packetCachePayloadBytes.Add(int64(len(packet.Payload)))
+}
+
+// movePacketToReceiptTail keeps packetOrder aligned with packetReceivedAt
+// when a sequence is refreshed. Callers must hold packetMu.
+func (t *sfuPublishedTrack) movePacketToReceiptTail(sequence uint16) {
+	for offset := 0; offset < t.packetCount; offset++ {
+		index := (t.packetStart + offset) % len(t.packetOrder)
+		if t.packetOrder[index] != sequence {
+			continue
+		}
+		for current := offset; current < t.packetCount-1; current++ {
+			index := (t.packetStart + current) % len(t.packetOrder)
+			next := (t.packetStart + current + 1) % len(t.packetOrder)
+			t.packetOrder[index] = t.packetOrder[next]
+		}
+		tail := (t.packetStart + t.packetCount - 1) % len(t.packetOrder)
+		t.packetOrder[tail] = sequence
+		return
+	}
 }
 
 // packetClockNow returns the track's receipt clock (time.Now unless a
@@ -10501,40 +10626,103 @@ func (t *sfuPublishedTrack) cachedPackets(sequences []uint16) ([]*rtp.Packet, []
 	return packets, missing
 }
 
-// filterUpstreamForwardable returns the subset of sequences not forwarded
-// upstream within sfuRetransmitWindow, recording this forward for the
-// returned ones. LADDER FIX 2: the missing sequences of one track are a
-// per-track fact — every viewer NACKs the same upstream-lost packets —
-// so one upstream request per sequence per window suffices. Without
-// this, 375 viewers forward the same sequences and the publisher
-// retransmits each one ~375 times; every retransmit fans out to all
-// 375 viewers, which is the 20x7500 run 2 storm. Probes (never-sent
-// sequences ahead of latest) are NOT passed through here — handleNACK
-// forwards those from every subscription, preserving the feedback
-// wait's "exactly 250/track forwarded NACKs, every probe present".
-// Guarded by packetMu; prunes stale entries like selectNACKSequences
-// prunes retransmittedAt. The map is created lazily: tracks built
-// before this change (and unit-test tracks) start with a nil map.
-func (t *sfuPublishedTrack) filterUpstreamForwardable(sequences []uint16, now time.Time) []uint16 {
+// claimUpstreamForwardable reserves missing sequences until their RTCP
+// write succeeds or the caller releases the claim. Probes are not claimed.
+func (t *sfuPublishedTrack) claimUpstreamForwardable(sequences []uint16, now time.Time) ([]uint16, uint64) {
 	t.packetMu.Lock()
 	defer t.packetMu.Unlock()
-	if t.upstreamForwardedAt == nil {
-		t.upstreamForwardedAt = make(map[uint16]time.Time)
+	if t.upstreamNACKClaims == nil {
+		t.upstreamNACKClaims = make(map[uint16]upstreamNACKClaim)
 	}
-	for sequence, forwarded := range t.upstreamForwardedAt {
-		if now.Sub(forwarded) > sfuRetransmitWindow {
-			delete(t.upstreamForwardedAt, sequence)
+	for sequence, claim := range t.upstreamNACKClaims {
+		if !claim.inFlight && now.Sub(claim.claimedAt) > sfuRetransmitWindow {
+			delete(t.upstreamNACKClaims, sequence)
 		}
 	}
-	out := sequences[:0]
+	t.nextUpstreamNACKClaim++
+	if t.nextUpstreamNACKClaim == 0 {
+		t.nextUpstreamNACKClaim++
+	}
+	token := t.nextUpstreamNACKClaim
+	out := make([]uint16, 0, len(sequences))
 	for _, sequence := range sequences {
-		if forwarded, exists := t.upstreamForwardedAt[sequence]; exists && now.Sub(forwarded) <= sfuRetransmitWindow {
+		if _, exists := t.upstreamNACKClaims[sequence]; exists {
 			continue
 		}
-		t.upstreamForwardedAt[sequence] = now
+		t.upstreamNACKClaims[sequence] = upstreamNACKClaim{
+			token:     token,
+			claimedAt: now,
+			inFlight:  true,
+		}
 		out = append(out, sequence)
 	}
-	return out
+	if len(out) == 0 {
+		return out, 0
+	}
+	return out, token
+}
+
+func (t *sfuPublishedTrack) commitUpstreamNACKClaims(sequences []uint16, token uint64, now time.Time) {
+	t.packetMu.Lock()
+	defer t.packetMu.Unlock()
+	for _, sequence := range sequences {
+		claim, exists := t.upstreamNACKClaims[sequence]
+		if exists && claim.token == token && claim.inFlight {
+			claim.claimedAt = now
+			claim.inFlight = false
+			t.upstreamNACKClaims[sequence] = claim
+		}
+	}
+}
+
+func (t *sfuPublishedTrack) releaseUpstreamNACKClaims(sequences []uint16, token uint64) {
+	if token == 0 {
+		return
+	}
+	t.packetMu.Lock()
+	defer t.packetMu.Unlock()
+	for _, sequence := range sequences {
+		claim, exists := t.upstreamNACKClaims[sequence]
+		if exists && claim.token == token && claim.inFlight {
+			delete(t.upstreamNACKClaims, sequence)
+		}
+	}
+}
+
+func nackPairSequences(pairs []rtcp.NackPair) []uint16 {
+	sequences := make([]uint16, 0, len(pairs))
+	for _, pair := range pairs {
+		sequences = append(sequences, pair.PacketID)
+		for bit := uint(0); bit < 16; bit++ {
+			if pair.LostPackets&(1<<bit) != 0 {
+				sequences = append(sequences, pair.PacketID+uint16(bit)+1)
+			}
+		}
+	}
+	return sequences
+}
+
+func (t *sfuPublishedTrack) forwardNACKs(
+	senderSSRC, mediaSSRC uint32,
+	probes, lost []uint16,
+	now func() time.Time,
+	writeRTCP func([]rtcp.Packet) error,
+) (bool, error) {
+	claimed, token := t.claimUpstreamForwardable(lost, now())
+	defer t.releaseUpstreamNACKClaims(claimed, token)
+	sequences := append(append([]uint16(nil), probes...), claimed...)
+	packets := makeNACKRTCPPackets(senderSSRC, mediaSSRC, sequences)
+	forwarded := false
+	for _, packet := range packets {
+		if err := writeRTCP([]rtcp.Packet{packet}); err != nil {
+			return forwarded, err
+		}
+		forwarded = true
+		if nack, ok := packet.(*rtcp.TransportLayerNack); ok {
+			t.commitUpstreamNACKClaims(nackPairSequences(nack.Nacks), token, now())
+		}
+	}
+	return forwarded, nil
 }
 
 // rtpPacketCopyPool reuses packet structs when a queue needs isolated
@@ -10613,21 +10801,33 @@ func (t *sfuPublishedTrack) latestSequence() uint16 {
 
 func (s *sfuSubscription) writeRTP(packet *rtp.Packet) (bool, error) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	if !s.active {
+		s.mu.RUnlock()
 		return false, nil
 	}
+	injector := s.faultInjector
+	writer := s.writeRTPOverride
+	downTrack := s.downTrack
+	s.mu.RUnlock()
 	// Job 4.6: the fault-injection seam. Both originals (via
 	// forwardQueuedRTP) and retransmits (via handleNACK) pass through
 	// writeRTP, so one check covers both. A dropped packet reports
 	// unsent with no error, exactly as a network loss would.
-	if s.faultInjector != nil && s.faultInjector.shouldDrop(packet) {
+	if injector != nil && injector.shouldDrop(packet) {
 		return false, nil
 	}
-	if s.faultInjector != nil {
-		s.faultInjector.delayWrite()
+	if injector != nil {
+		injector.delayWrite()
 	}
-	if err := s.downTrack.WriteRTP(packet); err != nil {
+	var err error
+	if writer != nil {
+		err = writer(packet)
+	} else if downTrack == nil {
+		err = errors.New("viewer downtrack is not initialized")
+	} else {
+		err = downTrack.WriteRTP(packet)
+	}
+	if err != nil {
 		s.rtpWriteFailed.Add(1)
 		return false, err
 	}
@@ -10635,20 +10835,421 @@ func (s *sfuSubscription) writeRTP(packet *rtp.Packet) (bool, error) {
 	return true, nil
 }
 
-func (s *sfuSubscription) enqueueRTP(packet *rtp.Packet, l packetLayer, enqueuedAt time.Time) (bool, error) {
-	if packet == nil {
-		return false, errors.New("RTP packet is required")
+func (s *sfuSubscription) currentSource() *sfuPublishedTrack {
+	if s.adaptiveSourceMode.Load() {
+		return s.activeSource.Load()
+	}
+	return s.source
+}
+
+func (s *sfuSubscription) addAdaptiveSource(source *sfuPublishedTrack) bool {
+	if source == nil {
+		return false
+	}
+	if _, recognized := sfuRenditionRank(source.key.Layer); !recognized {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, candidate := range s.candidateSources {
+		if candidate == source {
+			return false
+		}
+	}
+	active := s.activeSource.Load()
+	activeAvailable := false
+	for _, candidate := range s.candidateSources {
+		if candidate == active {
+			activeAvailable = true
+			break
+		}
+	}
+	if !activeAvailable {
+		if len(s.candidateSources) > 0 {
+			active = s.candidateSources[0]
+		} else {
+			active = source
+		}
+	}
+	if _, recognized := sfuRenditionRank(active.key.Layer); !recognized {
+		return false
+	}
+	s.candidateSources = append(s.candidateSources, source)
+	sort.Slice(s.candidateSources, func(i, j int) bool {
+		left, _ := sfuRenditionRank(s.candidateSources[i].key.Layer)
+		right, _ := sfuRenditionRank(s.candidateSources[j].key.Layer)
+		return left < right
+	})
+	if !s.adaptiveSourceMode.Load() {
+		s.activeSource.Store(active)
+		s.adaptation = newAdaptiveRenditionController(active.key.Layer)
+	} else if s.activeSource.Load() == nil {
+		s.activeSource.Store(active)
+		if s.adaptation == nil {
+			s.adaptation = newAdaptiveRenditionController(active.key.Layer)
+		}
+	}
+	if s.rtpSequenceOffsets == nil {
+		s.rtpSequenceOffsets = make(map[sfuTrackKey]uint16, len(s.candidateSources))
+	}
+	if s.rtpTimestampOffsets == nil {
+		s.rtpTimestampOffsets = make(map[sfuTrackKey]uint32, len(s.candidateSources))
+	}
+	if s.lastInputSequence == nil {
+		s.lastInputSequence = make(map[sfuTrackKey]uint16, len(s.candidateSources))
+	}
+	if s.hasInputSequence == nil {
+		s.hasInputSequence = make(map[sfuTrackKey]bool, len(s.candidateSources))
+	}
+	s.adaptiveSourceMode.Store(true)
+	return true
+}
+
+func (s *sfuSubscription) sourceSnapshot() []*sfuPublishedTrack {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]*sfuPublishedTrack(nil), s.candidateSources...)
+}
+
+func (s *sfuSubscription) removeCandidateSource(source *sfuPublishedTrack, now time.Time) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pendingRTPSource == source {
+		s.pendingRTPSource = nil
+		s.pendingRTPFrame = false
+	}
+	for index, candidate := range s.candidateSources {
+		if candidate != source {
+			continue
+		}
+		copy(s.candidateSources[index:], s.candidateSources[index+1:])
+		s.candidateSources[len(s.candidateSources)-1] = nil
+		s.candidateSources = s.candidateSources[:len(s.candidateSources)-1]
+		break
+	}
+	removedActive := s.adaptiveSourceMode.Load() && s.activeSource.Load() == source
+	if !removedActive {
+		return len(s.candidateSources)
+	}
+	s.activeSource.Store(nil)
+	if len(s.candidateSources) == 0 {
+		return 0
+	}
+	removedRank, _ := sfuRenditionRank(source.key.Layer)
+	var fallback *sfuPublishedTrack
+	fallbackRank := -1
+	for _, candidate := range s.candidateSources {
+		rank, ok := sfuRenditionRank(candidate.key.Layer)
+		if !ok {
+			continue
+		}
+		if rank < removedRank && rank > fallbackRank {
+			fallback, fallbackRank = candidate, rank
+		}
+	}
+	if fallback == nil {
+		for _, candidate := range s.candidateSources {
+			rank, ok := sfuRenditionRank(candidate.key.Layer)
+			if ok && rank > fallbackRank {
+				fallback, fallbackRank = candidate, rank
+			}
+		}
+	}
+	if fallback != nil && len(fallback.egressShards) > 0 {
+		s.egressShard = fallback.egressShards[egressShardIndex(s.viewerID, len(fallback.egressShards))]
+	}
+	if fallback != nil && s.adaptation != nil {
+		s.adaptation.forceTarget(fallback.key.Layer, now)
+	}
+	return len(s.candidateSources)
+}
+
+func (s *sfuSubscription) acceptSourcePacket(source *sfuPublishedTrack, packet *rtp.Packet, now time.Time) bool {
+	if !s.adaptiveSourceMode.Load() {
+		return source == nil || source == s.source
+	}
+	if source == s.activeSource.Load() {
+		return true
+	}
+	if packet == nil || !isH264IDRStart(packet.Payload) || s.adaptation == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if source == s.activeSource.Load() {
+		return true
+	}
+	candidate := false
+	for _, available := range s.candidateSources {
+		if available == source {
+			candidate = true
+			break
+		}
+	}
+	if !candidate || !s.adaptation.applyAtKeyframe(source.key.Layer, now) {
+		return false
+	}
+	if s.rtpSequenceOffsets == nil {
+		s.rtpSequenceOffsets = make(map[sfuTrackKey]uint16)
+	}
+	if s.rtpTimestampOffsets == nil {
+		s.rtpTimestampOffsets = make(map[sfuTrackKey]uint32)
+	}
+	if s.lastInputSequence == nil {
+		s.lastInputSequence = make(map[sfuTrackKey]uint16)
+	}
+	if s.hasInputSequence == nil {
+		s.hasInputSequence = make(map[sfuTrackKey]bool)
+	}
+	if s.hasOutputSequence {
+		s.rtpSequenceOffsets[source.key] = s.lastOutputSequence + 1 - packet.SequenceNumber
+	}
+	if s.hasOutputTimestamp {
+		s.rtpTimestampOffsets[source.key] = s.lastOutputTimestamp + sourceFrameDurationTicks(source) - packet.Timestamp
+	}
+	delete(s.hasInputSequence, source.key)
+	s.activeSource.Store(source)
+	if len(source.egressShards) > 0 {
+		s.egressShard = source.egressShards[egressShardIndex(s.viewerID, len(source.egressShards))]
+	}
+	s.pendingRTPSource = nil
+	s.pendingRTPFrame = false
+	s.ridSwitches.Add(1)
+	return true
+}
+
+func (s *sfuSubscription) prepareAdaptivePacket(
+	source *sfuPublishedTrack,
+	packet *rtp.Packet,
+	inputSequence uint16,
+	now time.Time,
+) bool {
+	if !s.adaptiveSourceMode.Load() {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if source == nil || packet == nil || s.activeSource.Load() != source {
+		return false
+	}
+	if s.rtpSequenceOffsets == nil {
+		s.rtpSequenceOffsets = make(map[sfuTrackKey]uint16)
+	}
+	if s.rtpTimestampOffsets == nil {
+		s.rtpTimestampOffsets = make(map[sfuTrackKey]uint32)
+	}
+	if s.lastInputSequence == nil {
+		s.lastInputSequence = make(map[sfuTrackKey]uint16)
+	}
+	if s.hasInputSequence == nil {
+		s.hasInputSequence = make(map[sfuTrackKey]bool)
+	}
+	sequenceOffset := s.rtpSequenceOffsets[source.key]
+	timestampOffset := s.rtpTimestampOffsets[source.key]
+	if previous, exists := s.lastInputSequence[source.key]; exists && s.hasInputSequence[source.key] {
+		gap := int16(inputSequence - previous)
+		if gap > 1 && gap <= int16(len(s.nackRouteOrder)) {
+			for missing := previous + 1; missing != inputSequence; missing++ {
+				s.rememberNACKRouteLocked(missing+sequenceOffset, source, missing, timestampOffset, now)
+			}
+		}
+	}
+	packet.SequenceNumber += sequenceOffset
+	packet.Timestamp += timestampOffset
+	s.rememberNACKRouteLocked(packet.SequenceNumber, source, inputSequence, timestampOffset, now)
+	return true
+}
+
+func (s *sfuSubscription) recordAdaptiveOutput(
+	source *sfuPublishedTrack,
+	inputSequence uint16,
+	packet *rtp.Packet,
+) {
+	if !s.adaptiveSourceMode.Load() || packet == nil {
+		return
+	}
+	s.mu.Lock()
+	if source != nil {
+		if s.lastInputSequence == nil {
+			s.lastInputSequence = make(map[sfuTrackKey]uint16)
+		}
+		if s.hasInputSequence == nil {
+			s.hasInputSequence = make(map[sfuTrackKey]bool)
+		}
+		s.lastInputSequence[source.key] = inputSequence
+		s.hasInputSequence[source.key] = true
+	}
+	s.lastOutputSequence = packet.SequenceNumber
+	s.hasOutputSequence = true
+	s.lastOutputTimestamp = packet.Timestamp
+	s.hasOutputTimestamp = true
+	s.mu.Unlock()
+}
+
+func sourceFrameDurationTicks(source *sfuPublishedTrack) uint32 {
+	fps := 30
+	if profile, ok := defaultProfileConfig().profile(source.key.Layer); ok && profile.FPS > 0 {
+		fps = profile.FPS
+	}
+	clockRate := uint32(90000)
+	if source.remote != nil && source.remote.Codec().RTPCodecCapability.ClockRate > 0 {
+		clockRate = source.remote.Codec().RTPCodecCapability.ClockRate
+	}
+	return clockRate / uint32(fps)
+}
+
+func (s *sfuSubscription) pruneNACKRoutesLocked(now time.Time) {
+	for s.nackRouteCount > 0 {
+		entry := s.nackRouteOrder[s.nackRouteStart]
+		route, exists := s.nackRoutes[entry.sequence]
+		if exists && route.id == entry.id && now.Sub(route.receivedAt) <= sfuRetransmitWindow {
+			return
+		}
+		if exists && route.id == entry.id {
+			delete(s.nackRoutes, entry.sequence)
+		}
+		s.nackRouteStart = (s.nackRouteStart + 1) % len(s.nackRouteOrder)
+		s.nackRouteCount--
+	}
+}
+
+func (s *sfuSubscription) rememberNACKRouteLocked(
+	outputSequence uint16,
+	source *sfuPublishedTrack,
+	inputSequence uint16,
+	timestampOffset uint32,
+	now time.Time,
+) {
+	s.pruneNACKRoutesLocked(now)
+	if s.nackRoutes == nil {
+		s.nackRoutes = make(map[uint16]sfuNACKRoute, len(s.nackRouteOrder))
+	}
+	if s.nackRouteCount == len(s.nackRouteOrder) {
+		oldest := s.nackRouteOrder[s.nackRouteStart]
+		if route, exists := s.nackRoutes[oldest.sequence]; exists && route.id == oldest.id {
+			delete(s.nackRoutes, oldest.sequence)
+		}
+		s.nackRouteStart = (s.nackRouteStart + 1) % len(s.nackRouteOrder)
+		s.nackRouteCount--
+	}
+	s.nextNACKRouteID++
+	if s.nextNACKRouteID == 0 {
+		s.nextNACKRouteID++
+	}
+	entry := sfuNACKRouteOrder{sequence: outputSequence, id: s.nextNACKRouteID}
+	index := (s.nackRouteStart + s.nackRouteCount) % len(s.nackRouteOrder)
+	s.nackRouteOrder[index] = entry
+	s.nackRouteCount++
+	s.nackRoutes[outputSequence] = sfuNACKRoute{
+		id:              entry.id,
+		source:          source,
+		inputSequence:   inputSequence,
+		timestampOffset: timestampOffset,
+		receivedAt:      now,
+	}
+}
+
+func (s *sfuSubscription) routeNACKSequence(sequence uint16, latest uint16, now time.Time) (sfuNACKRoute, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.adaptiveSourceMode.Load() {
+		if s.source == nil {
+			return sfuNACKRoute{}, false
+		}
+		return sfuNACKRoute{source: s.source, inputSequence: sequence}, true
+	}
+	s.pruneNACKRoutesLocked(now)
+	if route, exists := s.nackRoutes[sequence]; exists {
+		return route, true
+	}
+	if !s.hasOutputSequence || int16(sequence-latest) <= 0 {
+		return sfuNACKRoute{}, false
+	}
+	source := s.activeSource.Load()
+	if source == nil {
+		return sfuNACKRoute{}, false
+	}
+	offset := s.rtpSequenceOffsets[source.key]
+	return sfuNACKRoute{
+		source:        source,
+		inputSequence: sequence - offset,
+	}, true
+}
+
+func (s *sfuSubscription) latestOutputSequence() uint16 {
+	if !s.adaptiveSourceMode.Load() {
+		if source := s.currentSource(); source != nil {
+			return source.latestSequence()
+		}
+		return 0
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.lastOutputSequence
+}
+
+func (s *sfuSubscription) enqueueRTP(packet *rtp.Packet, l packetLayer, enqueuedAt time.Time) (bool, error) {
+	return s.enqueueRTPFromSource(s.currentSource(), packet, l, enqueuedAt)
+}
+
+func (s *sfuSubscription) enqueueRTPFromSource(
+	source *sfuPublishedTrack,
+	packet *rtp.Packet,
+	l packetLayer,
+	enqueuedAt time.Time,
+) (bool, error) {
+	return s.enqueueRTPFromSourceWithCopy(source, packet, l, enqueuedAt, false)
+}
+
+func (s *sfuSubscription) enqueueRTPFromSourceWithCopy(
+	source *sfuPublishedTrack,
+	packet *rtp.Packet,
+	l packetLayer,
+	enqueuedAt time.Time,
+	forceCopy bool,
+) (bool, error) {
+	if packet == nil {
+		return false, errors.New("RTP packet is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if !s.active {
 		return false, nil
+	}
+	if source == nil {
+		source = s.currentSource()
+	}
+	if s.adaptiveSourceMode.Load() {
+		if source == nil {
+			return false, nil
+		}
+		if source != s.activeSource.Load() {
+			switch {
+			case s.pendingRTPSource == source && s.pendingRTPFrame:
+				if packet.Marker {
+					s.pendingRTPFrame = false
+				}
+			case isH264IDRStart(packet.Payload) &&
+				s.adaptation != nil &&
+				s.adaptation.targetReady(source.key.Layer, enqueuedAt):
+				s.pendingRTPSource = source
+				s.pendingRTPFrame = !packet.Marker
+			default:
+				return false, nil
+			}
+		}
 	}
 	if s.rtpQueue == nil {
 		return false, errors.New("RTP queue is not initialized")
 	}
 
 	queued := queuedRTPForViewer(packet, l, enqueuedAt)
+	if forceCopy && !queued.ownsPacketCopy {
+		// Shard job packets return to the pool after fan-out; queue entries outlive that job.
+		queued.packet = copyRTPPacketWithSharedPayload(packet)
+		queued.ownsPacketCopy = true
+	}
+	queued.source = source
 	queueLimit := cap(s.rtpQueue)
 	if configured := int(s.rtpQueueLimit.Load()); configured > 0 && configured < queueLimit {
 		queueLimit = configured
@@ -10778,6 +11379,18 @@ func (s *sfuSubscription) stop() {
 		s.nackQueueClosed = true
 	}
 	s.mu.Unlock()
+	if s.rtpQueue != nil {
+		for queued := range s.rtpQueue {
+			releaseQueuedRTP(queued)
+		}
+	}
+	if s.nackQueue != nil {
+		for range s.nackQueue {
+			if s.router != nil {
+				s.router.releaseNACKBudget()
+			}
+		}
+	}
 }
 
 // Job 4.7: slow-viewer policy. A viewer whose queue stays full
@@ -11006,7 +11619,13 @@ func (s *sfuSubscription) feedbackSnapshot() sfuFeedbackCounts {
 	s.statsMu.Lock()
 	defer s.statsMu.Unlock()
 	feedback := s.feedback
-	feedback.NACKQueueDepth = uint64(len(s.nackQueue))
+	feedback.NACKQueueDepth = uint64(len(s.nackQueue)) + s.nackInFlight.Load()
+	feedback.REMBReceived = s.rembReceived.Load()
+	feedback.BandwidthEstimateKbps = s.bandwidthEstimateKbps.Load()
+	feedback.RIDSwitches = s.ridSwitches.Load()
+	if source := s.currentSource(); source != nil {
+		feedback.SelectedRID = source.key.Layer
+	}
 	return feedback
 }
 
@@ -11067,6 +11686,21 @@ func (r *sfuRouter) enqueueUpstreamFeedback(track *sfuPublishedTrack, packet rtc
 		return
 	}
 	sub.recordFeedback(kind)
+}
+
+func (r *sfuRouter) tryEnqueueUpstreamFeedback(track *sfuPublishedTrack, packet rtcp.Packet, kind string, sub *sfuSubscription) error {
+	track.upstreamWriterOnce.Do(func() { go r.upstreamFeedbackWriter(track) })
+	track.upstreamMu.RLock()
+	defer track.upstreamMu.RUnlock()
+	if track.upstreamClosed {
+		return errors.New("publisher track feedback queue is closed")
+	}
+	select {
+	case track.upstreamQueue <- upstreamFeedback{packet: packet, kind: kind, sub: sub}:
+		return nil
+	default:
+		return errors.New("publisher track feedback queue is full")
+	}
 }
 
 // upstreamFeedbackWriter is the single writer per publisher track
@@ -11208,13 +11842,13 @@ func (r *sfuRouter) forwardFeedback(subscription *sfuSubscription) {
 				// return to ReadRTCP at once.
 				subscription.mu.RLock()
 				if subscription.active {
-					if subscription.egressShard != nil {
-						subscription.egressShard.enqueueNACK(subscription, nack)
-					} else {
-						subscription.enqueueNACK(nack)
-					}
+					subscription.enqueueNACK(nack)
 				}
 				subscription.mu.RUnlock()
+				continue
+			}
+			if remb, ok := packet.(*rtcp.ReceiverEstimatedMaximumBitrate); ok {
+				subscription.observeREMB(remb)
 				continue
 			}
 			// FIX 8: drop a duplicate PLI/FIR (a re-sent feedback
@@ -11253,31 +11887,72 @@ func (r *sfuRouter) forwardFeedback(subscription *sfuSubscription) {
 				return
 			}
 			subscription.mu.RUnlock()
-			r.enqueueUpstreamFeedback(subscription.source, translated, kind, subscription)
+			source := subscription.currentSource()
+			if source != nil {
+				r.enqueueUpstreamFeedback(source, translated, kind, subscription)
+			}
 		}
 	}
+}
+
+func (s *sfuSubscription) observeREMB(remb *rtcp.ReceiverEstimatedMaximumBitrate) {
+	if remb == nil || s.sender == nil {
+		return
+	}
+	params := s.sender.GetParameters()
+	if len(params.Encodings) == 0 || params.Encodings[0].SSRC == 0 {
+		return
+	}
+	if len(remb.SSRCs) > 0 {
+		matches := false
+		for _, ssrc := range remb.SSRCs {
+			if ssrc == uint32(params.Encodings[0].SSRC) {
+				matches = true
+				break
+			}
+		}
+		if !matches {
+			return
+		}
+	}
+	s.mu.RLock()
+	adaptation := s.adaptation
+	candidates := append([]*sfuPublishedTrack(nil), s.candidateSources...)
+	s.mu.RUnlock()
+	if adaptation == nil {
+		return
+	}
+	availableRIDs := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		availableRIDs = append(availableRIDs, candidate.key.Layer)
+	}
+	estimate, _, accepted := adaptation.observeREMB(remb.Bitrate, time.Now(), availableRIDs)
+	if !accepted {
+		return
+	}
+	s.rembReceived.Add(1)
+	s.bandwidthEstimateKbps.Store(int64(estimate))
 }
 
 func (r *sfuRouter) nackWorker(subscription *sfuSubscription) {
 	rtpQueue := subscription.rtpQueue
 	nackQueue := subscription.nackQueue
+	rtpBurst := 0
 	for rtpQueue != nil || nackQueue != nil {
-		select {
-		case queued, ok := <-rtpQueue:
-			if !ok {
-				rtpQueue = nil
+		if rtpQueue != nil && nackQueue != nil && rtpBurst >= sfuNACKRTPBurstLimit {
+			select {
+			case entry, ok := <-nackQueue:
+				if !ok {
+					nackQueue = nil
+					continue
+				}
+				r.processQueuedNACK(subscription, entry)
+				rtpBurst = 0
 				continue
+			default:
+				rtpBurst = 0
 			}
-			if !subscription.isActive() {
-				return
-			}
-			r.forwardQueuedRTP(subscription, queued)
-			// Release only if enqueueRTP created an isolated header copy.
-			releaseQueuedRTP(queued)
-			continue
-		default:
 		}
-
 		select {
 		case queued, ok := <-rtpQueue:
 			if !ok {
@@ -11285,29 +11960,40 @@ func (r *sfuRouter) nackWorker(subscription *sfuSubscription) {
 				continue
 			}
 			if !subscription.isActive() {
+				releaseQueuedRTP(queued)
 				return
 			}
 			r.forwardQueuedRTP(subscription, queued)
 			releaseQueuedRTP(queued)
+			rtpBurst++
 		case entry, ok := <-nackQueue:
 			if !ok {
 				nackQueue = nil
 				continue
 			}
-			if subscription.router != nil {
-				subscription.router.releaseNACKBudget()
-			}
-			if !subscription.isActive() {
-				return
-			}
-			if time.Since(entry.enqueuedAt) > subscription.nackFeedbackMaxAge() {
-				subscription.recordNACKDroppedStale()
-				continue
-			}
-			if err := r.handleNACK(subscription, entry.feedback); err != nil {
-				r.recordError(fmt.Errorf("handle viewer %s NACK: %w", subscription.viewerID, err))
-			}
+			r.processQueuedNACK(subscription, entry)
+			rtpBurst = 0
 		}
+	}
+}
+
+const sfuNACKRTPBurstLimit = 8
+
+func (r *sfuRouter) processQueuedNACK(subscription *sfuSubscription, entry queuedNACK) {
+	if subscription.router != nil {
+		subscription.router.releaseNACKBudget()
+	}
+	if !subscription.isActive() {
+		return
+	}
+	if time.Since(entry.enqueuedAt) > subscription.nackFeedbackMaxAge() {
+		subscription.recordNACKDroppedStale()
+		return
+	}
+	subscription.nackInFlight.Add(1)
+	defer subscription.nackInFlight.Add(^uint64(0))
+	if err := r.handleNACK(subscription, entry.feedback); err != nil {
+		r.recordError(fmt.Errorf("handle viewer %s NACK: %w", subscription.viewerID, err))
 	}
 }
 
@@ -11345,9 +12031,18 @@ func (r *sfuRouter) forwardQueuedRTP(subscription *sfuSubscription, queued queue
 		r.requestRecoveryKeyframe(subscription)
 		return
 	}
+	if queued.source != nil && !subscription.acceptSourcePacket(queued.source, packet, time.Now()) {
+		r.recordRTPIntentionalShed(subscription)
+		return
+	}
 	needsKeyframe := subscription.keyframeNeededAt.Load() != 0
 	allowPacket, keyframeComplete := subscription.allowRTPDuringKeyframeRecovery(packet, queued.layer)
 	if !allowPacket {
+		r.recordRTPIntentionalShed(subscription)
+		return
+	}
+	inputSequence := packet.SequenceNumber
+	if !subscription.prepareAdaptivePacket(queued.source, packet, inputSequence, time.Now()) {
 		r.recordRTPIntentionalShed(subscription)
 		return
 	}
@@ -11358,6 +12053,7 @@ func (r *sfuRouter) forwardQueuedRTP(subscription *sfuSubscription, queued queue
 	}
 	if sent {
 		elapsed := time.Since(started)
+		subscription.recordAdaptiveOutput(queued.source, inputSequence, packet)
 		r.rtpForwarded.Add(1)
 		r.rtpForwardPayloadBytes.Add(uint64(len(packet.Payload)))
 		r.rtpForwardNanos.Add(uint64(elapsed))
@@ -11468,11 +12164,13 @@ func (r *sfuRouter) allowKeyframeRequest(publisherID string, now time.Time) bool
 }
 
 func (r *sfuRouter) requestRecoveryKeyframe(subscription *sfuSubscription) {
-	if subscription == nil || !subscription.h264Video || subscription.source == nil ||
-		subscription.source.remote == nil || subscription.source.publisherPeer == nil {
+	if subscription == nil || !subscription.h264Video {
 		return
 	}
-	source := subscription.source
+	source := subscription.currentSource()
+	if source == nil || source.remote == nil || source.publisherPeer == nil {
+		return
+	}
 	if !r.allowKeyframeRequest(source.key.PublisherID, time.Now()) {
 		return
 	}
@@ -11480,8 +12178,8 @@ func (r *sfuRouter) requestRecoveryKeyframe(subscription *sfuSubscription) {
 		SenderSSRC: r.feedbackSenderSSRC,
 		MediaSSRC:  uint32(source.remote.SSRC()),
 	}
-	if err := source.publisherPeer.WriteRTCP([]rtcp.Packet{request}); err != nil {
-		r.recordError(fmt.Errorf("request recovery keyframe for publisher %s track %s: %w",
+	if err := r.tryEnqueueUpstreamFeedback(source, request, "recovery_pli", subscription); err != nil {
+		r.recordError(fmt.Errorf("queue recovery keyframe request for publisher %s track %s: %w",
 			source.key.PublisherID, source.key.TrackID, err))
 	}
 }
@@ -11571,13 +12269,71 @@ func (r *sfuRouter) handleNACK(subscription *sfuSubscription, feedback *rtcp.Tra
 		return errors.New("NACK contains no lost-packet entries")
 	}
 	now := time.Now()
+	latest := subscription.latestOutputSequence()
 	fresh, duplicates, capped := selectNACKSequences(
 		feedback.Nacks,
-		subscription.source.latestSequence(),
+		latest,
 		subscription.retransmittedAt,
 		now,
 	)
-	cached, missing := subscription.source.cachedPackets(fresh)
+	routes := make([]sfuRoutedNACK, 0, len(fresh))
+	routesBySource := make(map[*sfuPublishedTrack][]sfuRoutedNACK)
+	sourceOrder := make([]*sfuPublishedTrack, 0)
+	for _, sequence := range fresh {
+		route, exists := subscription.routeNACKSequence(sequence, latest, now)
+		if !exists || route.source == nil {
+			continue
+		}
+		routed := sfuRoutedNACK{outputSequence: sequence, route: route}
+		routes = append(routes, routed)
+		if _, exists := routesBySource[route.source]; !exists {
+			sourceOrder = append(sourceOrder, route.source)
+		}
+		routesBySource[route.source] = append(routesBySource[route.source], routed)
+	}
+	cached := make([]*rtp.Packet, 0, len(routes))
+	type upstreamNACKBatch struct {
+		probes []uint16
+		lost   []uint16
+	}
+	upstreamBySource := make(map[*sfuPublishedTrack]*upstreamNACKBatch)
+	for _, source := range sourceOrder {
+		sourceRoutes := routesBySource[source]
+		inputSequences := make([]uint16, 0, len(sourceRoutes))
+		for _, routed := range sourceRoutes {
+			inputSequences = append(inputSequences, routed.route.inputSequence)
+		}
+		packets, missing := source.cachedPackets(inputSequences)
+		packetsBySequence := make(map[uint16]*rtp.Packet, len(packets))
+		for _, packet := range packets {
+			packetsBySequence[packet.SequenceNumber] = packet
+		}
+		missingSet := make(map[uint16]struct{}, len(missing))
+		for _, sequence := range missing {
+			missingSet[sequence] = struct{}{}
+		}
+		batch := &upstreamNACKBatch{}
+		latestSourceSequence := source.latestSequence()
+		for _, routed := range sourceRoutes {
+			inputSequence := routed.route.inputSequence
+			if packet := packetsBySequence[inputSequence]; packet != nil {
+				packet.SequenceNumber = routed.outputSequence
+				packet.Timestamp += routed.route.timestampOffset
+				cached = append(cached, packet)
+				delete(packetsBySequence, inputSequence)
+				continue
+			}
+			if _, isMissing := missingSet[inputSequence]; !isMissing {
+				continue
+			}
+			if int16(inputSequence-latestSourceSequence) > 0 {
+				batch.probes = append(batch.probes, inputSequence)
+			} else {
+				batch.lost = append(batch.lost, inputSequence)
+			}
+		}
+		upstreamBySource[source] = batch
+	}
 	// cached holds pool copies; release them all when this function
 	// returns, on every path (including the early error return below).
 	defer func() {
@@ -11585,38 +12341,6 @@ func (r *sfuRouter) handleNACK(subscription *sfuSubscription, feedback *rtcp.Tra
 			releaseRTPPacketCopy(packet)
 		}
 	}()
-	// LADDER FIX 1: forward upstream every NACK sequence missing from
-	// the router's ring. FIX 31 caches every packet the router reads
-	// (base and delta alike), so a sequence missing here was never
-	// received — upstream loss — not an uncached delta. The old FIX 28
-	// filter forwarded only never-sent probes (ahead of latest) and
-	// silently dropped behind-latest missing sequences; at 20x7500
-	// that dropped the 21 upstream-lost packets of stream-0014
-	// (frames 90/91, 180/181, 240/241), leaving all 375 viewers at
-	// 296 frames with no recovery possible. The probe still forwards
-	// (it is missing and ahead of latest), so the feedback wait's
-	// "exactly 250/track forwarded NACKs, every probe present" still
-	// holds. Cached retransmits and PLI/FIR forwarding are untouched.
-	// LADDER FIX 2 (below) dedups the genuinely-lost sequences per
-	// track; run 2 without it stormed (26,281 upstream forwards,
-	// 147,485 router retransmits, p99 med 344 ms).
-	// LADDER FIX 2: split `missing` into never-sent probes (ahead of
-	// latest) and genuinely-lost sequences (behind latest). Probes
-	// forward from every subscription — the feedback wait counts
-	// per-viewer probe forwards. Lost sequences are a per-track fact:
-	// dedup them per track within sfuRetransmitWindow so the
-	// publisher retransmits each one once, not once per viewer.
-	latest := subscription.source.latestSequence()
-	probes := missing[:0]
-	lost := make([]uint16, 0, len(missing))
-	for _, sequence := range missing {
-		if int16(sequence-latest) > 0 {
-			probes = append(probes, sequence)
-		} else {
-			lost = append(lost, sequence)
-		}
-	}
-	missing = append(probes, subscription.source.filterUpstreamForwardable(lost, now)...)
 	var retransmitted uint64
 	for _, packet := range cached {
 		sent, err := subscription.writeRTP(packet)
@@ -11629,12 +12353,7 @@ func (r *sfuRouter) handleNACK(subscription *sfuSubscription, feedback *rtcp.Tra
 		}
 	}
 	var forwarded uint64
-	if len(missing) != 0 {
-		packets := makeNACKRTCPPackets(
-			r.feedbackSenderSSRC,
-			uint32(subscription.source.remote.SSRC()),
-			missing,
-		)
+	if len(routes) != 0 {
 		// Read the active flag under RLock, then release it BEFORE
 		// the synchronous upstream WriteRTCP: the write can block
 		// for up to 10s under memory pressure, and holding the
@@ -11646,12 +12365,29 @@ func (r *sfuRouter) handleNACK(subscription *sfuSubscription, feedback *rtcp.Tra
 		active := subscription.active
 		subscription.mu.RUnlock()
 		if active {
-			for _, packet := range packets {
-				if err := subscription.source.publisherPeer.WriteRTCP([]rtcp.Packet{packet}); err != nil {
+			for _, source := range sourceOrder {
+				batch := upstreamBySource[source]
+				if len(batch.probes)+len(batch.lost) == 0 {
+					continue
+				}
+				if source.remote == nil || source.publisherPeer == nil {
+					return errors.New("publisher track is unavailable for upstream NACK")
+				}
+				forwardedUpstream, err := source.forwardNACKs(
+					r.feedbackSenderSSRC,
+					uint32(source.remote.SSRC()),
+					batch.probes,
+					batch.lost,
+					time.Now,
+					source.publisherPeer.WriteRTCP,
+				)
+				if err != nil {
 					return fmt.Errorf("forward uncached NACK upstream: %w", err)
 				}
+				if forwardedUpstream {
+					forwarded = 1
+				}
 			}
-			forwarded = 1
 		}
 	}
 	subscription.recordNACK(retransmitted, forwarded, duplicates, capped)
@@ -11667,7 +12403,11 @@ func (r *sfuRouter) translateFeedback(
 		return nil, "", errors.New("viewer downtrack SSRC is not bound")
 	}
 	viewerSSRC := uint32(params.Encodings[0].SSRC)
-	publisherSSRC := uint32(subscription.source.remote.SSRC())
+	source := subscription.currentSource()
+	if source == nil || source.remote == nil {
+		return nil, "", errors.New("subscription has no active publisher track")
+	}
+	publisherSSRC := uint32(source.remote.SSRC())
 
 	switch feedback := packet.(type) {
 	case *rtcp.PictureLossIndication:
@@ -15159,6 +15899,12 @@ func runLocalSFUProofWithConfig(
 	rtpKeyframeRecoverySamples := uint64(0)
 	rtpKeyframeRecoveryNanos := uint64(0)
 	rtpKeyframeRecoveryMaxNanos := uint64(0)
+	rtpIngressPackets := uint64(0)
+	rtpIngressPayloadBytes := uint64(0)
+	rtpForwardedPackets := uint64(0)
+	rtpForwardedPayloadBytes := uint64(0)
+	rtpQueueDepth := 0
+	rtpByteCountersStatus := "unavailable_remote_stats_api_does_not_expose_byte_counters"
 	if router != nil {
 		rtpQueueDrops = router.rtpQueueDropped.Load()
 		rtpIntentionalShed = router.rtpIntentionalShed.Load()
@@ -15167,6 +15913,13 @@ func runLocalSFUProofWithConfig(
 		rtpKeyframeRecoverySamples = router.rtpRecoverySamples.Load()
 		rtpKeyframeRecoveryNanos = router.rtpRecoveryNanos.Load()
 		rtpKeyframeRecoveryMaxNanos = router.rtpRecoveryMaxNanos.Load()
+		forwarding := router.forwardingStats()
+		rtpIngressPackets = forwarding.RTPIngressPackets
+		rtpIngressPayloadBytes = forwarding.RTPIngressPayloadBytes
+		rtpForwardedPackets = forwarding.RTPForwardedPackets
+		rtpForwardedPayloadBytes = forwarding.RTPForwardedPayloadBytes
+		rtpQueueDepth = forwarding.RTPQueueDepth
+		rtpByteCountersStatus = "available_local_router_cumulative_counters"
 	} else {
 		rtpQueueDrops = remoteStats.RTPQueueDrops
 		rtpIntentionalShed = remoteStats.RTPIntentionalShed
@@ -15174,6 +15927,14 @@ func runLocalSFUProofWithConfig(
 		rtpKeyframeRecoverySamples = remoteStats.RTPKeyframeRecoverySamples
 		rtpKeyframeRecoveryNanos = remoteStats.RTPKeyframeRecoveryNanos
 		rtpKeyframeRecoveryMaxNanos = remoteStats.RTPKeyframeRecoveryMaxNanos
+		if remoteStats.RTPByteCountersAvailable {
+			rtpIngressPackets = remoteStats.RTPIngressPackets
+			rtpIngressPayloadBytes = remoteStats.RTPIngressPayloadBytes
+			rtpForwardedPackets = remoteStats.RTPForwardedPackets
+			rtpForwardedPayloadBytes = remoteStats.RTPForwardedPayloadBytes
+			rtpQueueDepth = remoteStats.RTPQueueDepth
+			rtpByteCountersStatus = "available_remote_router_cumulative_counters"
+		}
 	}
 
 	publisherStates := make(map[string]string, len(publisherClients))
@@ -15203,6 +15964,12 @@ func runLocalSFUProofWithConfig(
 		Viewers:                        make([]sfuViewerResult, 0, len(viewers)),
 		UnauthorizedSubscriptionDenied: unauthorizedSubscriptionDenied,
 		RTPQueueDrops:                  rtpQueueDrops,
+		RTPIngressPackets:              rtpIngressPackets,
+		RTPIngressPayloadBytes:         rtpIngressPayloadBytes,
+		RTPForwardedPackets:            rtpForwardedPackets,
+		RTPForwardedPayloadBytes:       rtpForwardedPayloadBytes,
+		RTPQueueDepth:                  rtpQueueDepth,
+		RTPByteCountersStatus:          rtpByteCountersStatus,
 		RTPIntentionalShed:             rtpIntentionalShed,
 		RTPQueueDropShed:               rtpQueueDropShed,
 		RTPWriteErrors:                 rtpWriteErrors,
@@ -15424,7 +16191,11 @@ func runLocalSFUProofWithConfig(
 	result.FrameDiagnostics = config.frameDiagnostics.summary()
 	for _, viewer := range result.Viewers {
 		if !viewer.OnlyRequested || viewer.Received.PacketsReceived == 0 {
-			return sfuProofResult{}, fmt.Errorf("viewer %s did not receive only its requested stream", viewer.ViewerID)
+			return sfuProofResult{}, fmt.Errorf(
+				"viewer %s did not receive only its requested stream: received_tracks=%v packets=%d peer=%s forwarding=%+v",
+				viewer.ViewerID, viewer.ReceivedTrackIDs, viewer.Received.PacketsReceived,
+				viewer.PeerConnection, viewer.RTPForwarding,
+			)
 		}
 		if config.exerciseRTCP {
 			if viewer.FeedbackForwarded.NACKForwarded == 0 ||

@@ -238,6 +238,169 @@ func (e *bandwidthEstimator) estimate() int {
 	return e.estimateKbps
 }
 
+const sfuAdaptiveFeedbackMaxAge = 3 * time.Second
+const sfuAdaptiveMinimumSamples = 2
+
+type adaptiveRenditionController struct {
+	mu             sync.Mutex
+	estimator      *bandwidthEstimator
+	currentRID     string
+	desiredRID     string
+	desiredSince   time.Time
+	desiredSamples int
+	lastFeedback   time.Time
+	forcedTarget   bool
+}
+
+func newAdaptiveRenditionController(initialRID string) *adaptiveRenditionController {
+	initialKbps := 200
+	if profile, ok := defaultProfileConfig().profile(initialRID); ok {
+		initialKbps = profile.MaxKbps
+	}
+	return &adaptiveRenditionController{
+		estimator:  newBandwidthEstimator(initialKbps),
+		currentRID: initialRID,
+	}
+}
+
+// observeREMB turns a receiver's negotiated REMB sample into a pending
+// rendition target. The estimator consumes only actual receiver reports.
+func (c *adaptiveRenditionController) observeREMB(
+	bitrateBps float32,
+	now time.Time,
+	availableRIDs []string,
+) (int, string, bool) {
+	if !(bitrateBps > 0) {
+		return c.estimateKbps(), "", false
+	}
+	if bitrateBps > 100_000_000 {
+		bitrateBps = 100_000_000
+	}
+	throughputKbps := int(bitrateBps / 1000)
+	if throughputKbps <= 0 {
+		return c.estimateKbps(), "", false
+	}
+	estimate := c.estimator.update(throughputKbps, 0, 0)
+	targetRID := selectAvailableLayerForBandwidth(defaultProfileConfig(), estimate, availableRIDs)
+	if targetRID == "" {
+		return estimate, "", false
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.lastFeedback.IsZero() && now.Sub(c.lastFeedback) > sfuAdaptiveFeedbackMaxAge {
+		c.clearDesiredLocked()
+	}
+	c.lastFeedback = now
+	if targetRID == c.currentRID {
+		c.clearDesiredLocked()
+		return estimate, "", true
+	}
+	if targetRID != c.desiredRID {
+		c.desiredRID = targetRID
+		c.desiredSince = now
+		c.desiredSamples = 1
+		c.forcedTarget = false
+	} else {
+		c.desiredSamples++
+	}
+	return estimate, c.desiredRID, true
+}
+
+func selectAvailableLayerForBandwidth(cfg profileConfig, kbps int, availableRIDs []string) string {
+	available := make(map[string]struct{}, len(availableRIDs))
+	for _, rid := range availableRIDs {
+		available[rid] = struct{}{}
+	}
+	selected := ""
+	selectedRank := -1
+	for _, profile := range cfg.Profiles {
+		if _, ok := available[profile.Name]; !ok || profile.MinKbps > kbps {
+			continue
+		}
+		rank, ranked := sfuRenditionRank(profile.Name)
+		if ranked && rank > selectedRank {
+			selected = profile.Name
+			selectedRank = rank
+		}
+	}
+	if selected != "" {
+		return selected
+	}
+	for _, rid := range availableRIDs {
+		rank, ranked := sfuRenditionRank(rid)
+		if ranked && (selectedRank < 0 || rank < selectedRank) {
+			selected = rid
+			selectedRank = rank
+		}
+	}
+	return selected
+}
+
+func (c *adaptiveRenditionController) targetReady(targetRID string, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lastFeedback.IsZero() || now.Sub(c.lastFeedback) > sfuAdaptiveFeedbackMaxAge {
+		c.clearDesiredLocked()
+		return false
+	}
+	return c.desiredRID == targetRID &&
+		(c.forcedTarget || c.desiredSamples >= sfuAdaptiveMinimumSamples)
+}
+
+func (c *adaptiveRenditionController) applyAtKeyframe(targetRID string, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lastFeedback.IsZero() || now.Sub(c.lastFeedback) > sfuAdaptiveFeedbackMaxAge {
+		c.clearDesiredLocked()
+		return false
+	}
+	if c.desiredRID != targetRID {
+		return false
+	}
+	if !c.forcedTarget && c.desiredSamples < sfuAdaptiveMinimumSamples {
+		return false
+	}
+	fromRank, fromOK := sfuRenditionRank(c.currentRID)
+	toRank, toOK := sfuRenditionRank(targetRID)
+	if !fromOK || !toOK {
+		return false
+	}
+	if !c.forcedTarget && toRank > fromRank && now.Sub(c.desiredSince) < keyframeInterval {
+		return false
+	}
+	c.currentRID = targetRID
+	c.clearDesiredLocked()
+	return true
+}
+
+func (c *adaptiveRenditionController) forceTarget(targetRID string, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.desiredRID = targetRID
+	c.desiredSince = now
+	c.desiredSamples = sfuAdaptiveMinimumSamples
+	c.lastFeedback = now
+	c.forcedTarget = true
+}
+
+func (c *adaptiveRenditionController) current() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.currentRID
+}
+
+func (c *adaptiveRenditionController) estimateKbps() int {
+	return c.estimator.estimate()
+}
+
+func (c *adaptiveRenditionController) clearDesiredLocked() {
+	c.desiredRID = ""
+	c.desiredSince = time.Time{}
+	c.desiredSamples = 0
+	c.forcedTarget = false
+}
+
 // --- 6.8 dynacast ------------------------------------------------------------
 //
 // dynacastLayerGate: a layer sends packets only while at least one

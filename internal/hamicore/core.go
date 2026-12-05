@@ -66,6 +66,7 @@ type corePlatformSnapshot struct {
 	Measurements       []coreReading
 	Capabilities       []coreCapability
 	NetworkCountersAt  time.Time
+	NetworkInterfaces  []coreNetworkInterfaceCounter
 	ResourceCountersAt time.Time
 	Processes          []coreProcessSample
 }
@@ -145,26 +146,27 @@ type coreGPUProbeResult struct {
 }
 
 type coreObservation struct {
-	ObservedAt         time.Time               `json:"observed_at_utc"`
-	EvidenceClass      coreEvidenceClass       `json:"evidence_class,omitempty"`
-	NetworkCountersAt  time.Time               `json:"network_counters_observed_at_utc,omitempty"`
-	OS                 string                  `json:"os"`
-	Architecture       string                  `json:"architecture"`
-	Kernel             string                  `json:"kernel,omitempty"`
-	ResourceCountersAt time.Time               `json:"resource_counters_observed_at_utc,omitempty"`
-	GoVersion          string                  `json:"go_version"`
-	GOMAXPROCS         int                     `json:"gomaxprocs"`
-	Goroutines         int                     `json:"goroutines"`
-	HeapAllocBytes     uint64                  `json:"heap_alloc_bytes"`
-	RSSBytes           uint64                  `json:"rss_bytes,omitempty"`
-	RSSError           string                  `json:"rss_error,omitempty"`
-	ProcessCPUSeconds  float64                 `json:"process_cpu_seconds,omitempty"`
-	ProcessCPUError    string                  `json:"process_cpu_error,omitempty"`
-	Measurements       []coreReading           `json:"measurements"`
-	Capabilities       []coreCapability        `json:"capabilities"`
-	Processes          []coreProcessSample     `json:"processes,omitempty"`
-	ResourceAssessment *coreResourceAssessment `json:"resource_assessment,omitempty"`
-	Observer           coreObserverCost        `json:"observer_overhead"`
+	ObservedAt         time.Time                     `json:"observed_at_utc"`
+	EvidenceClass      coreEvidenceClass             `json:"evidence_class,omitempty"`
+	NetworkCountersAt  time.Time                     `json:"network_counters_observed_at_utc,omitempty"`
+	OS                 string                        `json:"os"`
+	Architecture       string                        `json:"architecture"`
+	Kernel             string                        `json:"kernel,omitempty"`
+	ResourceCountersAt time.Time                     `json:"resource_counters_observed_at_utc,omitempty"`
+	NetworkInterfaces  []coreNetworkInterfaceCounter `json:"network_interfaces,omitempty"`
+	GoVersion          string                        `json:"go_version"`
+	GOMAXPROCS         int                           `json:"gomaxprocs"`
+	Goroutines         int                           `json:"goroutines"`
+	HeapAllocBytes     uint64                        `json:"heap_alloc_bytes"`
+	RSSBytes           uint64                        `json:"rss_bytes,omitempty"`
+	RSSError           string                        `json:"rss_error,omitempty"`
+	ProcessCPUSeconds  float64                       `json:"process_cpu_seconds,omitempty"`
+	ProcessCPUError    string                        `json:"process_cpu_error,omitempty"`
+	Measurements       []coreReading                 `json:"measurements"`
+	Capabilities       []coreCapability              `json:"capabilities"`
+	Processes          []coreProcessSample           `json:"processes,omitempty"`
+	ResourceAssessment *coreResourceAssessment       `json:"resource_assessment,omitempty"`
+	Observer           coreObserverCost              `json:"observer_overhead"`
 }
 
 type coreSFURoomObservation struct {
@@ -552,6 +554,8 @@ func Run(args []string) error {
 		return runCoreObserveCommand(args[1:])
 	case "observe-sfu":
 		return runCoreObserveSFUCommand(args[1:])
+	case "observe-delivery":
+		return runCoreObserveDeliveryCommand(args[1:])
 	case "cycle":
 		return runCoreCycleCommand(args[1:])
 	case "evolve":
@@ -575,7 +579,7 @@ func Run(args []string) error {
 	case "verify":
 		return runCoreVerifyCommand(args[1:])
 	default:
-		return fmt.Errorf("unknown core command %q (want observe, observe-sfu, cycle, evolve, investigate, operate, direct-media, discover, discovery-agent, agent, prepare-livekit, probe-gpu, verify)", args[0])
+		return fmt.Errorf("unknown core command %q (want observe, observe-sfu, observe-delivery, cycle, evolve, investigate, operate, direct-media, discover, discovery-agent, agent, prepare-livekit, probe-gpu, verify)", args[0])
 	}
 }
 
@@ -585,6 +589,8 @@ func printHamiCoreUsage(out io.Writer) {
 	fmt.Fprintln(out, "  hami-media core observe [-store PATH] [-interval 5s] [-count 10]")
 	fmt.Fprintln(out, "    Records native memory/paging counters, interval rates, CPU/load, process ancestry, and a read-only resource assessment.")
 	fmt.Fprintln(out, "  hami-media core observe-sfu [-store PATH] [-url http://127.0.0.1:8095/stats]")
+	fmt.Fprintln(out, "  hami-media core observe-delivery [-store PATH] [-url http://127.0.0.1:8095/stats] [-interval 5s] [-count 10]")
+	fmt.Fprintln(out, "    Records authenticated SFU counters, host/interface network counters, valid interval deltas, and delivery-economics ratios.")
 	fmt.Fprintln(out, "  hami-media core cycle [-store PATH]")
 	fmt.Fprintln(out, "  hami-media core evolve [-store PATH]")
 	fmt.Fprintln(out, "  hami-media core investigate [-store PATH]")
@@ -627,21 +633,26 @@ func runCoreObserveSFUCommand(args []string) error {
 }
 
 func observeCoreSFU(ctx context.Context, endpoint, adminKey string) (coreSFUObservation, error) {
+	observation, _, err := observeCoreSFUWithAvailability(ctx, endpoint, adminKey)
+	return observation, err
+}
+
+func observeCoreSFUWithAvailability(ctx context.Context, endpoint, adminKey string) (coreSFUObservation, map[string]bool, error) {
 	parsed, err := url.ParseRequestURI(endpoint)
 	if err != nil {
-		return coreSFUObservation{}, fmt.Errorf("parse stats URL: %w", err)
+		return coreSFUObservation{}, nil, fmt.Errorf("parse stats URL: %w", err)
 	}
 	hostIP := net.ParseIP(parsed.Hostname())
 	if parsed.Scheme != "http" || parsed.User != nil || parsed.Path != "/stats" ||
 		parsed.RawQuery != "" || parsed.Fragment != "" || hostIP == nil || !hostIP.IsLoopback() {
-		return coreSFUObservation{}, errors.New("stats URL must be an http /stats endpoint on a loopback IP address")
+		return coreSFUObservation{}, nil, errors.New("stats URL must be an http /stats endpoint on a loopback IP address")
 	}
 	if len(adminKey) < 32 {
-		return coreSFUObservation{}, errors.New("HAMI_ADMIN_KEY must contain at least 32 bytes")
+		return coreSFUObservation{}, nil, errors.New("HAMI_ADMIN_KEY must contain at least 32 bytes")
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
-		return coreSFUObservation{}, fmt.Errorf("create stats request: %w", err)
+		return coreSFUObservation{}, nil, fmt.Errorf("create stats request: %w", err)
 	}
 	request.Header.Set("Authorization", "Bearer "+adminKey)
 	client := &http.Client{
@@ -652,15 +663,23 @@ func observeCoreSFU(ctx context.Context, endpoint, adminKey string) (coreSFUObse
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return coreSFUObservation{}, fmt.Errorf("request stats: %w", err)
+		return coreSFUObservation{}, nil, fmt.Errorf("request stats: %w", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return coreSFUObservation{}, fmt.Errorf("stats endpoint returned HTTP %d", response.StatusCode)
+		return coreSFUObservation{}, nil, fmt.Errorf("stats endpoint returned HTTP %d", response.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		return coreSFUObservation{}, nil, fmt.Errorf("read stats response: %w", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return coreSFUObservation{}, nil, fmt.Errorf("decode stats fields: %w", err)
 	}
 	var stats coreSFUObservation
-	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&stats); err != nil {
-		return coreSFUObservation{}, fmt.Errorf("decode stats response: %w", err)
+	if err := json.Unmarshal(body, &stats); err != nil {
+		return coreSFUObservation{}, nil, fmt.Errorf("decode stats response: %w", err)
 	}
 	counts := []int{
 		stats.ActiveRooms, stats.Publishers, stats.Subscribers, stats.Tracks,
@@ -668,19 +687,19 @@ func observeCoreSFU(ctx context.Context, endpoint, adminKey string) (coreSFUObse
 	}
 	for _, count := range counts {
 		if count < 0 {
-			return coreSFUObservation{}, errors.New("stats response contained a negative count")
+			return coreSFUObservation{}, nil, errors.New("stats response contained a negative count")
 		}
 	}
 	if (stats.ProcessCPUError == "" &&
 		(math.IsNaN(stats.ProcessCPUSeconds) || math.IsInf(stats.ProcessCPUSeconds, 0) || stats.ProcessCPUSeconds < 0)) ||
 		math.IsNaN(stats.RTPForwardWriteMeanNS) || math.IsInf(stats.RTPForwardWriteMeanNS, 0) || stats.RTPForwardWriteMeanNS < 0 ||
 		math.IsNaN(stats.RTPQueueWaitMeanNS) || math.IsInf(stats.RTPQueueWaitMeanNS, 0) || stats.RTPQueueWaitMeanNS < 0 {
-		return coreSFUObservation{}, errors.New("stats response contained an invalid measurement")
+		return coreSFUObservation{}, nil, errors.New("stats response contained an invalid measurement")
 	}
 	seenRooms := make(map[string]bool, len(stats.Rooms))
 	for _, room := range stats.Rooms {
 		if room.RoomID == "" || seenRooms[room.RoomID] {
-			return coreSFUObservation{}, errors.New("stats response contained an empty or duplicate room ID")
+			return coreSFUObservation{}, nil, errors.New("stats response contained an empty or duplicate room ID")
 		}
 		seenRooms[room.RoomID] = true
 		if room.Publishers < 0 || room.Subscribers < 0 || room.Tracks < 0 ||
@@ -688,15 +707,42 @@ func observeCoreSFU(ctx context.Context, endpoint, adminKey string) (coreSFUObse
 			math.IsNaN(room.RTPForwardWriteMeanNS) || math.IsInf(room.RTPForwardWriteMeanNS, 0) ||
 			room.RTPForwardWriteMeanNS < 0 || math.IsNaN(room.RTPQueueWaitMeanNS) ||
 			math.IsInf(room.RTPQueueWaitMeanNS, 0) || room.RTPQueueWaitMeanNS < 0 {
-			return coreSFUObservation{}, fmt.Errorf("stats response contained a negative count for room %q", room.RoomID)
+			return coreSFUObservation{}, nil, fmt.Errorf("stats response contained an invalid count or timing for room %q", room.RoomID)
 		}
 	}
 	if len(stats.Rooms) > stats.ActiveRooms {
-		return coreSFUObservation{}, errors.New("stats response listed more rooms than its active room count")
+		return coreSFUObservation{}, nil, errors.New("stats response listed more rooms than its active room count")
 	}
 	stats.ObservedAt = time.Now().UTC()
 	stats.Endpoint = parsed.String()
-	return stats, nil
+	available := make(map[string]bool, len(fields))
+	for name := range fields {
+		available[name] = true
+	}
+	if roomsRaw, ok := fields["rooms"]; ok {
+		var rawRooms []json.RawMessage
+		if err := json.Unmarshal(roomsRaw, &rawRooms); err == nil {
+			for _, rawRoom := range rawRooms {
+				var roomFields map[string]json.RawMessage
+				if err := json.Unmarshal(rawRoom, &roomFields); err != nil {
+					continue
+				}
+				var roomID string
+				if err := json.Unmarshal(roomFields["room_id"], &roomID); err != nil || roomID == "" {
+					continue
+				}
+				for _, name := range []string{
+					"rtp_ingress_packets", "rtp_ingress_payload_bytes",
+					"rtp_forwarded_packets", "rtp_forwarded_payload_bytes", "rtp_queue_drops",
+				} {
+					if _, ok := roomFields[name]; ok {
+						available["room:"+roomID+":"+name] = true
+					}
+				}
+			}
+		}
+	}
+	return stats, available, nil
 }
 
 func runCoreObserveCommand(args []string) error {
@@ -2722,6 +2768,7 @@ func observeCoreMachine(ctx context.Context, includeStatic bool) (coreObservatio
 		Kernel:             hostInfo.Kernel,
 		NetworkCountersAt:  platform.NetworkCountersAt,
 		ResourceCountersAt: platform.ResourceCountersAt,
+		NetworkInterfaces:  append([]coreNetworkInterfaceCounter(nil), platform.NetworkInterfaces...),
 		GoVersion:          runtime.Version(),
 		GOMAXPROCS:         runtime.GOMAXPROCS(0),
 		Goroutines:         runtime.NumGoroutine(),
@@ -4174,6 +4221,10 @@ func coreEventProducer(eventType string, payload any) string {
 		return "hami_core_observer"
 	case "sfu_observation":
 		return "hami_core_sfu_observer"
+	case "delivery_observation":
+		return "hami_core_delivery_observer"
+	case "delivery_observation_model":
+		return "hami_core_delivery_model_builder"
 	case "machine_model":
 		return "hami_core_model_builder"
 	case "hardware_probe":
@@ -4191,6 +4242,8 @@ func coreEventProducer(eventType string, payload any) string {
 		return "hami_core_decision_engine"
 	case "repository_inventory", "repository_graph_chunk":
 		return "hami_core_source_inspector"
+	case "architecture_model":
+		return "hami_core_architecture_discovery"
 	case "discovery_hypotheses", "discovery_experiment_proposed", "discovery_decision",
 		"discovery_evaluation", "discovery":
 		return "hami_core_discovery_engine"

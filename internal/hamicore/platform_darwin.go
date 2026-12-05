@@ -128,11 +128,16 @@ func readCorePlatformSnapshot(ctx context.Context, includeStatic bool) (corePlat
 			corePlatformReading("network_interfaces_up", "count", "net.Interfaces; excludes loopback", up, nil),
 		)
 	}
-	received, sent, err := readCoreDarwinNetworkCounters(ctx)
+	networkInterfaces, interfaceErr := readCoreDarwinNetworkInterfaceCounters(ctx)
+	received, sent, counterErr := sumCoreNetworkCounters(networkInterfaces)
+	if interfaceErr != nil {
+		counterErr = interfaceErr
+	}
+	snapshot.NetworkInterfaces = networkInterfaces
 	snapshot.NetworkCountersAt = time.Now().UTC()
 	snapshot.Measurements = append(snapshot.Measurements,
-		corePlatformReading("network_receive_bytes", "bytes", "netstat -ibn link-layer counters; interface names and addresses discarded", received, err),
-		corePlatformReading("network_transmit_bytes", "bytes", "netstat -ibn link-layer counters; interface names and addresses discarded", sent, err),
+		corePlatformReading("network_receive_bytes", "bytes", "netstat -ibn link-layer counters; interface names and addresses discarded", received, counterErr),
+		corePlatformReading("network_transmit_bytes", "bytes", "netstat -ibn link-layer counters; interface names and addresses discarded", sent, counterErr),
 	)
 
 	var stat syscall.Statfs_t
@@ -558,36 +563,21 @@ func corePlatformReading(name, unit, source string, value uint64, err error) cor
 }
 
 func readCoreDarwinNetworkCounters(ctx context.Context) (uint64, uint64, error) {
+	interfaces, err := readCoreDarwinNetworkInterfaceCounters(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	return sumCoreNetworkCounters(interfaces)
+}
+
+func readCoreDarwinNetworkInterfaceCounters(ctx context.Context) ([]coreNetworkInterfaceCounter, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	output, err := exec.CommandContext(probeCtx, "netstat", "-ibn").Output()
 	if err != nil {
-		return 0, 0, fmt.Errorf("read interface byte counters with netstat: %w", err)
+		return nil, fmt.Errorf("read interface byte counters with netstat: %w", err)
 	}
-	var received, sent uint64
-	found := false
-	for _, line := range strings.Split(string(output), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 10 || !strings.HasPrefix(fields[2], "<Link#") || fields[0] == "lo0" {
-			continue
-		}
-		byteIndexes := [2]int{5, 8}
-		if len(fields) >= 11 {
-			byteIndexes = [2]int{6, 9}
-		}
-		rx, rxErr := strconv.ParseUint(fields[byteIndexes[0]], 10, 64)
-		tx, txErr := strconv.ParseUint(fields[byteIndexes[1]], 10, 64)
-		if rxErr != nil || txErr != nil {
-			continue
-		}
-		received += rx
-		sent += tx
-		found = true
-	}
-	if !found {
-		return 0, 0, fmt.Errorf("netstat returned no non-loopback link counters")
-	}
-	return received, sent, nil
+	return parseCoreDarwinNetworkInterfaceCounters(string(output))
 }
 
 func readCoreDarwinProcessCounts(ctx context.Context) (int, int, error, error) {

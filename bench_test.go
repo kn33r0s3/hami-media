@@ -86,13 +86,11 @@ func BenchmarkCopyRTPPacketVideoShapeUnpooled(b *testing.B) {
 // same drain semantics. Each iteration fans one packet out to every
 // viewer and waits until every write lands, so ns/op is the true
 // end-to-end fan-out cost, not enqueue-only. Direct: one
-// queued packet per viewer (shared when its header has no mutable
-// slices) plus one
-// nackWorker goroutine per subscription draining its own queue.
-// Shard: one copy per shard (shard.enqueue) plus one run() goroutine
-// per shard doing the fan-out serially. The downtrack is unbound, so
-// WriteRTP is a no-op return — the benchmark measures the fan-out
-// machinery (copies, channel hops, forwardQueuedRTP), not network
+// queued packet per viewer plus one nackWorker goroutine per
+// subscription. Shard: one copy per shard plus a dispatcher goroutine
+// per shard feeding the same per-subscription queues. The downtrack is
+// unbound, so WriteRTP is a no-op return — the benchmark measures the
+// fan-out machinery (copies, channel hops, forwardQueuedRTP), not network
 // writes. Run with -benchmem; the decision (keep or delete the shard
 // path) is recorded in cluster-b/egress-shard-5-9-001.md.
 func BenchmarkEgressShardVsDirect(b *testing.B) {
@@ -124,10 +122,10 @@ func BenchmarkEgressShardVsDirect(b *testing.B) {
 				nackQueue: make(chan queuedNACK, nackQueueSize),
 			})
 		}
+		for _, sub := range subs {
+			go router.nackWorker(sub)
+		}
 		if shards == 0 {
-			for _, sub := range subs {
-				go router.nackWorker(sub)
-			}
 			send = func(seq uint16) {
 				packet.SequenceNumber = seq
 				now := time.Now()
@@ -139,8 +137,7 @@ func BenchmarkEgressShardVsDirect(b *testing.B) {
 			}
 			cleanup = func() {
 				for _, sub := range subs {
-					close(sub.rtpQueue)
-					close(sub.nackQueue)
+					sub.stop()
 				}
 			}
 			return subs, send, cleanup
@@ -150,7 +147,6 @@ func BenchmarkEgressShardVsDirect(b *testing.B) {
 			shardList = append(shardList, &sfuEgressShard{
 				subscriptions: make(map[string]*sfuSubscription),
 				queue:         make(chan sfuEgressJob, 1024),
-				nackQueue:     make(chan sfuEgressNACKJob, nackQueueSize),
 				router:        router,
 				closed:        make(chan struct{}),
 			})
@@ -169,6 +165,9 @@ func BenchmarkEgressShardVsDirect(b *testing.B) {
 			}
 		}
 		cleanup = func() {
+			for _, sub := range subs {
+				sub.stop()
+			}
 			for _, shard := range shardList {
 				shard.stop()
 			}

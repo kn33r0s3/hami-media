@@ -91,6 +91,22 @@ scoped native-benchmark authorization input, so it records the decision and
 blocked action and does not launch the benchmark. Changed source hashes make
 the evidence stale and suppress derived candidates.
 
+Every benchmark-evidence ledger record now carries an explicit claim assessment.
+Legacy artifacts without an effect contract, included/excluded measurement
+boundary, explicit verification for each guarantee, and method for each
+measured cost remain ingestible as TEST evidence, but cannot support a
+best-measured or Pareto claim. Guarantee verification is reported by the
+artifact harness, not independently proven by Core. With those declarations,
+Core reports the best observed candidate per measured metric and the
+uncertainty-aware Pareto set separately; it does not collapse the vector into
+one score. Search exhaustion is reported only when the declared baseline and
+optimized candidates are both evaluated and the artifact declares that space
+exhaustive. That label is scoped to the declared space, not all mechanisms.
+Global minimum remains `not_claimable`; there is no proof checker for the
+relevant mechanism space. Evidence ingestion is read-only and records rollback
+as not applicable; managed changes continue through the existing operator
+accept/reject and rollback verification path.
+
 ## Cross-domain proof
 
 Hami's first V2 investigation discovered
@@ -338,11 +354,37 @@ native execution timings. Raw test output and machine-scan ledgers from this
 verification were retained outside the source tree.
 
 Limitations are material: inventory is Go-AST based rather than type-resolved,
-dynamic or multi-language analysis; direct selector calls are not resolved to
-runtime implementations; the experiment subset is deliberately narrow; and
-step counts are measurements of Hami's interpreter, not native runtime
-performance, memory use, or production behavior. The mechanism is evidence-
-grounded discovery within this declared domain, not general intelligence.
+dynamic or multi-language analysis; interface, external, and dynamic dispatch
+are not resolved to runtime implementations; the experiment subset is
+deliberately narrow; and step counts are measurements of Hami's interpreter,
+not native runtime performance, memory use, or production behavior. The
+mechanism is evidence-grounded discovery within this declared domain, not
+general intelligence.
+
+## Blind structural discovery substrate
+
+Each ordinary `core discover` cycle now also persists an `architecture_model`
+event. It attempts to connect packet-read and packet-write source operations
+through locally resolved method calls and matching channel-field use. Every
+node and edge is source-hash-pinned and carries evidence IDs. If a prior
+`sfu_observation` exists, the model links its aggregate subscriber and RTP
+payload counters without attributing them to individual functions.
+
+For source graphs containing receiver fan-out or queue handoffs, Core emits
+structurally different alternatives rather than parameter tweaks. Each is
+`HYPOTHESIS`, includes a preserved-media contract and a discriminating
+experiment outline, and carries prior-art search queries. The current model
+does **not** perform those searches: `prior_art_status` is `not_searched`,
+`novelty_status` is `unknown`, and execution is explicitly blocked until
+prior-art and experiment review. No alternative is called a discovery.
+
+This is only the first blind-discovery substrate, not the requested
+breakthrough. The source graph is syntax/type-declaration based, not compiler
+SSA or a runtime trace. Queue-field matching is an inference; aggregate SFU
+metrics do not prove a specific path ran or identify its cost. External and
+interface dispatch can be missed. Candidate generation is intentionally
+hypothesis-only until those gaps, prior art, matched experiments, and
+receiver-equivalence criteria are addressed.
 
 ## Managed machine operation
 
@@ -406,3 +448,13 @@ delivery was demonstrated, and the unexplained packet-accounting gap must be
 resolved first. The workload is local synthetic RTP and does not decode video
 frames or operate the shared service. OS scheduling changes, network-interface
 control, wireless, GPU, and other physical hardware remain unavailable.
+
+Operator result artifacts now include the same claim distinctions, calculated
+from matched healthy baseline/candidate trials. The cost vector reports managed
+process CPU, heap allocations, and receiver p99 with median absolute deviation;
+the effect gate requires complete RTP delivery, zero queue drops, verified room
+isolation, cleanup, and the configured p99 limit. Its boundary explicitly
+excludes client-side work, network bytes/airtime, device energy, decoded
+quality, kernel, and hardware costs. A rejected candidate remains linked to
+the recorded rollback status. The operator tests one bounded derived candidate,
+so its search is not exhausted and it cannot claim a global minimum.

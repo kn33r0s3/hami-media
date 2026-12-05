@@ -33,7 +33,7 @@ type forwardingIsolationSummary struct {
 	healthyP95Max            time.Duration
 	healthyP99Max            time.Duration
 	healthyQueueDropPctMax   float64
-	sharedShardHealthyP95Max time.Duration
+	sharedShardHealthyP99Max time.Duration
 	otherShardHealthyP99Max  time.Duration
 	slowQueueMax             uint64
 	slowQueueDrops           uint64
@@ -69,16 +69,25 @@ func TestLocalSFUSlowViewerIsolationDirectVsEgressShards(t *testing.T) {
 	}
 
 	summaries := make([]forwardingIsolationSummary, 0, 2)
+	allCasesPassed := true
 	for _, shards := range []int{0, 2} {
 		name := "direct"
 		if shards > 0 {
 			name = "sharded"
 		}
-		t.Run(name, func(t *testing.T) {
+		if !t.Run(name, func(t *testing.T) {
 			t.Setenv("HAMI_SFU_EGRESS_SHARDS", fmt.Sprint(shards))
 			summary := runLocalSlowViewerIsolationCase(t, frames, shards)
 			summaries = append(summaries, summary)
-		})
+		}) {
+			allCasesPassed = false
+		}
+	}
+	if !allCasesPassed {
+		return
+	}
+	if len(summaries) != 2 {
+		return
 	}
 	t.Logf(
 		"direct vs sharded: direct healthy p95/p99 max=%s/%s queueDropMax=%.2f%%; sharded healthy p95/p99 max=%s/%s queueDropMax=%.2f%%; sharded queueMax=%d",
@@ -129,11 +138,7 @@ func runLocalSlowViewerIsolationCase(
 				ticker := time.NewTicker(time.Millisecond)
 				defer ticker.Stop()
 				observe := func() {
-					if subscription.egressShard != nil {
-						gauge.observe(len(subscription.egressShard.queue))
-					} else {
-						gauge.observe(len(subscription.rtpQueue))
-					}
+					gauge.observe(len(subscription.rtpQueue))
 				}
 				for {
 					observe()
@@ -255,8 +260,8 @@ func runLocalSlowViewerIsolationCase(
 				summary.healthyQueueDropPctMax = queueDropPct
 			}
 			if shards > 0 && subscription.egressShard == slowSubscription.egressShard &&
-				viewer.Latency.P95 > summary.sharedShardHealthyP95Max {
-				summary.sharedShardHealthyP95Max = viewer.Latency.P95
+				viewer.Latency.P99 > summary.sharedShardHealthyP99Max {
+				summary.sharedShardHealthyP99Max = viewer.Latency.P99
 			}
 			if shards > 0 && subscription.egressShard != slowSubscription.egressShard &&
 				viewer.Latency.P99 > summary.otherShardHealthyP99Max {
@@ -286,8 +291,8 @@ func runLocalSlowViewerIsolationCase(
 	if shards == 0 && summary.healthyP99Max > 50*time.Millisecond {
 		t.Fatalf("direct healthy-viewer p99 max = %s, exceeds the 50 ms isolation gate", summary.healthyP99Max)
 	}
-	if shards > 0 && summary.sharedShardHealthyP95Max < 50*time.Millisecond {
-		t.Fatalf("healthy viewers sharing the slow viewer's shard had p95 max %s, want >= 50 ms to expose shard coupling", summary.sharedShardHealthyP95Max)
+	if shards > 0 && summary.sharedShardHealthyP99Max > 50*time.Millisecond {
+		t.Fatalf("healthy viewers sharing the slow viewer's shard had p99 max %s, exceeds the 50 ms isolation gate", summary.sharedShardHealthyP99Max)
 	}
 	if shards > 0 && summary.otherShardHealthyP99Max > 50*time.Millisecond {
 		t.Fatalf("healthy viewers on other shards had p99 max %s, exceeds the 50 ms isolation gate", summary.otherShardHealthyP99Max)
