@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -230,5 +231,40 @@ func TestServeSSERegistersAndRemovesPeerPresence(t *testing.T) {
 	}
 	if state.hasPeerPresence("room", "peer-1") {
 		t.Fatal("SSE disconnect left stale peer presence")
+	}
+}
+
+func TestPeerSignalDeliverySafeDuringSSEUnsubscribe(t *testing.T) {
+	state := newServeState()
+	broker := state.broker("room")
+	const iterations = 100
+
+	for i := 0; i < iterations; i++ {
+		channel := broker.subscribe()
+		state.addPeerPresence("room", "viewer", channel)
+		event := sseEvent{
+			Type: "peer-signal",
+			Data: servePeerSignalEvent{
+				From: "publisher", To: "viewer", SignalID: "race", Kind: "offer", SDP: "v=0",
+			},
+		}
+
+		var group sync.WaitGroup
+		group.Add(2)
+		go func() {
+			defer group.Done()
+			for j := 0; j < 8; j++ {
+				state.deliverPeerSignal("room", "viewer", event)
+			}
+		}()
+		go func() {
+			defer group.Done()
+			broker.unsubscribe(channel)
+			state.removePeerPresence("room", "viewer", channel)
+		}()
+		group.Wait()
+	}
+	if state.hasPeerPresence("room", "viewer") {
+		t.Fatal("unsubscribed viewer remained present")
 	}
 }
