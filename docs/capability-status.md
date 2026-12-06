@@ -7,7 +7,9 @@ upstream `origin/main` at `601e001`.
 
 **Upstream CI:** [run 47557097787](https://github.com/kn33r0s3/hami-media/actions/runs/47557097787)
 passed both jobs for commit `5c6282ec15f74003d35832cfc9bd0730e92116a1`;
-that run does not cover the current sync commit.
+**Sync CI:** [run 47660514157](https://github.com/kn33r0s3/hami-media/actions/runs/47660514157)
+passed both `check` and `loopback-integration` for code-bearing merge commit
+`51ee8d128747d763b1765e4784fc21876732bd23`.
 
 This matrix separates code presence from evidence maturity. A component may be implemented and unit-tested without being a working, remotely reachable or production-ready service.
 
@@ -50,7 +52,7 @@ This matrix separates code presence from evidence maturity. A component may be i
 | Prometheus metrics / health | IMPLEMENTED | TESTED_LOCAL | Metrics and registered-dependency readiness code exist. This does not prove public reachability or SLOs. |
 | Systemd socket activation | IMPLEMENTED | TESTED_LOCAL | Deployment units exist; clean-machine deployment/upgrade/rollback evidence remains incomplete. |
 | Docker image / release pipeline | PARTIAL | TESTED_LOCAL / NOT TESTED_PRODUCTION | Base-image indexes are pinned by digest and a local `hami-media:verify` image build passed. No registry push, vulnerability scan, SBOM, signature, or production rollout was performed. |
-| CI | IMPLEMENTED | UPSTREAM CI / LOCAL TEST | Upstream commit `5c6282ec15f74003d35832cfc9bd0730e92116a1` passed both CI jobs. The current sync commit has not run in CI; local verification is recorded separately. |
+| CI | IMPLEMENTED | UPSTREAM CI / SYNC CI / LOCAL TEST | Upstream commit `5c6282ec15f74003d35832cfc9bd0730e92116a1` and code-bearing sync merge commit `51ee8d128747d763b1765e4784fc21876732bd23` each passed both CI jobs. Local verification is recorded separately. |
 | 20 publishers × 8,000 simulated viewers | IMPLEMENTED benchmark harness | TESTED_LOCAL | Six strict passes are reported on one Apple M5 loopback host, but raw JSON exists for only three; T0/T1/T4 are raw-missing. Not remote viewers or an Internet capacity result. |
 | Physical Wi-Fi multicast/unicast comparison | IMPLEMENTED harness | BLOCKED | Requires dated owner approval and actual AP/receiver telemetry. No airtime advantage is claimed. |
 | Hami Core observer/discovery | IMPLEMENTED (experimental) | TESTED_LOCAL | Bounded source/host observation and experiments; not general autonomous scientific reasoning. |
