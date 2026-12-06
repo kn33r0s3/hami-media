@@ -131,6 +131,9 @@
       throw new Error('targetIdentity must be a participant identity');
     }
     if (!stream || typeof stream.getTracks !== 'function') throw new Error('a MediaStream is required');
+    if (typeof this.client.hasRole !== 'function' || !this.client.hasRole('publish')) {
+      throw new Error('publishing permission is required to initiate a direct peer offer');
+    }
     this._ensureEvents();
 
     var signalID = this._newSignalID();
@@ -171,6 +174,9 @@
     if (this.sessions.has(signal.signal_id)) return this.sessions.get(signal.signal_id);
     // Fail closed: a participant must explicitly approve an incoming peer
     // offer before Hami creates a connection or accepts remote media tracks.
+    if (typeof this.client.hasRole !== 'function' || !this.client.hasRole('subscribe')) {
+      throw new Error('subscribe permission is required to accept a direct peer offer');
+    }
     if (typeof this.authorizeIncomingOffer !== 'function') return null;
     var approved = await this.authorizeIncomingOffer({
       peerID: signal.from,
