@@ -40,7 +40,7 @@ jobs:
         with:
           node-version: "22"
       - name: browser SDK tests
-        run: node --test sdk/web/hami.test.js
+        run: node --test sdk/web/hami.test.js sdk/web/livestate.test.js
       - name: evidence summary
         run: python3 scripts/test_write_test_summary.py
       - name: gofmt
