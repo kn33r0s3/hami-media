@@ -105,6 +105,7 @@ type serveState struct {
 	brokers           map[string]*sseBroker         // room -> broker
 	chat              map[string][]serveChatMessage // room -> last 50 messages
 	closedRooms       map[string]bool
+	peerPresence      map[serveMemberKey]int
 	chatLimiter       *rateLimiter
 	peerSignalLimiter *rateLimiter
 }
@@ -166,6 +167,7 @@ func newServeState() *serveState {
 		brokers:           make(map[string]*sseBroker),
 		chat:              make(map[string][]serveChatMessage),
 		closedRooms:       make(map[string]bool),
+		peerPresence:      make(map[serveMemberKey]int),
 		chatLimiter:       newRateLimiter(joinLimitPerIPPerMin, time.Minute),
 		peerSignalLimiter: newRateLimiter(joinLimitPerIPPerMin, time.Minute),
 	}
@@ -208,6 +210,11 @@ func (s *serveState) openRoom(room string) {
 			delete(s.members, key)
 		}
 	}
+	for key := range s.peerPresence {
+		if key.room == room {
+			delete(s.peerPresence, key)
+		}
+	}
 	s.mu.Unlock()
 }
 
@@ -220,12 +227,47 @@ func (s *serveState) closeRoom(room string) {
 			delete(s.members, key)
 		}
 	}
+	for key := range s.peerPresence {
+		if key.room == room {
+			delete(s.peerPresence, key)
+		}
+	}
 	broker := s.brokers[room]
 	delete(s.brokers, room)
 	s.mu.Unlock()
 	if broker != nil {
 		broker.close()
 	}
+}
+
+
+func (s *serveState) addPeerPresence(room, identity string) {
+	if identity == "" {
+		return
+	}
+	s.mu.Lock()
+	s.peerPresence[serveMemberKey{room: room, id: identity}]++
+	s.mu.Unlock()
+}
+
+func (s *serveState) removePeerPresence(room, identity string) {
+	if identity == "" {
+		return
+	}
+	s.mu.Lock()
+	key := serveMemberKey{room: room, id: identity}
+	if count := s.peerPresence[key]; count <= 1 {
+		delete(s.peerPresence, key)
+	} else {
+		s.peerPresence[key] = count - 1
+	}
+	s.mu.Unlock()
+}
+
+func (s *serveState) hasPeerPresence(room, identity string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.peerPresence[serveMemberKey{room: room, id: identity}] > 0
 }
 
 func (s *serveState) addMember(m *serveMember) {
@@ -1160,6 +1202,8 @@ func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room, s
 		return
 	}
 	defer broker.unsubscribe(ch)
+	state.addPeerPresence(room, subject)
+	defer state.removePeerPresence(room, subject)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
