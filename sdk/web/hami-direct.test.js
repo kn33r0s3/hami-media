@@ -174,3 +174,19 @@ test('incoming offers can be approved asynchronously by the application', async 
   assert.deepEqual(approvals.map(item => item.peerID), ['unknown', 'trusted-publisher']);
   direct.closeAll();
 });
+
+test('offer waits for the sender signaling stream before sending SDP', async () => {
+  const client = fakeClient();
+  let ready = false;
+  client._eventSource = null;
+  client.connectEvents = () => { client._eventSource = {}; };
+  const direct = new HamiDirectPeer(client, {
+    async signalingWaiter() { ready = true; }
+  });
+  direct.waitForSignalingReady = async () => {
+    assert.equal(ready, true);
+  };
+  const session = await direct.offer('viewer-1', { getTracks: () => [] });
+  assert.equal(client.signals[0].kind, 'offer');
+  direct.closeAll();
+});
