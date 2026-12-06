@@ -151,10 +151,21 @@
         return window.confirm('Accept a direct peer session from "' + request.peerID + '"? This peer can send you live audio/video.');
       },
       onTrack: (session, track, streams) => {
+        if (!activeSession) activeSession = session;
         let stream = streams && streams[0];
         if (!stream) stream = new MediaStream([track]);
         $('remote').srcObject = stream;
         log('Remote ' + track.kind + ' track received from ' + session.peerID);
+      },
+      onDataChannel: (session, channel) => {
+        if (!activeSession) {
+          activeSession = session;
+          stateSequence = 0;
+        }
+        waitForOpen(channel).then(() => {
+          if (activeSession === session) $('sendState').disabled = false;
+          log('Hami state DataChannel open with ' + session.peerID);
+        }).catch(error => log('DataChannel: ' + error.message));
       },
       onState: (session, state) => {
         try {
@@ -170,8 +181,14 @@
         }
       },
       onConnectionState: (session, state) => {
+        if (!activeSession) activeSession = session;
         log('Peer connection ' + session.peerID + ': ' + state);
         setStatus('Peer: ' + state + '\nSignal ID: ' + session.id + '\nTransport: awaiting selected candidate pair');
+        if (state === 'connected') {
+          if (statsTimer) clearInterval(statsTimer);
+          refreshStats();
+          statsTimer = setInterval(refreshStats, 2000);
+        }
       },
       onError: error => log('Direct peer error: ' + error.message)
     });
@@ -259,8 +276,6 @@
       $('sendState').disabled = false;
       log('Direct offer sent to ' + target + '. Media does not pass through the SFU.');
       await refreshStats();
-      if (statsTimer) clearInterval(statsTimer);
-      statsTimer = setInterval(refreshStats, 2000);
     } catch (error) {
       $('start').disabled = !client || !client.hasRole('publish');
       log('Start failed: ' + error.message);
