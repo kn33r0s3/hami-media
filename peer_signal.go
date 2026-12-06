@@ -54,21 +54,23 @@ func serveHandlePeerSignal(w http.ResponseWriter, r *http.Request, server *m7hRe
 		return
 	}
 
-	requiredRole := sfuTokenRoleSubscribe
-	if request.Kind == "offer" {
-		requiredRole = sfuTokenRolePublish
-	}
 	runtime, roomID, release, err := server.acquireRoomForBrowserToken(
-		request.Token, requiredRole, "", room,
+		request.Token, sfuTokenRoleSubscribe, "", room,
 	)
 	if err != nil {
-		writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired room token or missing %s permission", requiredRole))
+		writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired room token or missing subscribe permission"))
 		return
 	}
 	defer release()
-	claims, err := verifyBrowserSFUToken(runtime.auth, request.Token, requiredRole, "")
+	var claims *browserSFUTokenClaims
+	if request.Kind == "offer" {
+		claims, err = verifyBrowserSFUToken(runtime.auth, request.Token, sfuTokenRolePublish, "")
+		if err != nil { claims, err = verifyBrowserSFUToken(runtime.auth, request.Token, sfuTokenRoleRelay, "") }
+	} else {
+		claims, err = verifyBrowserSFUToken(runtime.auth, request.Token, sfuTokenRoleSubscribe, "")
+	}
 	if err != nil {
-		writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired room token"))
+		writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired room token or missing peer signaling permission"))
 		return
 	}
 	if claims.Subject == request.To {
@@ -96,6 +98,27 @@ func serveHandlePeerSignal(w http.ResponseWriter, r *http.Request, server *m7hRe
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeM7HJSON(w, http.StatusAccepted, map[string]string{"accepted": request.SignalID})
+}
+
+func serveHandlePeerList(w http.ResponseWriter, r *http.Request, server *m7hRemoteSFUServer, state *serveState, room string) {
+	if r.Method != http.MethodGet {
+		writeM7HJSONError(w, http.StatusMethodNotAllowed, fmt.Errorf("GET required"))
+		return
+	}
+	token := r.URL.Query().Get("token")
+	runtime, roomID, release, err := server.acquireRoomForBrowserToken(token, sfuTokenRoleSubscribe, "", room)
+	if err != nil {
+		writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired room token"))
+		return
+	}
+	claims, err := verifyBrowserSFUToken(runtime.auth, token, sfuTokenRoleSubscribe, "")
+	release()
+	if err != nil {
+		writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired room token"))
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeM7HJSON(w, http.StatusOK, map[string]any{"self": claims.Subject, "peers": state.listPeerPresence(roomID)})
 }
 
 // sseEventVisibleToSubject keeps SDP and ICE candidates private to the intended

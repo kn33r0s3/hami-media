@@ -374,9 +374,9 @@
     if (kind !== 'offer' && kind !== 'answer') {
       throw HamiError('INVALID_SIGNAL', 'kind must be offer or answer');
     }
-    var requiredRole = kind === 'offer' ? 'publish' : 'subscribe';
-    if (!this.hasRole(requiredRole)) {
-      throw HamiError('AUTH_ERROR', 'token does not grant ' + requiredRole + ' permission for peer signaling');
+    var canOffer = this.hasRole('publish') || this.hasRole('relay');
+    if ((kind === 'offer' && !canOffer) || (kind === 'answer' && !this.hasRole('subscribe'))) {
+      throw HamiError('AUTH_ERROR', 'token does not grant the required role for peer signaling');
     }
     if (typeof sdp !== 'string' || !sdp || sdp.length > 48 * 1024) {
       throw HamiError('INVALID_SIGNAL', 'SDP is empty or exceeds 48 KiB');
@@ -430,6 +430,19 @@
   };
 
   // switchLayer() replaces this subscriber with one bound to the requested RID.
+
+  // getPeers returns the authenticated live peer roster and explicit relay capability.
+  HamiClient.prototype.getPeers = async function (room) {
+    var url = this.serverUrl + '/rooms/' + encodeURIComponent(room || this.room) +
+              '/peers?token=' + encodeURIComponent(this.token);
+    var res;
+    try { res = await this._fetch(url); }
+    catch (e) { throw HamiError('NETWORK_ERROR', scrubDetail(e.message)); }
+    if (res.status === 401) throw HamiError('AUTH_ERROR', 'peer roster requires a valid subscribe token');
+    if (!res.ok) throw HamiError('SERVER_ERROR', 'GET peers failed: ' + res.status);
+    return res.json();
+  };
+
   HamiClient.prototype.switchLayer = async function (layer) {
     if (LAYERS.indexOf(layer) === -1) throw HamiError('INVALID_LAYER', 'layer must be one of ' + LAYERS.join(', '));
     if (!this.pc || !this._publisherID || !this._trackID) throw HamiError('NOT_JOINED', 'subscribe() first');

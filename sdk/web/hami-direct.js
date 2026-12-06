@@ -163,8 +163,10 @@
       throw new Error('targetIdentity must be a participant identity');
     }
     if (!stream || typeof stream.getTracks !== 'function') throw new Error('a MediaStream is required');
-    if (typeof this.client.hasRole !== 'function' || !this.client.hasRole('publish')) {
-      throw new Error('publishing permission is required to initiate a direct peer offer');
+    var canInitiate = typeof this.client.hasRole === 'function' &&
+      (this.client.hasRole('publish') || this.client.hasRole('relay'));
+    if (!canInitiate) {
+      throw new Error('publish or relay permission is required to initiate a direct peer offer');
     }
     this._ensureEvents();
     await this.waitForSignalingReady(this.options.signalingTimeoutMs);

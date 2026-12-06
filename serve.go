@@ -122,7 +122,7 @@ type serveState struct {
 	brokers           map[string]*sseBroker         // room -> broker
 	chat              map[string][]serveChatMessage // room -> last 50 messages
 	closedRooms       map[string]bool
-	peerPresence      map[serveMemberKey]map[chan sseEvent]struct{}
+	peerPresence      map[serveMemberKey]map[chan sseEvent]servePeerPresence
 	chatLimiter       *rateLimiter
 	peerSignalLimiter *rateLimiter
 }
@@ -130,6 +130,13 @@ type serveState struct {
 type serveMemberKey struct {
 	room string
 	id   string
+}
+
+type servePeerPresence struct { canRelay bool }
+
+type servePeerSummary struct {
+	ID string `json:"id"`
+	CanRelay bool `json:"can_relay"`
 }
 
 type serveMember struct {
@@ -184,7 +191,7 @@ func newServeState() *serveState {
 		brokers:           make(map[string]*sseBroker),
 		chat:              make(map[string][]serveChatMessage),
 		closedRooms:       make(map[string]bool),
-		peerPresence:      make(map[serveMemberKey]map[chan sseEvent]struct{}),
+		peerPresence:      make(map[serveMemberKey]map[chan sseEvent]servePeerPresence),
 		chatLimiter:       newRateLimiter(joinLimitPerIPPerMin, time.Minute),
 		peerSignalLimiter: newRateLimiter(joinLimitPerIPPerMin, time.Minute),
 	}
@@ -257,18 +264,18 @@ func (s *serveState) closeRoom(room string) {
 	}
 }
 
-func (s *serveState) addPeerPresence(room, identity string, channel chan sseEvent) {
-	if identity == "" || channel == nil {
-		return
-	}
+func (s *serveState) addPeerPresence(room, identity string, channel chan sseEvent, roles []string) {
+	if identity == "" || channel == nil { return }
+	canRelay := false
+	for _, role := range roles { if role == sfuTokenRoleRelay { canRelay = true; break } }
 	s.mu.Lock()
 	key := serveMemberKey{room: room, id: identity}
 	channels := s.peerPresence[key]
 	if channels == nil {
-		channels = make(map[chan sseEvent]struct{})
+		channels = make(map[chan sseEvent]servePeerPresence)
 		s.peerPresence[key] = channels
 	}
-	channels[channel] = struct{}{}
+	channels[channel] = servePeerPresence{canRelay: canRelay}
 	s.mu.Unlock()
 }
 
@@ -291,6 +298,20 @@ func (s *serveState) hasPeerPresence(room, identity string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.peerPresence[serveMemberKey{room: room, id: identity}]) > 0
+}
+
+func (s *serveState) listPeerPresence(room string) []servePeerSummary {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	peers := make([]servePeerSummary, 0)
+	for key, connections := range s.peerPresence {
+		if key.room != room || len(connections) == 0 { continue }
+		peer := servePeerSummary{ID: key.id}
+		for _, connection := range connections { if connection.canRelay { peer.CanRelay = true; break } }
+		peers = append(peers, peer)
+	}
+	sort.Slice(peers, func(i, j int) bool { return peers[i].ID < peers[j].ID })
+	return peers
 }
 
 // deliverPeerSignal enqueues a signal only on the intended participant's live
@@ -632,6 +653,8 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 						members = append(members, &withTracks)
 					}
 					writeM7HJSON(w, http.StatusOK, map[string]any{"members": members})
+				case action == "peers" && r.Method == http.MethodGet:
+					serveHandlePeerList(w, r, server, state, room)
 				case action == "events" && r.Method == http.MethodGet:
 					token := r.URL.Query().Get("token")
 					runtime, _, release, err := server.acquireRoomForBrowserToken(token, sfuTokenRoleSubscribe, "", room)
@@ -645,7 +668,7 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 						writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired token"))
 						return
 					}
-					serveSSE(w, r, state, room, claims.Subject)
+					serveSSE(w, r, state, room, claims.Subject, claims.Roles)
 				case action == "peer-signal" && r.Method == http.MethodPost:
 					serveHandlePeerSignal(w, r, server, state, room)
 				case action == "chat" && r.Method == http.MethodPost:
@@ -1237,7 +1260,7 @@ func serveHandleViewerLeave(server *m7hRemoteSFUServer) http.HandlerFunc {
 }
 
 // serveSSE streams Server-Sent Events for a room.
-func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room, subject string) {
+func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room, subject string, roles []string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeM7HJSONError(w, http.StatusInternalServerError, fmt.Errorf("streaming unsupported"))
@@ -1249,7 +1272,7 @@ func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room, s
 		return
 	}
 	defer broker.unsubscribe(ch)
-	state.addPeerPresence(room, subject, ch)
+	state.addPeerPresence(room, subject, ch, roles)
 	defer state.removePeerPresence(room, subject, ch)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")

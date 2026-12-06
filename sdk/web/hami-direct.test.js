@@ -49,7 +49,7 @@ function fakeClient() {
     getRTCConfiguration() {
       return { iceTransportPolicy: 'relay', iceServers: [{ urls: 'turn:example' }] };
     },
-    hasRole(role) { return role === 'publish' || role === 'subscribe'; },
+    hasRole(role) { return role === 'publish' || role === 'subscribe' || role === 'relay'; },
     _pcFactory(configuration) {
       const pc = new FakePeerConnection(configuration);
       client.configurations.push(configuration);
@@ -187,6 +187,16 @@ test('offer waits for the sender signaling stream before sending SDP', async () 
     assert.equal(ready, true);
   };
   const session = await direct.offer('viewer-1', { getTracks: () => [] });
+  assert.equal(client.signals[0].kind, 'offer');
+  direct.closeAll();
+});
+
+test('relay-capable participant can create a direct peer offer', async () => {
+  const client = fakeClient();
+  client.hasRole = role => role === 'relay' || role === 'subscribe';
+  const direct = new HamiDirectPeer(client);
+  const session = await direct.offer('viewer-1', { getTracks: () => [] });
+  assert.equal(session.initiated, true);
   assert.equal(client.signals[0].kind, 'offer');
   direct.closeAll();
 });

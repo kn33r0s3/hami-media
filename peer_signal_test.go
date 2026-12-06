@@ -16,7 +16,7 @@ func TestServeHandlePeerSignalUsesSignedSenderAndTargetsRecipient(t *testing.T) 
 	server := &m7hRemoteSFUServer{auth: verifier, requireAuth: true}
 	state := newServeState()
 	broker, events, ok := state.subscribeRoom(verifier.room)
-	state.addPeerPresence(verifier.room, "viewer-1", events)
+	state.addPeerPresence(verifier.room, "viewer-1", events, []string{sfuTokenRoleSubscribe})
 	if !ok {
 		t.Fatal("room broker unavailable")
 	}
@@ -149,8 +149,8 @@ func TestServeStatePeerPresenceIsReferenceCounted(t *testing.T) {
 	state := newServeState()
 	first := make(chan sseEvent, 1)
 	second := make(chan sseEvent, 1)
-	state.addPeerPresence("room", "peer", first)
-	state.addPeerPresence("room", "peer", second)
+	state.addPeerPresence("room", "peer", first, nil)
+	state.addPeerPresence("room", "peer", second, []string{sfuTokenRoleRelay, sfuTokenRoleSubscribe})
 	if !state.hasPeerPresence("room", "peer") {
 		t.Fatal("peer should be present after two connections")
 	}
@@ -172,7 +172,7 @@ func TestServeStatePeerSignalFailsWhenAllTargetQueuesAreFull(t *testing.T) {
 	for i := 0; i < cap(channel); i++ {
 		channel <- sseEvent{Type: "occupied"}
 	}
-	state.addPeerPresence("room", "peer", channel)
+	state.addPeerPresence("room", "peer", channel, []string{sfuTokenRoleSubscribe})
 	event := sseEvent{Type: "peer-signal", Data: servePeerSignalEvent{From: "sender", To: "peer", SignalID: "s1", Kind: "offer", SDP: "v=0"}}
 	if state.deliverPeerSignal("room", "peer", event) {
 		t.Fatal("delivery should fail when the only target queue is full")
@@ -189,8 +189,8 @@ func TestServeStatePeerSignalTargetsOnlyIntendedIdentity(t *testing.T) {
 	other := broker.subscribe()
 	defer broker.unsubscribe(target)
 	defer broker.unsubscribe(other)
-	state.addPeerPresence("room", "target", target)
-	state.addPeerPresence("room", "other", other)
+	state.addPeerPresence("room", "target", target, nil)
+	state.addPeerPresence("room", "other", other, nil)
 	event := sseEvent{Type: "peer-signal", Data: servePeerSignalEvent{From: "sender", To: "target", SignalID: "s1", Kind: "offer", SDP: "v=0"}}
 	if !state.deliverPeerSignal("room", "target", event) {
 		t.Fatal("target delivery failed")
@@ -209,7 +209,7 @@ func TestServeSSERegistersAndRemovesPeerPresence(t *testing.T) {
 	done := make(chan struct{})
 
 	go func() {
-		serveSSE(response, request, state, "room", "peer-1")
+		serveSSE(response, request, state, "room", "peer-1", []string{sfuTokenRoleSubscribe})
 		close(done)
 	}()
 
@@ -241,7 +241,7 @@ func TestPeerSignalDeliverySafeDuringSSEUnsubscribe(t *testing.T) {
 
 	for i := 0; i < iterations; i++ {
 		channel := broker.subscribe()
-		state.addPeerPresence("room", "viewer", channel)
+		state.addPeerPresence("room", "viewer", channel, []string{sfuTokenRoleRelay, sfuTokenRoleSubscribe})
 		event := sseEvent{
 			Type: "peer-signal",
 			Data: servePeerSignalEvent{
@@ -273,7 +273,7 @@ func TestPeerSignalDeliverySafeDuringRoomClose(t *testing.T) {
 	state := newServeState()
 	broker := state.broker("room")
 	channel := broker.subscribe()
-	state.addPeerPresence("room", "viewer", channel)
+	state.addPeerPresence("room", "viewer", channel, []string{sfuTokenRoleRelay, sfuTokenRoleSubscribe})
 	event := sseEvent{
 		Type: "peer-signal",
 		Data: servePeerSignalEvent{
@@ -298,4 +298,65 @@ func TestPeerSignalDeliverySafeDuringRoomClose(t *testing.T) {
 	if state.hasPeerPresence("room", "viewer") {
 		t.Fatal("room shutdown left peer presence registered")
 	}
+}
+
+func TestServeStatePeerPresenceListsRelayCapabilityDeterministically(t *testing.T) {
+	state := newServeState()
+	state.addPeerPresence("room", "viewer-z", make(chan sseEvent, 1), []string{sfuTokenRoleSubscribe})
+	state.addPeerPresence("room", "relay-a", make(chan sseEvent, 1), []string{sfuTokenRoleRelay, sfuTokenRoleSubscribe})
+	state.addPeerPresence("room", "viewer-b", make(chan sseEvent, 1), []string{sfuTokenRoleSubscribe})
+	peers := state.listPeerPresence("room")
+	if len(peers) != 3 || peers[0].ID != "relay-a" || !peers[0].CanRelay ||
+		peers[1].ID != "viewer-b" || peers[1].CanRelay || peers[2].ID != "viewer-z" || peers[2].CanRelay {
+		t.Fatalf("unexpected peer roster: %+v", peers)
+	}
+}
+
+func TestServeHandlePeerListRequiresSubscribeAndReturnsRelayMetadata(t *testing.T) {
+	verifier := testSFUAuthVerifier(t)
+	server := &m7hRemoteSFUServer{auth: verifier, requireAuth: true}
+	state := newServeState()
+	state.addPeerPresence(verifier.room, "relay-1", make(chan sseEvent, 1), []string{sfuTokenRoleRelay, sfuTokenRoleSubscribe})
+	state.addPeerPresence(verifier.room, "viewer-1", make(chan sseEvent, 1), []string{sfuTokenRoleSubscribe})
+	token, err := mintBrowserSFUTokenForRoom(verifier, verifier.room, "viewer-1", sfuTokenRoleSubscribe, browserTokenDefaultTTL)
+	if err != nil { t.Fatal(err) }
+	request := httptest.NewRequest(http.MethodGet, "/rooms/"+verifier.room+"/peers?token="+token, nil)
+	response := httptest.NewRecorder()
+	serveHandlePeerList(response, request, server, state, verifier.room)
+	if response.Code != http.StatusOK { t.Fatalf("status = %d: %s", response.Code, response.Body.String()) }
+	var payload struct {
+		Self string `json:"self"`
+		Peers []servePeerSummary `json:"peers"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil { t.Fatal(err) }
+	if payload.Self != "viewer-1" || len(payload.Peers) != 2 || !payload.Peers[0].CanRelay {
+		t.Fatalf("unexpected peer response: %+v", payload)
+	}
+	bad := httptest.NewRecorder()
+	serveHandlePeerList(bad, httptest.NewRequest(http.MethodGet, "/rooms/"+verifier.room+"/peers?token=bad", nil), server, state, verifier.room)
+	if bad.Code != http.StatusUnauthorized { t.Fatalf("bad token status = %d", bad.Code) }
+}
+
+func TestServePeerSignalAcceptsRelayRoleButRejectsSubscribeOnlyOffer(t *testing.T) {
+	verifier := testSFUAuthVerifier(t)
+	server := &m7hRemoteSFUServer{auth: verifier, requireAuth: true}
+	state := newServeState()
+	broker := state.broker(verifier.room)
+	target := broker.subscribe()
+	defer broker.unsubscribe(target)
+	state.addPeerPresence(verifier.room, "viewer-1", target, []string{sfuTokenRoleSubscribe})
+	relayToken, err := mintBrowserSFUTokenForRoom(verifier, verifier.room, "relay-1", sfuTokenRoleRelay, browserTokenDefaultTTL)
+	if err != nil { t.Fatal(err) }
+	body, _ := json.Marshal(servePeerSignalRequest{Token: relayToken, To: "viewer-1", SignalID: "relay-offer", Kind: "offer", SDP: "v=0\\r\\n"})
+	request := httptest.NewRequest(http.MethodPost, "/rooms/"+verifier.room+"/peer-signal", strings.NewReader(string(body)))
+	response := httptest.NewRecorder()
+	serveHandlePeerSignal(response, request, server, state, verifier.room)
+	if response.Code != http.StatusAccepted { t.Fatalf("relay offer status = %d: %s", response.Code, response.Body.String()) }
+	subscribeToken, err := mintBrowserSFUTokenForRoom(verifier, verifier.room, "viewer-2", sfuTokenRoleSubscribe, browserTokenDefaultTTL)
+	if err != nil { t.Fatal(err) }
+	body, _ = json.Marshal(servePeerSignalRequest{Token: subscribeToken, To: "viewer-1", SignalID: "viewer-offer", Kind: "offer", SDP: "v=0\\r\\n"})
+	request = httptest.NewRequest(http.MethodPost, "/rooms/"+verifier.room+"/peer-signal", strings.NewReader(string(body)))
+	response = httptest.NewRecorder()
+	serveHandlePeerSignal(response, request, server, state, verifier.room)
+	if response.Code != http.StatusUnauthorized { t.Fatalf("subscribe-only offer status = %d", response.Code) }
 }

@@ -42,7 +42,7 @@
       <input id="identity" value="peer-a">
     </label>
     <label>Role
-      <select id="role"><option value="publish">Publisher (publish + subscribe)</option><option value="subscribe">Viewer (subscribe only)</option></select>
+      <select id="role"><option value="publish">Publisher (publish + subscribe)</option><option value="subscribe">Viewer (subscribe only)</option><option value="relay">Relay (relay + subscribe)</option></select>
     </label>
   </div>
   <div class="row" style="margin-top:10px">
@@ -254,7 +254,7 @@
       await direct.waitForSignalingReady();
       $('connect').disabled = true;
       $('leave').disabled = false;
-      $('start').disabled = !client.hasRole('publish');
+      $('start').disabled = !(client.hasRole('publish') || client.hasRole('relay'));
       log('Signaling connected as ' + identity + ' in room ' + room + ' (' + role + ')');
       setStatus('Signaling connected.\nWaiting for direct peer offer or start camera.');
     } catch (error) {
@@ -278,7 +278,7 @@
       log('Direct offer sent to ' + target + '. Media does not pass through the SFU.');
       await refreshStats();
     } catch (error) {
-      $('start').disabled = !client || !client.hasRole('publish');
+      $('start').disabled = !client || !(client.hasRole('publish') || client.hasRole('relay'));
       log('Start failed: ' + error.message);
       setStatus('Start failed: ' + error.message);
     }

@@ -32,6 +32,23 @@ func testSFUAuthVerifier(t *testing.T) *sfuAuthVerifier {
 	return verifier
 }
 
+func TestSFURelayRoleIsSeparateFromSFUPublish(t *testing.T) {
+	verifier := testSFUAuthVerifier(t)
+	token, err := mintBrowserSFUTokenForRoom(verifier, "default", "relay-1", sfuTokenRoleRelay, time.Hour)
+	if err != nil { t.Fatalf("mint relay token: %v", err) }
+	claims, err := verifyBrowserSFUToken(verifier, token, sfuTokenRoleRelay, "relay-1")
+	if err != nil { t.Fatalf("verify relay token: %v", err) }
+	if _, err := verifyBrowserSFUToken(verifier, token, sfuTokenRoleSubscribe, "relay-1"); err != nil {
+		t.Fatalf("relay token should grant subscribe: %v", err)
+	}
+	if _, err := verifyBrowserSFUToken(verifier, token, sfuTokenRolePublish, "relay-1"); err == nil {
+		t.Fatal("relay token must not grant SFU publish")
+	}
+	if len(claims.Roles) != 2 || claims.Roles[0] != sfuTokenRoleRelay || claims.Roles[1] != sfuTokenRoleSubscribe {
+		t.Fatalf("unexpected relay roles: %+v", claims.Roles)
+	}
+}
+
 func TestSFUTokenMintVerifyRoundTrip(t *testing.T) {
 	verifier := testSFUAuthVerifier(t)
 	token, err := verifier.mintSFUToken("default", "alice", []string{sfuTokenRolePublish, sfuTokenRoleSubscribe}, time.Hour)
