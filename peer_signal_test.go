@@ -12,6 +12,7 @@ func TestServeHandlePeerSignalUsesSignedSenderAndTargetsRecipient(t *testing.T) 
 	verifier := testSFUAuthVerifier(t)
 	server := &m7hRemoteSFUServer{auth: verifier, requireAuth: true}
 	state := newServeState()
+	state.addPeerPresence(verifier.room, "viewer-1")
 	broker, events, ok := state.subscribeRoom(verifier.room)
 	if !ok {
 		t.Fatal("room broker unavailable")
@@ -119,5 +120,41 @@ func TestServePeerSignalRequiresPublishForOffers(t *testing.T) {
 	serveHandlePeerSignal(response, request, server, state, verifier.room)
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("subscribe-only offer status = %d, want %d", response.Code, http.StatusUnauthorized)
+	}
+}
+
+func TestServePeerSignalRejectsOfflineRecipient(t *testing.T) {
+	verifier := testSFUAuthVerifier(t)
+	server := &m7hRemoteSFUServer{auth: verifier, requireAuth: true}
+	state := newServeState()
+	token, err := mintBrowserSFUTokenForRoom(verifier, verifier.room, "publisher-1", sfuTokenRolePublish, browserTokenDefaultTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(servePeerSignalRequest{
+		Token: token, To: "offline-viewer", SignalID: "offer-offline", Kind: "offer", SDP: "v=0\\r\\n",
+	})
+	request := httptest.NewRequest(http.MethodPost, "/rooms/"+verifier.room+"/peer-signal", strings.NewReader(string(body)))
+	response := httptest.NewRecorder()
+	serveHandlePeerSignal(response, request, server, state, verifier.room)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("offline target status = %d, want %d", response.Code, http.StatusConflict)
+	}
+}
+
+func TestServeStatePeerPresenceIsReferenceCounted(t *testing.T) {
+	state := newServeState()
+	state.addPeerPresence("room", "peer")
+	state.addPeerPresence("room", "peer")
+	if !state.hasPeerPresence("room", "peer") {
+		t.Fatal("peer should be present after two connections")
+	}
+	state.removePeerPresence("room", "peer")
+	if !state.hasPeerPresence("room", "peer") {
+		t.Fatal("peer should remain present while one connection is open")
+	}
+	state.removePeerPresence("room", "peer")
+	if state.hasPeerPresence("room", "peer") {
+		t.Fatal("peer should be absent after all connections close")
 	}
 }
