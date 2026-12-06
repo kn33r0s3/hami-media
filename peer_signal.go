@@ -75,6 +75,10 @@ func serveHandlePeerSignal(w http.ResponseWriter, r *http.Request, server *m7hRe
 		writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("a participant cannot signal itself"))
 		return
 	}
+	if !state.hasPeerPresence(roomID, request.To) {
+		writeM7HJSONError(w, http.StatusConflict, fmt.Errorf("target participant is not connected to room signaling"))
+		return
+	}
 	if !state.peerSignalLimiter.allow(claims.Subject, time.Now()) {
 		writeM7HJSONError(w, http.StatusTooManyRequests, fmt.Errorf("peer signaling rate limit exceeded"))
 		return
