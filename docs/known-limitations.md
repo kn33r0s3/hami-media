@@ -1,11 +1,22 @@
 # Known limitations
 
-Status: updated 5 Dec 2026.
+Status: updated 6 Dec 2026 (source, upstream CI, and local validation review).
 Every failing test and every disabled feature is listed here. If a
 limitation is not in this file, it is either fixed or it was missed
 — report the miss, do not assume it away.
 
-## Current local validation snapshot (2 Dec 2026)
+## Local validation snapshot (6 Dec 2026)
+
+On macOS arm64 with Go 1.27.4, `go vet ./...`, `go build -trimpath ./...`,
+the required route/capacity regression selectors, and the complete
+`go test -race -count=1 ./...` suite passed. The first full race run had one
+scheduler-sensitive `TestIsolationStalledViewer` p99 result above its 1 ms
+tolerance; the isolated test passed three consecutive times and a complete
+race-suite rerun passed. This remains local `TEST` evidence. The 9x100 memory
+benchmark was refused by its existing host gate: used swap was 1668.25 MiB,
+above the 512 MiB limit. No memory benchmark result was recorded.
+
+## Historical local validation snapshot (2 Dec 2026)
 
 On macOS arm64 with Go 1.27.4, `go test ./...`, `go test -race ./...`,
 and `go vet ./...` passed. The production browser E2E script also passed
@@ -40,9 +51,11 @@ runners. They are sandbox failures, not code failures.
 
 - **SRTP replay protection:** Pion's default replay protection is enabled
   for viewer, publisher, and router peers. The replay-disabled build-tag
-  escape hatch was removed. Tests cover both accepting an unseen late
-  packet within the replay window and rejecting a replay; the genuine-loss
-  NACK integration test remains part of the default suite.
+  escape hatch was removed; no replay-disable build-tag files remain.
+  `TestSRTPReplayProtectionAllowsLateMissingPacketAndRejectsDuplicate`
+  accepts an unseen late packet within the replay window and rejects a
+  duplicate. The genuine-loss NACK integration test remains in the default
+  suite.
 - **H.264 picture frame counting:** the old job 2.9 limitation is resolved
   in `internal/hamicore/h264.go`, which groups slices by
   `first_mb_in_slice` for the supported common bitstream cases and rejects a
@@ -123,8 +136,23 @@ runners. They are sandbox failures, not code failures.
   budgets are not yet separately controlled or measured. Browser SSE event
   connections are now bounded at 128 per room and 1,024 per process; these
   software limits are not capacity measurements.
-- **No multi-node** (§11), supported SDKs (§10), webhooks, or wired data
-  channel.
+- **No production cross-host multi-node service.** `multinode.go` contains
+  an in-memory node registry, room-placement/heartbeat/recovery logic, and an
+  in-process worker-cascade model. It has no cross-host media transport or
+  durable shared state, and its recovery tests reassign logical room IDs; they
+  do not restore live PeerConnections or media sessions on another machine.
+- **WHIP is a prototype, not a functioning room-ingest service.** `whip.go`
+  implements an SDP offer/answer handler and a track callback, but it is not
+  wired into the room router. No end-to-end WHIP-to-room media forwarding is
+  established. RTMP and SRT ingest are not implemented.
+- **Live egress and production recording are not integrated.** The standalone
+  `cmd/hami-packager` converts a local Annex-B H.264 file into fMP4/HLS
+  artifacts. `recording.go` contains consent, segment bookkeeping, MP4 remux,
+  retention, and deletion helpers, but neither is wired to the live room path
+  or a running egress control API.
+- **No supported SDK matrix, webhooks, or wired WebRTC data channel.** Initial
+  Go and Node backend clients, a runnable Go quickstart, and an experimental
+  browser package exist; they are not a supported SDK commitment.
 - **No production-ready public browser deployment.** The `serve` mode now
   supports direct TLS 1.2+ with `-serve-tls-cert`/`-serve-tls-key`; plaintext
   listeners are restricted to loopback. Its automatic `/browser-token`
@@ -141,8 +169,8 @@ runners. They are sandbox failures, not code failures.
   packaged and decoded from its HLS playlist with local FFprobe/FFmpeg; this
   does not verify browser playback or audio. No recording or production
   RTMP/WHIP ingest.
-- **No multi-node** (§11) and no device matrix (§10.5, blocked on
-  physical devices).
+- The in-memory multi-node prototype is not a distributed deployment. A
+  physical-device matrix remains blocked on physical devices (§10.5).
 - **Swap-zero mechanism unidentified** (job 18.3, needs owner
   approval); the no-pool rule is unproven in the zero-total edge
   case. Swap thresholds 2,048/2,500 MiB are superseded (job 18.2);
@@ -154,8 +182,9 @@ runners. They are sandbox failures, not code failures.
   the reference machine (REPORT.md §4.5).
 - **No separate liveness endpoint.** `/health` is a readiness check: it now
   verifies token-auth configuration, the Pion API, the default room runtime,
-  and registered dependencies, returning 503 when any are unavailable. It
-  does not prove external TURN, NAT traversal, or remote media connectivity.
+  and registered dependencies. The M7-H handler returns 503 when a registered
+  `sfuReadiness` dependency fails. Neither handler proves external TURN, NAT
+  traversal, public-network reachability, or a production SLO.
 - **Egress shards default off** (count 0); keep-or-delete decision
   owed under a matched benchmark (jobs 2.10, 5.9).
 - **No power figures anywhere** — by rule (job 18.6, done): no
@@ -173,6 +202,10 @@ runners. They are sandbox failures, not code failures.
   using the token but does not close an established PeerConnection; entries
   are lost on restart. For immediate global invalidation, rotate the HMAC
   signing key and reconnect participants.
-- **No CI run yet** (job 15.3, job content written, wiring owed to
-  cluster A). No nightly run yet (15.4, staged). No 24 h soak yet
-  (15.8, staged; pilot blocked by the VM UDP sandbox).
+- **Upstream CI passed at commit `5c6282ec15f74003d35832cfc9bd0730e92116a1`.**
+  Both `check` and `loopback-integration` passed in
+  [run 47557097787](https://github.com/kn33r0s3/hami-media/actions/runs/47557097787),
+  including source-manifest verification, browser SDK tests, gofmt, vet, full
+  tests, race tests, fuzz smoke, and loopback integration. This does not cover
+  the current sync commit until its own CI runs. A nightly run and a 24-hour
+  soak are not established.
