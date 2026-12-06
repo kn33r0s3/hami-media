@@ -126,3 +126,17 @@ test('complete replaceable state is sent over the direct data channel', async ()
   assert.deepEqual(Array.from(sent.slice(HamiLiveState.HEADER_SIZE)), [7, 8]);
   direct.closeAll();
 });
+
+test('constructor subscribes to signaling even when this peer only receives', () => {
+  const client = fakeClient();
+  client._eventSource = null;
+  let connectCount = 0;
+  client.connectEvents = () => {
+    connectCount++;
+    client._eventSource = {};
+  };
+  const direct = new HamiDirectPeer(client);
+  assert.equal(connectCount, 1);
+  assert.equal(typeof client.onPeerSignal, 'function');
+  direct.closeAll();
+});
