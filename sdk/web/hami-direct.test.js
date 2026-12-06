@@ -49,6 +49,7 @@ function fakeClient() {
     getRTCConfiguration() {
       return { iceTransportPolicy: 'relay', iceServers: [{ urls: 'turn:example' }] };
     },
+    hasRole(role) { return role === 'publish' || role === 'subscribe'; },
     _pcFactory(configuration) {
       const pc = new FakePeerConnection(configuration);
       client.configurations.push(configuration);
