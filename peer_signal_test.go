@@ -1,0 +1,102 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestServeHandlePeerSignalUsesSignedSenderAndTargetsRecipient(t *testing.T) {
+	verifier := testSFUAuthVerifier(t)
+	server := &m7hRemoteSFUServer{auth: verifier, requireAuth: true}
+	state := newServeState()
+	broker, events, ok := state.subscribeRoom(verifier.room)
+	if !ok {
+		t.Fatal("room broker unavailable")
+	}
+	defer broker.unsubscribe(events)
+
+	token, err := mintBrowserSFUTokenForRoom(verifier, verifier.room, "publisher-1", sfuTokenRolePublish, browserTokenDefaultTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(servePeerSignalRequest{
+		Token: token, To: "viewer-1", SignalID: "offer-1", Kind: "offer", SDP: "v=0\r\n",
+	})
+	request := httptest.NewRequest(http.MethodPost, "/rooms/"+verifier.room+"/peer-signal", strings.NewReader(string(body)))
+	response := httptest.NewRecorder()
+
+	serveHandlePeerSignal(response, request, server, state, verifier.room)
+
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want %d: %s", response.Code, http.StatusAccepted, response.Body.String())
+	}
+	select {
+	case event := <-events:
+		if event.Type != "peer-signal" {
+			t.Fatalf("event type = %q, want peer-signal", event.Type)
+		}
+		signal, ok := event.Data.(servePeerSignalEvent)
+		if !ok {
+			t.Fatalf("event data type = %T", event.Data)
+		}
+		if signal.From != "publisher-1" || signal.To != "viewer-1" || signal.SignalID != "offer-1" || signal.Kind != "offer" {
+			t.Fatalf("unexpected signal: %+v", signal)
+		}
+	case <-request.Context().Done():
+		t.Fatal("request unexpectedly cancelled")
+	default:
+		t.Fatal("peer signal was not published")
+	}
+}
+
+func TestServePeerSignalRejectsInvalidAuthorizationAndPayload(t *testing.T) {
+	verifier := testSFUAuthVerifier(t)
+	server := &m7hRemoteSFUServer{auth: verifier, requireAuth: true}
+	state := newServeState()
+	validToken, err := mintBrowserSFUTokenForRoom(verifier, verifier.room, "publisher-1", sfuTokenRolePublish, browserTokenDefaultTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name string
+		body servePeerSignalRequest
+		want int
+	}{
+		{name: "invalid token", body: servePeerSignalRequest{Token: "bad", To: "viewer", SignalID: "id", Kind: "offer", SDP: "v=0"}, want: http.StatusUnauthorized},
+		{name: "unknown kind", body: servePeerSignalRequest{Token: validToken, To: "viewer", SignalID: "id", Kind: "candidate", SDP: "candidate"}, want: http.StatusBadRequest},
+		{name: "self signaling", body: servePeerSignalRequest{Token: validToken, To: "publisher-1", SignalID: "id", Kind: "offer", SDP: "v=0"}, want: http.StatusBadRequest},
+		{name: "oversized SDP", body: servePeerSignalRequest{Token: validToken, To: "viewer", SignalID: "id", Kind: "offer", SDP: strings.Repeat("x", maxPeerSignalSDPBytes+1)}, want: http.StatusBadRequest},
+		{name: "signal ID whitespace", body: servePeerSignalRequest{Token: validToken, To: "viewer", SignalID: "bad id", Kind: "offer", SDP: "v=0"}, want: http.StatusBadRequest},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			body, _ := json.Marshal(tc.body)
+			request := httptest.NewRequest(http.MethodPost, "/rooms/"+verifier.room+"/peer-signal", strings.NewReader(string(body)))
+			response := httptest.NewRecorder()
+			serveHandlePeerSignal(response, request, server, state, verifier.room)
+			if response.Code != tc.want {
+				t.Fatalf("status = %d, want %d: %s", response.Code, tc.want, response.Body.String())
+			}
+		})
+	}
+}
+
+func TestPeerSignalSSEVisibilityIsRecipientOnly(t *testing.T) {
+	event := sseEvent{Type: "peer-signal", Data: servePeerSignalEvent{From: "publisher", To: "viewer", SignalID: "id", Kind: "offer", SDP: "secret-sdp"}}
+	if !sseEventVisibleToSubject(event, "viewer") {
+		t.Fatal("target participant did not receive signal")
+	}
+	if sseEventVisibleToSubject(event, "other-viewer") {
+		t.Fatal("non-target participant could receive SDP")
+	}
+	if sseEventVisibleToSubject(event, "") {
+		t.Fatal("anonymous participant could receive SDP")
+	}
+	if !sseEventVisibleToSubject(sseEvent{Type: "chat", Data: "hello"}, "other-viewer") {
+		t.Fatal("ordinary room events should remain visible")
+	}
+}
