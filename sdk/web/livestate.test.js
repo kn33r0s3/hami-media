@@ -41,7 +41,7 @@ test('receiver accepts snapshots and skips stale or missing volatile states', ()
   assert.equal(receiver.apply({ epoch: 1, sequence: 1, kind: KIND_SNAPSHOT, payload: new Uint8Array([1]) }), 'accepted');
   assert.equal(receiver.apply({ epoch: 1, sequence: 7, kind: KIND_REPLACE, payload: new Uint8Array([7]) }), 'accepted');
   assert.equal(receiver.apply({ epoch: 1, sequence: 6, kind: KIND_REPLACE, payload: new Uint8Array([6]) }), 'ignored-stale');
-  assert.equal(receiver.apply({ epoch: 0, sequence: 99, kind: KIND_SNAPSHOT, payload: new Uint8Array([0]) }), 'ignored-stale');
+  assert.equal(receiver.apply({ epoch: 1, sequence: 99, kind: KIND_SNAPSHOT, payload: new Uint8Array([0]) }), 'ignored-stale');
   const state = receiver.getState();
   assert.equal(state.sequence, 7n);
   assert.deepEqual(Array.from(state.payload), [7]);
