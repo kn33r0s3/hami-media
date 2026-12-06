@@ -277,7 +277,7 @@
     "sdk/web/livestate.test.js": "bb8dde066e0c231df7716791a723a4776d3aba2b3a36091c69dd31dd0e42e6e3",
     "security.go": "013cba72e479d48de81d83c05868179b75a4b2682260f57bca56fa9c907d2feb",
     "serve.go": "b3568f2eb11a3c53df7840e679221fdceb04ecc65ee6af44056b5799f4b52b4b",
-    "serve_browser_token_test.go": "831584336d5e0baba8de91959e1bde7d373304134d0abee6899079774144e7ac",
+    "serve_browser_token_test.go": "ad4f7ce872271f528df160f669d5bb2ee5498b103c05c8a07e0519509262a298",
     "serve_media_tracks_test.go": "9b37f8057599e0007f1ee672076a7996143f4c1cc2bec40d2f3f7f734fbc5ea4",
     "session_resume.go": "72cc2e336d785009126c8fc936a939dc907660a3a0308d8062ae0bc87bddf662",
     "session_resume_test.go": "1e573ba8a1a042c15de0e28d8a9e6957115423c34719dfafe5cfc8c9f9974d7c",
