@@ -84,7 +84,7 @@ test('direct offer uses a peer connection, full ICE gathering, and replaceable s
 
 test('remote offer creates an answer and sends it to the signed offerer identity', async () => {
   const client = fakeClient();
-  const direct = new HamiDirectPeer(client);
+  const direct = new HamiDirectPeer(client, { authorizeIncomingOffer: async () => true });
   const session = await direct.handleSignal({
     from: 'publisher-1', to: 'viewer-1', signal_id: 'signal-1', kind: 'offer', sdp: 'offer-sdp'
   });
@@ -138,5 +138,38 @@ test('constructor subscribes to signaling even when this peer only receives', ()
   const direct = new HamiDirectPeer(client);
   assert.equal(connectCount, 1);
   assert.equal(typeof client.onPeerSignal, 'function');
+  direct.closeAll();
+});
+
+test('incoming offers are denied by default and before allocating a peer connection', async () => {
+  const client = fakeClient();
+  const direct = new HamiDirectPeer(client);
+  const result = await direct.handleSignal({
+    from: 'publisher-1', to: 'viewer-1', signal_id: 'signal-2', kind: 'offer', sdp: 'offer-sdp'
+  });
+  assert.equal(result, null);
+  assert.equal(client.peers.length, 0);
+  direct.closeAll();
+});
+
+test('incoming offers can be approved asynchronously by the application', async () => {
+  const client = fakeClient();
+  const approvals = [];
+  const direct = new HamiDirectPeer(client, {
+    async authorizeIncomingOffer(request) {
+      approvals.push(request);
+      return request.peerID === 'trusted-publisher';
+    }
+  });
+  const denied = await direct.handleSignal({
+    from: 'unknown', to: 'viewer-1', signal_id: 'signal-denied', kind: 'offer', sdp: 'offer-sdp'
+  });
+  const accepted = await direct.handleSignal({
+    from: 'trusted-publisher', to: 'viewer-1', signal_id: 'signal-approved', kind: 'offer', sdp: 'offer-sdp'
+  });
+  assert.equal(denied, null);
+  assert.equal(accepted.peerID, 'trusted-publisher');
+  assert.equal(client.peers.length, 1);
+  assert.deepEqual(approvals.map(item => item.peerID), ['unknown', 'trusted-publisher']);
   direct.closeAll();
 });
