@@ -1,6 +1,6 @@
 # Known limitations
 
-Status: updated 2 Dec 2026.
+Status: updated 5 Dec 2026.
 Every failing test and every disabled feature is listed here. If a
 limitation is not in this file, it is either fixed or it was missed
 — report the miss, do not assume it away.
@@ -38,10 +38,20 @@ runners. They are sandbox failures, not code failures.
 
 ## Disabled / missing features
 
-- **SRTP replay protection OFF** in three places (viewer clients,
-  publisher clients, router) — job 2.1, confirmed bug, fix owed.
-- **H.264 multi-slice pictures overcounted as frames**
-  (`readH264Frames`) — job 2.9, confirmed bug, fix owed.
+- **SRTP replay protection:** Pion's default replay protection is enabled
+  for viewer, publisher, and router peers. The replay-disabled build-tag
+  escape hatch was removed. Tests cover both accepting an unseen late
+  packet within the replay window and rejecting a replay; the genuine-loss
+  NACK integration test remains part of the default suite.
+- **H.264 picture frame counting:** the old job 2.9 limitation is resolved
+  in `internal/hamicore/h264.go`, which groups slices by
+  `first_mb_in_slice` for the supported common bitstream cases and rejects a
+  malformed or truncated `first_mb_in_slice` prefix in the Annex-B source and
+  packager paths.
+  Tests cover IDR/delta multi-slice pictures, one-byte reader boundaries,
+  timestamp/marker-delimited RTP frames, and malformed slice headers. This is
+  not a full SPS/PPS-aware primary-coded-picture boundary parser; streams
+  using FMO/ASO or other picture-boundary edge cases still need validation.
 - **H.264 only** — VP8/VP9/AV1 neither tested nor listed as
   supported (job 6.9).
 - **Adaptive RID switching is not end-to-end certified.** The current
@@ -110,19 +120,27 @@ runners. They are sandbox failures, not code failures.
 - **No independent track, subscription, or bandwidth admission limits.**
   Existing per-subscription queues are bounded, but ingress/egress
   bandwidth, socket/file-descriptor pressure, and per-room CPU/memory
-  budgets are not yet separately controlled or measured.
-- **No multi-node** (§11), packager (§13.1), supported SDKs (§10),
-  webhooks, or wired data channel.
-- **No hardened public browser deployment.** The `serve` mode is a
-  browser-facing HTTP service and can bind to a non-loopback address, but it
-  does not terminate TLS. Its automatic `/browser-token` endpoint is
-  loopback-only; remote clients require operator-minted room/role tokens.
-  Public ICE address and UDP-range settings exist, but remote-network media
-  and NAT/TURN behavior have not passed an end-to-end test. Put signaling
-  behind trusted HTTPS, expose only required UDP ranges, and do not treat this
-  mode as production-ready without independent security and network review.
-- **No packager** — no HLS/CMAF output (jobs 13.1/13.2). No
-  recording, no RTMP/WHIP ingest.
+  budgets are not yet separately controlled or measured. Browser SSE event
+  connections are now bounded at 128 per room and 1,024 per process; these
+  software limits are not capacity measurements.
+- **No multi-node** (§11), supported SDKs (§10), webhooks, or wired data
+  channel.
+- **No production-ready public browser deployment.** The `serve` mode now
+  supports direct TLS 1.2+ with `-serve-tls-cert`/`-serve-tls-key`; plaintext
+  listeners are restricted to loopback. Its automatic `/browser-token`
+  endpoint is loopback-only; remote clients require operator-minted
+  room/role tokens. Tokens for authenticated GET endpoints are accepted in
+  the Authorization header, not URL query parameters. Public ICE address and
+  UDP-range settings exist, but remote-network media and NAT/TURN behavior
+  have not passed an end-to-end test. Public TLS scanning and external network
+  review remain outstanding.
+- **CMAF is finite-file only.** `outputs` and `cmd/hami-packager` can produce
+  finite H.264/fMP4 media segments and an HLS playlist. There is no live
+  packager, DASH output, audio muxing, authenticated HTTP media gateway, or
+  browser CMAF playback path. A synthetic 3-second 640x360 H.264 stream was
+  packaged and decoded from its HLS playlist with local FFprobe/FFmpeg; this
+  does not verify browser playback or audio. No recording or production
+  RTMP/WHIP ingest.
 - **No multi-node** (§11) and no device matrix (§10.5, blocked on
   physical devices).
 - **Swap-zero mechanism unidentified** (job 18.3, needs owner
@@ -134,16 +152,27 @@ runners. They are sandbox failures, not code failures.
 - **20x10,000 fails systematically** at the macOS kernel loopback
   limit (~98% ingress wait) — not a code limit, but the ceiling on
   the reference machine (REPORT.md §4.5).
-- **`/health` returns ready unconditionally** — no failing-
-  dependency -> not-ready behavior (job 14.4 partial).
+- **No separate liveness endpoint.** `/health` is a readiness check: it now
+  verifies token-auth configuration, the Pion API, the default room runtime,
+  and registered dependencies, returning 503 when any are unavailable. It
+  does not prove external TURN, NAT traversal, or remote media connectivity.
 - **Egress shards default off** (count 0); keep-or-delete decision
   owed under a matched benchmark (jobs 2.10, 5.9).
 - **No power figures anywhere** — by rule (job 18.6, done): no
   result contains a power figure without a meter measurement.
-- **No Docker image built yet** (no daemon in the VM) and no
-  digest pin on the base images (job 17.1, partial).
-- **No supported SDKs.** `sdk/web/hami.js` is an experimental prototype
-  that calls routes the server does not implement; see `docs/sdk.md`.
+- **No published OCI image.** The Go and Debian base-image indexes are now
+  pinned by digest, and a local `hami-media:verify` image build passed. No
+  registry push, vulnerability scan, SBOM, signature, or production runtime
+  validation was performed.
+- **No complete, stable SDK ecosystem.** Initial Go and Node backend clients,
+  a runnable Go local quickstart, and an experimental browser package exist.
+  The backend packages have local unit and actual-handler integration tests,
+  but have not been validated in external consumer projects. Browser SDK and
+  real-network media behavior remain unverified. See `docs/sdk.md`.
+- **Token revocation is process-local.** Revocation blocks future requests
+  using the token but does not close an established PeerConnection; entries
+  are lost on restart. For immediate global invalidation, rotate the HMAC
+  signing key and reconnect participants.
 - **No CI run yet** (job 15.3, job content written, wiring owed to
   cluster A). No nightly run yet (15.4, staged). No 24 h soak yet
   (15.8, staged; pilot blocked by the VM UDP sandbox).

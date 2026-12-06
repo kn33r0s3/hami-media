@@ -1,0 +1,21 @@
+{
+  "name": "hami-media-browser-sdk",
+  "version": "0.4.0",
+  "description": "Browser client for Hami media signaling",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs",
+      "require": "./hami.js"
+    }
+  },
+  "scripts": {
+    "test": "node --test hami.test.js index.test.mjs"
+  },
+  "files": [
+    "README.md",
+    "hami.js",
+    "index.d.ts",
+    "index.mjs"
+  ]
+}

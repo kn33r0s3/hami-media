@@ -115,6 +115,26 @@ func (server *m7hRemoteSFUServer) rootServer() *m7hRemoteSFUServer {
 	return server
 }
 
+func (server *m7hRemoteSFUServer) readinessFailures() []string {
+	if server == nil {
+		return []string{"server"}
+	}
+	root := server.rootServer()
+	var failing []string
+	if root.auth == nil || len(root.auth.key) < sfuTokenMinKeyBytes {
+		failing = append(failing, "token_auth")
+	}
+	if len(root.apis) == 0 || root.apis[0] == nil {
+		failing = append(failing, "pion_api")
+	}
+	if root.rooms == nil {
+		failing = append(failing, "room_manager")
+	} else if err := root.rooms.readinessError(root.defaultRoom); err != nil {
+		failing = append(failing, "room_runtime")
+	}
+	return failing
+}
+
 func (server *m7hRemoteSFUServer) createRoomRuntime(roomID string) (*m7hRemoteSFUServer, error) {
 	root := server.rootServer()
 	if root.auth == nil || len(root.auth.key) == 0 {
@@ -129,6 +149,7 @@ func (server *m7hRemoteSFUServer) createRoomRuntime(roomID string) (*m7hRemoteSF
 	}
 	auth.turnURL = root.auth.turnURL
 	auth.turnSecret = root.auth.turnSecret
+	auth.revocations = root.auth.revocations
 	router, err := newSFURouter(root.apis[0])
 	if err != nil {
 		return nil, err
@@ -197,6 +218,7 @@ func (server *m7hRemoteSFUServer) initializeRooms(defaultRoom string, maxRooms i
 	root.publishers = runtime.publishers
 	root.viewers = runtime.viewers
 	root.admin = newAdminServer(root.rooms, adminKey, nil, nil)
+	root.admin.auth = root.auth
 	return nil
 }
 
@@ -393,26 +415,72 @@ func (server *m7hRemoteSFUServer) metricsHandler() http.Handler {
 }
 
 type sfuForwardingMetrics struct {
-	RTPIngressPackets        uint64  `json:"rtp_ingress_packets"`
-	RTPIngressPayloadBytes   uint64  `json:"rtp_ingress_payload_bytes"`
-	RTPForwardedPackets      uint64  `json:"rtp_forwarded_packets"`
-	RTPForwardedPayloadBytes uint64  `json:"rtp_forwarded_payload_bytes"`
-	RTPQueueDrops            uint64  `json:"rtp_queue_drops"`
-	RTPQueueDepth            int     `json:"rtp_queue_depth"`
-	RTPForwardWriteSamples   uint64  `json:"rtp_forward_write_samples"`
-	RTPForwardWriteMeanNS    float64 `json:"rtp_forward_write_mean_ns"`
-	RTPQueueWaitSamples      uint64  `json:"rtp_queue_wait_samples"`
-	RTPQueueWaitMeanNS       float64 `json:"rtp_queue_wait_mean_ns"`
-	rtpForwardWriteNanos     uint64  `json:"-"`
-	rtpQueueWaitNanos        uint64  `json:"-"`
+	RTPIngressPackets           uint64  `json:"rtp_ingress_packets"`
+	RTPIngressPayloadBytes      uint64  `json:"rtp_ingress_payload_bytes"`
+	RTPFanoutConsidered         uint64  `json:"rtp_fanout_considered"`
+	RTPLayerFiltered            uint64  `json:"rtp_layer_filtered"`
+	RTPInactiveFiltered         uint64  `json:"rtp_inactive_filtered"`
+	RTPSourceSelectionFiltered  uint64  `json:"rtp_source_selection_filtered"`
+	RTPKeyframeRecoveryFiltered uint64  `json:"rtp_keyframe_recovery_filtered"`
+	RTPAdaptiveSourceFiltered   uint64  `json:"rtp_adaptive_source_filtered"`
+	RTPQueueEnqueued            uint64  `json:"rtp_queue_enqueued"`
+	RTPQueueDequeued            uint64  `json:"rtp_queue_dequeued"`
+	RTPForwardedPackets         uint64  `json:"rtp_forwarded_packets"`
+	RTPForwardedPayloadBytes    uint64  `json:"rtp_forwarded_payload_bytes"`
+	RTPQueueDrops               uint64  `json:"rtp_queue_drops"`
+	RTPIntentionalShed          uint64  `json:"rtp_intentional_shed"`
+	RTPQueueFullRejected        uint64  `json:"rtp_queue_full_rejected"`
+	RTPQueueEvicted             uint64  `json:"rtp_queue_evicted"`
+	RTPStaleDisposed            uint64  `json:"rtp_stale_disposed"`
+	RTPLifecycleCancelled       uint64  `json:"rtp_lifecycle_cancelled"`
+	RTPOriginalWriteAttempts    uint64  `json:"rtp_original_write_attempts"`
+	RTPOriginalWriteSucceeded   uint64  `json:"rtp_original_write_succeeded"`
+	RTPOriginalWriteFailed      uint64  `json:"rtp_original_write_failed"`
+	RTPOriginalFaultInjected    uint64  `json:"rtp_original_fault_injected_drops"`
+	RTPRetransmitWriteAttempts  uint64  `json:"rtp_retransmit_write_attempts"`
+	RTPRetransmitWriteSucceeded uint64  `json:"rtp_retransmit_write_succeeded"`
+	RTPRetransmitWriteFailed    uint64  `json:"rtp_retransmit_write_failed"`
+	RTPRetransmitFaultInjected  uint64  `json:"rtp_retransmit_fault_injected_drops"`
+	RTPLayerStepdowns           uint64  `json:"rtp_layer_stepdowns"`
+	RTPSlowViewerTerminations   uint64  `json:"rtp_slow_viewer_terminations"`
+	RTPQueueDepth               int     `json:"rtp_queue_depth"`
+	RTPForwardWriteSamples      uint64  `json:"rtp_forward_write_samples"`
+	RTPForwardWriteMeanNS       float64 `json:"rtp_forward_write_mean_ns"`
+	RTPQueueWaitSamples         uint64  `json:"rtp_queue_wait_samples"`
+	RTPQueueWaitMeanNS          float64 `json:"rtp_queue_wait_mean_ns"`
+	rtpForwardWriteNanos        uint64  `json:"-"`
+	rtpQueueWaitNanos           uint64  `json:"-"`
 }
 
 func (metrics *sfuForwardingMetrics) add(other sfuForwardingMetrics) {
 	metrics.RTPIngressPackets += other.RTPIngressPackets
 	metrics.RTPIngressPayloadBytes += other.RTPIngressPayloadBytes
+	metrics.RTPFanoutConsidered += other.RTPFanoutConsidered
+	metrics.RTPLayerFiltered += other.RTPLayerFiltered
+	metrics.RTPInactiveFiltered += other.RTPInactiveFiltered
+	metrics.RTPSourceSelectionFiltered += other.RTPSourceSelectionFiltered
+	metrics.RTPKeyframeRecoveryFiltered += other.RTPKeyframeRecoveryFiltered
+	metrics.RTPAdaptiveSourceFiltered += other.RTPAdaptiveSourceFiltered
+	metrics.RTPQueueEnqueued += other.RTPQueueEnqueued
+	metrics.RTPQueueDequeued += other.RTPQueueDequeued
 	metrics.RTPForwardedPackets += other.RTPForwardedPackets
 	metrics.RTPForwardedPayloadBytes += other.RTPForwardedPayloadBytes
 	metrics.RTPQueueDrops += other.RTPQueueDrops
+	metrics.RTPIntentionalShed += other.RTPIntentionalShed
+	metrics.RTPQueueFullRejected += other.RTPQueueFullRejected
+	metrics.RTPQueueEvicted += other.RTPQueueEvicted
+	metrics.RTPStaleDisposed += other.RTPStaleDisposed
+	metrics.RTPLifecycleCancelled += other.RTPLifecycleCancelled
+	metrics.RTPOriginalWriteAttempts += other.RTPOriginalWriteAttempts
+	metrics.RTPOriginalWriteSucceeded += other.RTPOriginalWriteSucceeded
+	metrics.RTPOriginalWriteFailed += other.RTPOriginalWriteFailed
+	metrics.RTPOriginalFaultInjected += other.RTPOriginalFaultInjected
+	metrics.RTPRetransmitWriteAttempts += other.RTPRetransmitWriteAttempts
+	metrics.RTPRetransmitWriteSucceeded += other.RTPRetransmitWriteSucceeded
+	metrics.RTPRetransmitWriteFailed += other.RTPRetransmitWriteFailed
+	metrics.RTPRetransmitFaultInjected += other.RTPRetransmitFaultInjected
+	metrics.RTPLayerStepdowns += other.RTPLayerStepdowns
+	metrics.RTPSlowViewerTerminations += other.RTPSlowViewerTerminations
 	metrics.RTPQueueDepth += other.RTPQueueDepth
 	metrics.RTPForwardWriteSamples += other.RTPForwardWriteSamples
 	metrics.RTPQueueWaitSamples += other.RTPQueueWaitSamples
@@ -434,12 +502,14 @@ func (router *sfuRouter) forwardingStats() sfuForwardingMetrics {
 		return sfuForwardingMetrics{}
 	}
 	var queueDepth int
+	var metrics sfuForwardingMetrics
 	router.mu.RLock()
 	for _, viewer := range router.viewers {
 		for _, subscription := range viewer.subscriptions {
 			if subscription.egressShard == nil {
 				queueDepth += len(subscription.rtpQueue)
 			}
+			metricsFromSubscription(&metrics, subscription)
 		}
 	}
 	for _, track := range router.tracks {
@@ -454,28 +524,53 @@ func (router *sfuRouter) forwardingStats() sfuForwardingMetrics {
 	}
 	router.mu.RUnlock()
 
-	metrics := sfuForwardingMetrics{
-		RTPIngressPackets:        router.rtpIngressPackets.Load(),
-		RTPIngressPayloadBytes:   router.rtpIngressPayloadBytes.Load(),
-		RTPForwardedPackets:      router.rtpForwarded.Load(),
-		RTPForwardedPayloadBytes: router.rtpForwardPayloadBytes.Load(),
-		RTPQueueDrops:            router.rtpQueueDropped.Load(),
-		RTPQueueDepth:            queueDepth,
-		RTPForwardWriteSamples:   router.rtpForwardSamples.Load(),
-		RTPQueueWaitSamples:      router.rtpQueueWaitSamples.Load(),
-		rtpForwardWriteNanos:     router.rtpForwardNanos.Load(),
-		rtpQueueWaitNanos:        router.rtpQueueWaitNanos.Load(),
-	}
+	metrics.RTPIngressPackets = router.rtpIngressPackets.Load()
+	metrics.RTPIngressPayloadBytes = router.rtpIngressPayloadBytes.Load()
+	metrics.RTPForwardedPackets = router.rtpForwarded.Load()
+	metrics.RTPForwardedPayloadBytes = router.rtpForwardPayloadBytes.Load()
+	metrics.RTPQueueDrops = router.rtpQueueDropped.Load()
+	metrics.RTPIntentionalShed = router.rtpIntentionalShed.Load()
+	metrics.RTPQueueDepth = queueDepth
+	metrics.RTPForwardWriteSamples = router.rtpForwardSamples.Load()
+	metrics.RTPQueueWaitSamples = router.rtpQueueWaitSamples.Load()
+	metrics.rtpForwardWriteNanos = router.rtpForwardNanos.Load()
+	metrics.rtpQueueWaitNanos = router.rtpQueueWaitNanos.Load()
 	metrics.finish()
 	return metrics
 }
 
+func metricsFromSubscription(metrics *sfuForwardingMetrics, subscription *sfuSubscription) {
+	metrics.RTPFanoutConsidered += subscription.rtpFanoutConsidered.Load()
+	metrics.RTPLayerFiltered += subscription.layerFiltered.Load()
+	metrics.RTPInactiveFiltered += subscription.rtpInactiveFiltered.Load()
+	metrics.RTPSourceSelectionFiltered += subscription.rtpSourceSelectionFiltered.Load()
+	metrics.RTPKeyframeRecoveryFiltered += subscription.rtpKeyframeFiltered.Load()
+	metrics.RTPAdaptiveSourceFiltered += subscription.rtpAdaptiveFiltered.Load()
+	metrics.RTPQueueEnqueued += subscription.rtpQueueEnqueued.Load()
+	metrics.RTPQueueDequeued += subscription.rtpQueueDequeued.Load()
+	metrics.RTPQueueFullRejected += subscription.rtpQueueFullRejected.Load()
+	metrics.RTPQueueEvicted += subscription.rtpQueueEvicted.Load()
+	metrics.RTPStaleDisposed += subscription.rtpStaleDisposed.Load()
+	metrics.RTPLifecycleCancelled += subscription.rtpLifecycleCancelled.Load()
+	metrics.RTPOriginalWriteAttempts += subscription.rtpOriginalWriteAttempts.Load()
+	metrics.RTPOriginalWriteSucceeded += subscription.rtpOriginalWriteSucceeded.Load()
+	metrics.RTPOriginalWriteFailed += subscription.rtpOriginalWriteFailed.Load()
+	metrics.RTPOriginalFaultInjected += subscription.rtpOriginalFaultInjected.Load()
+	metrics.RTPRetransmitWriteAttempts += subscription.rtpRetransmitWriteAttempts.Load()
+	metrics.RTPRetransmitWriteSucceeded += subscription.rtpRetransmitWriteSucceeded.Load()
+	metrics.RTPRetransmitWriteFailed += subscription.rtpRetransmitWriteFailed.Load()
+	metrics.RTPRetransmitFaultInjected += subscription.rtpRetransmitFaultInjected.Load()
+	metrics.RTPLayerStepdowns += subscription.layerStepDowns.Load()
+	metrics.RTPSlowViewerTerminations += subscription.slowViewerDrops.Load()
+}
+
 type sfuRoomStats struct {
-	RoomID        string `json:"room_id"`
-	Publishers    int    `json:"publishers"`
-	Subscribers   int    `json:"subscribers"`
-	Tracks        int    `json:"tracks"`
-	Subscriptions int    `json:"subscriptions"`
+	RoomID                 string                     `json:"room_id"`
+	Publishers             int                        `json:"publishers"`
+	Subscribers            int                        `json:"subscribers"`
+	Tracks                 int                        `json:"tracks"`
+	Subscriptions          int                        `json:"subscriptions"`
+	ForwardingBySubscriber []sfuRTPForwardingSnapshot `json:"forwarding_by_subscriber,omitempty"`
 	sfuForwardingMetrics
 }
 
@@ -494,6 +589,10 @@ type sfuServerStats struct {
 }
 
 func (server *m7hRemoteSFUServer) statsSnapshot() sfuServerStats {
+	return server.statsSnapshotWithSubscriberDetails(false)
+}
+
+func (server *m7hRemoteSFUServer) statsSnapshotWithSubscriberDetails(includeSubscriberDetails bool) sfuServerStats {
 	root := server.rootServer()
 	var result sfuServerStats
 	var memory runtime.MemStats
@@ -520,6 +619,9 @@ func (server *m7hRemoteSFUServer) statsSnapshot() sfuServerStats {
 			Subscribers: result.Subscribers, Tracks: result.Tracks,
 			Subscriptions: result.Subscriptions, sfuForwardingMetrics: result.sfuForwardingMetrics,
 		}}
+		if includeSubscriberDetails && server.router != nil {
+			result.Rooms[0].ForwardingBySubscriber = server.router.forwardingSnapshots(server.roomID)
+		}
 		return result
 	}
 
@@ -543,6 +645,9 @@ func (server *m7hRemoteSFUServer) statsSnapshot() sfuServerStats {
 		runtime.mu.RUnlock()
 		roomStats.Tracks, _, roomStats.Subscriptions, _ = runtime.router.counts()
 		roomStats.sfuForwardingMetrics = runtime.router.forwardingStats()
+		if includeSubscriberDetails {
+			roomStats.ForwardingBySubscriber = runtime.router.forwardingSnapshots(name)
+		}
 		release()
 		result.Publishers += roomStats.Publishers
 		result.Subscribers += roomStats.Subscribers

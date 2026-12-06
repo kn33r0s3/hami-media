@@ -99,7 +99,11 @@ func ReadH264FramesWithDuration(source io.Reader, frameDuration time.Duration) (
 			h264reader.NalUnitTypeCodedSliceNonIdr,
 			h264reader.NalUnitTypeCodedSliceDataPartitionA:
 			isIDR := nal.UnitType == h264reader.NalUnitTypeCodedSliceIdr
-			if pendingHasSlice && h264FirstMBInSlice(nal.Data) {
+			startsPicture, validSliceHeader := H264SliceStartsPictureChecked(nal.Data)
+			if !validSliceHeader {
+				return nil, errors.New("H.264 source contains a malformed first_mb_in_slice prefix")
+			}
+			if pendingHasSlice && startsPicture {
 				if err := flush(); err != nil {
 					return nil, err
 				}
@@ -126,10 +130,18 @@ func ReadH264FramesWithDuration(source io.Reader, frameDuration time.Duration) (
 	return frames, nil
 }
 
-// h264FirstMBInSlice identifies picture starts; malformed slice headers fail closed as a new picture.
-func h264FirstMBInSlice(nal []byte) bool {
+// H264SliceStartsPicture reports whether a slice starts a new picture.
+// Malformed slice headers fail closed as a new picture.
+func H264SliceStartsPicture(nal []byte) bool {
+	startsPicture, valid := H264SliceStartsPictureChecked(nal)
+	return !valid || startsPicture
+}
+
+// H264SliceStartsPictureChecked also reports whether first_mb_in_slice was
+// completely present and bounded in the NAL payload.
+func H264SliceStartsPictureChecked(nal []byte) (startsPicture, valid bool) {
 	if len(nal) < 2 {
-		return true
+		return false, false
 	}
 	leadingZeros, consecutiveZeros := 0, 0
 	for i := 1; i < len(nal); i++ {
@@ -140,11 +152,11 @@ func h264FirstMBInSlice(nal []byte) bool {
 		}
 		for mask := byte(0x80); mask != 0; mask >>= 1 {
 			if value&mask != 0 {
-				return leadingZeros == 0
+				return leadingZeros == 0, true
 			}
 			leadingZeros++
 			if leadingZeros > 31 {
-				return true
+				return false, false
 			}
 		}
 		if value == 0 {
@@ -155,7 +167,7 @@ func h264FirstMBInSlice(nal []byte) bool {
 			consecutiveZeros = 0
 		}
 	}
-	return true
+	return false, false
 }
 
 func appendAnnexBNAL(dst, nal []byte) []byte {

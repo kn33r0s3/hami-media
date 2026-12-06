@@ -124,6 +124,7 @@ func TestBrowserTokenMintHandlerRejectsInvalidRequest(t *testing.T) {
 		{name: "missing subject", method: http.MethodPost, body: `{"role":"publish"}`, wantStatus: http.StatusBadRequest},
 		{name: "invalid role", method: http.MethodPost, body: `{"role":"admin","subject":"streamer-1"}`, wantStatus: http.StatusBadRequest},
 	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			request := httptest.NewRequest(tt.method, "http://127.0.0.1/browser-token", strings.NewReader(tt.body))
@@ -137,6 +138,26 @@ func TestBrowserTokenMintHandlerRejectsInvalidRequest(t *testing.T) {
 				t.Fatalf("status = %d, want %d: %s", response.Code, tt.wantStatus, response.Body.String())
 			}
 		})
+	}
+}
+
+func TestBrowserBearerTokenRequiresAuthorizationHeader(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/rooms/demo/members?token=url-secret", nil)
+	request.Header.Set("Authorization", "Bearer header-secret")
+	if got := browserBearerToken(request); got != "header-secret" {
+		t.Fatalf("Authorization token = %q, want header token", got)
+	}
+
+	request.Header.Del("Authorization")
+	if got := browserBearerToken(request); got != "" {
+		t.Fatalf("token query was treated as Authorization: %q", got)
+	}
+	response := httptest.NewRecorder()
+	if !rejectURLBrowserToken(response, request) {
+		t.Fatal("token query was not rejected")
+	}
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("query token response = %d, want %d", response.Code, http.StatusBadRequest)
 	}
 }
 

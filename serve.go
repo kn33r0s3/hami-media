@@ -21,6 +21,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -41,6 +42,13 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
+const (
+	maxServeSSEClients        = 1024
+	maxServeSSEClientsPerRoom = 128
+)
+
+var errServeSSEClientLimit = errors.New("SSE client limit reached")
+
 //go:embed examples sdk/web
 var browserAssets embed.FS
 
@@ -60,31 +68,38 @@ func newSSEBroker() *sseBroker {
 	return &sseBroker{clients: make(map[chan sseEvent]struct{})}
 }
 
-func (b *sseBroker) subscribe() chan sseEvent {
-	ch := make(chan sseEvent, 64)
+func (b *sseBroker) subscribe(maxClients int) (chan sseEvent, bool) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.clients) >= maxClients {
+		return nil, false
+	}
+	ch := make(chan sseEvent, 64)
 	b.clients[ch] = struct{}{}
-	b.mu.Unlock()
-	return ch
+	return ch, true
 }
 
-func (b *sseBroker) unsubscribe(ch chan sseEvent) {
+func (b *sseBroker) unsubscribe(ch chan sseEvent) bool {
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	_, exists := b.clients[ch]
 	if exists {
 		delete(b.clients, ch)
 		close(ch)
 	}
-	b.mu.Unlock()
+	return exists
 }
 
-func (b *sseBroker) close() {
+func (b *sseBroker) close() []chan sseEvent {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	clients := make([]chan sseEvent, 0, len(b.clients))
 	for ch := range b.clients {
 		delete(b.clients, ch)
 		close(ch)
+		clients = append(clients, ch)
 	}
-	b.mu.Unlock()
+	return clients
 }
 
 func (b *sseBroker) publish(ev sseEvent) {
@@ -105,6 +120,7 @@ type serveState struct {
 	brokers     map[string]*sseBroker         // room -> broker
 	chat        map[string][]serveChatMessage // room -> last 50 messages
 	closedRooms map[string]bool
+	sseClients  map[chan sseEvent]struct{}
 	chatLimiter *rateLimiter
 }
 
@@ -165,6 +181,7 @@ func newServeState() *serveState {
 		brokers:     make(map[string]*sseBroker),
 		chat:        make(map[string][]serveChatMessage),
 		closedRooms: make(map[string]bool),
+		sseClients:  make(map[chan sseEvent]struct{}),
 		chatLimiter: newRateLimiter(joinLimitPerIPPerMin, time.Minute),
 	}
 }
@@ -183,18 +200,35 @@ func (s *serveState) broker(room string) *sseBroker {
 	return b
 }
 
-func (s *serveState) subscribeRoom(room string) (*sseBroker, chan sseEvent, bool) {
+func (s *serveState) subscribeRoom(room string) (*sseBroker, chan sseEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closedRooms[room] {
-		return nil, nil, false
+		return nil, nil, fmt.Errorf("room %q does not exist", room)
+	}
+	if len(s.sseClients) >= maxServeSSEClients {
+		return nil, nil, errServeSSEClientLimit
 	}
 	broker := s.brokers[room]
 	if broker == nil {
 		broker = newSSEBroker()
 		s.brokers[room] = broker
 	}
-	return broker, broker.subscribe(), true
+	ch, ok := broker.subscribe(maxServeSSEClientsPerRoom)
+	if !ok {
+		return nil, nil, errServeSSEClientLimit
+	}
+	s.sseClients[ch] = struct{}{}
+	return broker, ch, nil
+}
+
+func (s *serveState) unsubscribeRoom(broker *sseBroker, ch chan sseEvent) {
+	s.mu.Lock()
+	if _, exists := s.sseClients[ch]; exists {
+		delete(s.sseClients, ch)
+		broker.unsubscribe(ch)
+	}
+	s.mu.Unlock()
 }
 
 func (s *serveState) openRoom(room string) {
@@ -220,10 +254,12 @@ func (s *serveState) closeRoom(room string) {
 	}
 	broker := s.brokers[room]
 	delete(s.brokers, room)
-	s.mu.Unlock()
 	if broker != nil {
-		broker.close()
+		for _, ch := range broker.close() {
+			delete(s.sseClients, ch)
+		}
 	}
+	s.mu.Unlock()
 }
 
 func (s *serveState) addMember(m *serveMember) {
@@ -382,10 +418,11 @@ func serveICEPeerSettings(config serveICEConfig) (webrtc.SettingEngine, ice.UDPM
 // runServeMode starts the browser-facing SFU on listenAddr.
 func runServeMode(
 	listenAddr string,
+	tlsCertFile, tlsKeyFile string,
 	maxRooms int,
 	limits capacityLimits,
 	maxRoomPublishers, maxRoomSubscribers int,
-) error {
+) (returnErr error) {
 	managedRuntimeControls := os.Getenv("HAMI_ENABLE_MANAGED_OPERATOR_CONTROLS") == "1"
 	if value := os.Getenv("HAMI_ENABLE_MANAGED_OPERATOR_CONTROLS"); value != "" && value != "1" {
 		return errors.New("HAMI_ENABLE_MANAGED_OPERATOR_CONTROLS must be unset or 1")
@@ -438,17 +475,32 @@ func runServeMode(
 		return fmt.Errorf("initialize room manager: %w", err)
 	}
 	defer func() {
-		_ = server.closeRooms()
+		if err := server.closeRooms(); err != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("close serve rooms: %w", err))
+		}
 		for _, m := range server.muxes {
-			_ = m.Close()
+			if err := m.Close(); err != nil {
+				returnErr = errors.Join(returnErr, fmt.Errorf("close serve ICE mux: %w", err))
+			}
 		}
 	}()
 
+	var tlsConfig *tls.Config
+	if strings.TrimSpace(tlsCertFile) != "" || strings.TrimSpace(tlsKeyFile) != "" {
+		tlsConfig, err = signalingTLSConfig(tlsCertFile, tlsKeyFile)
+		if err != nil {
+			return fmt.Errorf("configure serve TLS: %w", err)
+		}
+	}
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", listenAddr, err)
 	}
 	defer listener.Close()
+	listener, err = configureSignalingListener(listener, tlsConfig)
+	if err != nil {
+		return fmt.Errorf("secure serve listener: %w", err)
+	}
 	if managedRuntimeControls && !isLoopbackListener(listener.Addr()) {
 		return errors.New("managed runtime controls require a loopback listener")
 	}
@@ -466,23 +518,50 @@ func runServeMode(
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	// Graceful shutdown on SIGINT/SIGTERM.
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigCh
-		fmt.Fprintf(os.Stderr, "serve: shutting down...\n")
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = httpServer.Shutdown(ctx)
-	}()
-
-	fmt.Fprintf(os.Stderr, "serve: listening on %s, defaultRoom=%s maxRooms=%d auth=on\n",
-		listener.Addr().String(), authVerifier.room, maxRooms)
-	if err := httpServer.Serve(listener); err != nil && err != http.ErrServerClosed {
-		return err
+	scheme := "http"
+	if tlsConfig != nil {
+		scheme = "https"
 	}
-	return nil
+	fmt.Fprintf(os.Stderr, "serve: listening on %s://%s, defaultRoom=%s maxRooms=%d auth=on\n",
+		scheme, listener.Addr().String(), authVerifier.room, maxRooms)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return serveHTTPUntilContextDone(ctx, httpServer, listener)
+}
+
+func serveHTTPUntilContextDone(ctx context.Context, server *http.Server, listener net.Listener) error {
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- server.Serve(listener)
+	}()
+	select {
+	case err := <-serveDone:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("serve HTTP: %w", err)
+		}
+		return nil
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdownErr := server.Shutdown(shutdownCtx)
+		cancel()
+		if shutdownErr != nil {
+			closeErr := server.Close()
+			serveErr := <-serveDone
+			return errors.Join(
+				fmt.Errorf("graceful HTTP shutdown: %w", shutdownErr),
+				closeErr,
+				wrapHTTPServeError(serveErr),
+			)
+		}
+		return wrapHTTPServeError(<-serveDone)
+	}
+}
+
+func wrapHTTPServeError(err error) error {
+	if err == nil || errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return fmt.Errorf("serve HTTP: %w", err)
 }
 
 // newBrowserServeMux extends the one shared SFU route table with browser-only
@@ -498,7 +577,17 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 			fmt.Fprint(w, `<html><body><h1>Hami Media Server</h1><ul><li><a href="/examples/streamer.html">Streamer</a></li><li><a href="/examples/viewer.html">Viewer</a></li><li><a href="/health">Health</a></li><li><a href="/stats">Stats</a></li></ul></body></html>`)
 		}),
 		"/health": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			writeM7HJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+			if r.Method != http.MethodGet {
+				w.Header().Set("Allow", http.MethodGet)
+				writeM7HJSONError(w, http.StatusMethodNotAllowed, errors.New("GET required"))
+				return
+			}
+			status, code, failing := clusterDServerHealthStatus(server)
+			if code != http.StatusOK {
+				writeM7HJSON(w, code, map[string]any{"status": status, "failing": failing})
+				return
+			}
+			writeM7HJSON(w, code, map[string]string{"status": status})
 		}),
 		"/publisher":       serveHandlePublisher(server, state),
 		"/publisher/leave": serveHandlePublisherLeave(server, state),
@@ -526,7 +615,10 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 				room, action := parts[0], parts[1]
 				switch {
 				case action == "members" && r.Method == http.MethodGet:
-					token := r.URL.Query().Get("token")
+					if rejectURLBrowserToken(w, r) {
+						return
+					}
+					token := browserBearerToken(r)
 					runtime, _, release, err := server.acquireRoomForBrowserToken(token, sfuTokenRoleSubscribe, "", room)
 					if err != nil {
 						writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired token"))
@@ -542,7 +634,10 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 					}
 					writeM7HJSON(w, http.StatusOK, map[string]any{"members": members})
 				case action == "events" && r.Method == http.MethodGet:
-					token := r.URL.Query().Get("token")
+					if rejectURLBrowserToken(w, r) {
+						return
+					}
+					token := browserBearerToken(r)
 					_, _, release, err := server.acquireRoomForBrowserToken(token, sfuTokenRoleSubscribe, "", room)
 					if err != nil {
 						writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired token"))
@@ -653,6 +748,8 @@ func (server *m7hRemoteSFUServer) handleManagedSubscriberControl() http.HandlerF
 				return
 			}
 		}
+		snapshot.RoomID = request.RoomID
+		snapshot.SubscriberID = request.SubscriberID
 		writeM7HJSON(w, http.StatusOK, snapshot)
 	}
 }
@@ -762,8 +859,14 @@ func browserStatsHandler(server *m7hRemoteSFUServer) http.HandlerFunc {
 			writeM7HJSONError(w, http.StatusMethodNotAllowed, errors.New("GET required"))
 			return
 		}
-		stats := root.statsSnapshot()
-		if root.admin == nil || !root.admin.adminAuth(r) {
+		includeSubscribers := r.URL.Query().Get("include_subscribers")
+		if includeSubscribers != "" && includeSubscribers != "true" && includeSubscribers != "false" {
+			writeM7HJSONError(w, http.StatusBadRequest, errors.New("include_subscribers must be true or false"))
+			return
+		}
+		adminAuthorized := root.admin != nil && root.admin.adminAuth(r)
+		stats := root.statsSnapshotWithSubscriberDetails(adminAuthorized && includeSubscribers == "true")
+		if !adminAuthorized {
 			stats.Rooms = nil
 		}
 		writeM7HJSON(w, http.StatusOK, stats)
@@ -1138,6 +1241,23 @@ func serveHandleViewerLeave(server *m7hRemoteSFUServer) http.HandlerFunc {
 	}
 }
 
+func browserBearerToken(r *http.Request) string {
+	const prefix = "Bearer "
+	value := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(value) < len(prefix) || !strings.EqualFold(value[:len(prefix)], prefix) {
+		return ""
+	}
+	return strings.TrimSpace(value[len(prefix):])
+}
+
+func rejectURLBrowserToken(w http.ResponseWriter, r *http.Request) bool {
+	if _, exists := r.URL.Query()["token"]; !exists {
+		return false
+	}
+	writeM7HJSONError(w, http.StatusBadRequest, errors.New("authentication tokens must be sent in the Authorization header, not the URL"))
+	return true
+}
+
 // serveSSE streams Server-Sent Events for a room.
 func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room string) {
 	flusher, ok := w.(http.Flusher)
@@ -1145,12 +1265,16 @@ func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room st
 		writeM7HJSONError(w, http.StatusInternalServerError, fmt.Errorf("streaming unsupported"))
 		return
 	}
-	broker, ch, ok := state.subscribeRoom(room)
-	if !ok {
-		writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("room %q does not exist", room))
+	broker, ch, err := state.subscribeRoom(room)
+	if err != nil {
+		status := http.StatusNotFound
+		if errors.Is(err, errServeSSEClientLimit) {
+			status = http.StatusTooManyRequests
+		}
+		writeM7HJSONError(w, status, err)
 		return
 	}
-	defer broker.unsubscribe(ch)
+	defer state.unsubscribeRoom(broker, ch)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")

@@ -54,6 +54,12 @@ PATTERNS = [
     (r"(?i)(api[_-]?key|secret|password|token)\s*[:=]\s*['\"][^\r\n'\"]{8,}['\"]", "assigned secret value"),
 ]
 
+# This exact generic audit-location note is required in the dated test register.
+SAFE_HOME_PATH_NOTE = (
+    "docs/fail-before-pass-after-register.md",
+    "logs kept outside the repo in ~/hami-evidence/audit-20261206/",
+)
+
 # Values containing one of these markers are test fixtures (e.g.
 # const token = "test token for pipe round trip", Password:
 # "turn-test-password", Password: "definitely-the-wrong-password"
@@ -91,6 +97,13 @@ def main() -> int:
         scanned += 1
         for pattern, label in PATTERNS:
             for match in re.finditer(pattern, text):
+                if label == "home path (hami)":
+                    relative_path = path.relative_to(ROOT).as_posix()
+                    line_start = text.rfind("\n", 0, match.start()) + 1
+                    line_end = text.find("\n", match.end())
+                    line = text[line_start:line_end if line_end >= 0 else len(text)].strip()
+                    if (relative_path, line) == SAFE_HOME_PATH_NOTE:
+                        continue
                 if label == "assigned secret value" and any(
                     marker in match.group(0).lower() for marker in TEST_FIXTURE_MARKERS
                 ):

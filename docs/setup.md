@@ -69,6 +69,37 @@ configure a reachable ICE address and UDP port range; an HTTPS tunnel alone
 does not carry media. See [configuration](configuration.md) and
 [share-demo limitations](share-demo.md).
 
+## Go backend integration quickstart
+
+The initial Go backend client can provision a room and issue browser-compatible
+tokens without exposing the server's admin or HMAC keys to the browser. In
+terminal 1, use private values of at least 32 bytes and keep them to reuse in
+terminal 2:
+
+```sh
+export HAMI_SFU_HMAC_KEY='replace-with-a-private-random-value-of-32-bytes-or-more'
+export HAMI_ADMIN_KEY='replace-with-a-different-private-random-value-of-32-bytes-or-more'
+HAMI_SFU_ROOM=demo ./hami-media -mode serve -serve-listen 127.0.0.1:8080
+```
+
+In terminal 2, export the same two values, then run:
+
+```sh
+go run ./examples/go-sdk-quickstart
+```
+
+The example prints a loopback dashboard URL. Open the publisher first, grant
+camera/microphone permission, then open the viewer. The tokens are short-lived
+and carried only in URL fragments; the example deletes its temporary room on
+shutdown. This is a local integration example, not a public token service or
+proof of remote ICE/TURN reachability. See the
+[Go client contract](../sdk/go/README.md) and
+[SDK status](sdk.md).
+
+The server uses both secrets; the Go example uses the admin key to manage
+rooms and the HMAC key to sign the browser tokens. Keep both secrets out of
+browser configuration and logs.
+
 ## Run the tests
 
 ```sh

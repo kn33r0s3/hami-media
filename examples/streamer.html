@@ -100,6 +100,9 @@ const $ = id => document.getElementById(id);
 if (!$('server').value) {
   $('server').value = window.location.origin;
 }
+const quickstartParams = new URLSearchParams(window.location.search);
+if (quickstartParams.has('room')) $('room').value = quickstartParams.get('room');
+if (quickstartParams.has('streamer_id')) $('streamer-id').value = quickstartParams.get('streamer_id');
 const linkToken = new URLSearchParams(window.location.hash.slice(1)).get('token');
 if (linkToken) {
   $('token').value = linkToken;

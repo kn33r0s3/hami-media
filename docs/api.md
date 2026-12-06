@@ -13,18 +13,24 @@ harness and is loopback-only. Its process Bearer token authenticates that
 parent process and must not be exposed to browsers.
 
 The serve mode (`-mode=serve`) opens its own listener on `--serve-listen`
-(default `127.0.0.1:8080`). Browser clients authenticate with HMAC
-tokens (see `docs/api-auth.md`), not the process bearer token.
+(default `127.0.0.1:8080`). Plain HTTP is permitted only on loopback; remote
+listeners require `-serve-tls-cert` and `-serve-tls-key` (TLS 1.2+), or Hami
+must bind to loopback behind a trusted HTTPS reverse proxy. Browser clients
+authenticate with HMAC tokens (see `docs/api-auth.md`), not the process bearer
+token.
 
 ## Authentication
 
 **M7-H mode:** Every endpoint takes the server's bearer token:
 `Authorization: Bearer <token>` (passed on fd 4). Without it: **401**.
 
-**Serve mode:** Browser endpoints take an HMAC token in the JSON request
-body (`"token"` field) or query parameter (`?token=`). The token is
-minted with `-mode=mint-token`. Join tokens for publishers/viewers are
-HMAC-SHA256 (room, identity, roles, expiry) — see `docs/api-auth.md`.
+**Serve mode:** Write endpoints take an HMAC token in the JSON request
+body (`"token"` field). Authenticated GET endpoints use
+`Authorization: Bearer <HMAC-token>`. Tokens in URL query parameters are
+rejected to avoid exposure in access logs, browser history, and referrers.
+The token is minted with `-mode=mint-token`. Join tokens for
+publishers/viewers are HMAC-SHA256 (room, identity, roles, expiry) — see
+`docs/api-auth.md`.
 
 For a same-machine browser test, `-mode=serve` also provides
 `POST /browser-token` when its HTTP listener is bound to a loopback
@@ -61,6 +67,15 @@ at least 32 bytes. Send it as `Authorization: Bearer <admin-key>`:
 | `POST /admin/rooms` | Create `{"name":"team-a","codec":"H264"}`. |
 | `GET /admin/rooms` | List room IDs. |
 | `DELETE /admin/rooms/{room}` | Close and remove that room and its media resources. |
+| `POST /admin/tokens/revoke` | Revoke `{"token":"<Hami HMAC token>"}` for future requests. |
+
+Token revocation is process-local and idempotent. The server stores only a
+SHA-256 fingerprint until token expiry and bounds the table at 10,000 entries;
+expired entries are pruned when needed to admit a new revocation. Saturation
+returns 503 rather than claiming success.
+Revocation does not disconnect an already-established PeerConnection and is
+lost on process restart. Use short token lifetimes; rotate the HMAC signing
+key for incident-wide invalidation.
 
 `-max-rooms` bounds room count; `-max-publishers` and `-max-subscribers`
 are process-wide admission limits. `-max-room-publishers` and
@@ -162,7 +177,9 @@ identifies the room.
 **Response (200):** `{"left":true}` when a subscription was removed;
 `{"left":false}` when it was already absent.
 
-### GET /rooms/{room}/members?token=\<subscribe-token\>
+### GET /rooms/{room}/members
+
+Requires `Authorization: Bearer <subscribe-token>`.
 
 Returns the list of live publishers and their registered media tracks.
 Track IDs are assigned by WebRTC at runtime; clients should select the
@@ -188,7 +205,11 @@ while its media tracks are being registered.
 }
 ```
 
-### GET /rooms/{room}/events?token=\<subscribe-token\>
+### GET /rooms/{room}/events
+
+Requires `Authorization: Bearer <subscribe-token>`. Browser SDK clients
+use an authenticated streaming fetch because native `EventSource` cannot
+set request headers.
 
 Server-Sent Events stream. Events:
 
@@ -226,6 +247,28 @@ Send `Authorization: Bearer <admin-key>` to include the per-room breakdown.
 Room IDs are otherwise available only through the authenticated room-management
 API. This preserves the public aggregate stats response without disclosing the
 room list.
+For on-demand per-subscriber measurements, send
+`GET /stats?include_subscribers=true` with the admin key. Each room then
+includes `forwarding_by_subscriber`, one row per active track subscription.
+The default `/stats` path does not collect these per-peer Pion reports, so
+ordinary health polling does not add subscriber-level stats collection cost.
+Rows include the selected RID, queue depth, observed mean queue wait,
+packet-disposition counters, and Pion outbound RTP / selected-candidate-pair
+measurements when the negotiated sender and transport expose them. Missing
+Pion measurements are marked unavailable; zero is not substituted for missing
+data.
+
+Pion's outbound RTP byte counters include RTP payload and header bytes but not
+UDP/IP headers. Its retransmission counters are a subset of outbound stream
+counters, not additional original-media obligations. The selected candidate
+pair's RTT and available-outgoing-bitrate fields are reported as Pion exposes
+them; their presence does not prove that transport-wide congestion control
+(TWCC) was negotiated or used. `queue_wait_mean_ns` is measured enqueue-to-
+dequeue residence for already-dequeued packets, not a prediction of the
+remaining delay of packets currently queued. With egress sharding, this
+subscriber wait includes time in the shared fanout queue; the separate
+`shared_fanout_queue_wait_mean_ns` field identifies that shared portion and
+must not be added to `queue_wait_mean_ns`.
 
 **Example response (200; illustrative values), admin-authenticated:**
 ```json
@@ -237,9 +280,32 @@ room list.
   "subscriptions": 2,
   "rtp_ingress_packets": 100,
   "rtp_ingress_payload_bytes": 24000,
+  "rtp_fanout_considered": 180,
+  "rtp_layer_filtered": 0,
+  "rtp_inactive_filtered": 0,
+  "rtp_source_selection_filtered": 0,
+  "rtp_keyframe_recovery_filtered": 0,
+  "rtp_adaptive_source_filtered": 0,
+  "rtp_queue_enqueued": 180,
+  "rtp_queue_dequeued": 180,
   "rtp_forwarded_packets": 180,
   "rtp_forwarded_payload_bytes": 43200,
   "rtp_queue_drops": 0,
+  "rtp_intentional_shed": 0,
+  "rtp_queue_full_rejected": 0,
+  "rtp_queue_evicted": 0,
+  "rtp_stale_disposed": 0,
+  "rtp_lifecycle_cancelled": 0,
+  "rtp_original_write_attempts": 180,
+  "rtp_original_write_succeeded": 180,
+  "rtp_original_write_failed": 0,
+  "rtp_original_fault_injected_drops": 0,
+  "rtp_retransmit_write_attempts": 0,
+  "rtp_retransmit_write_succeeded": 0,
+  "rtp_retransmit_write_failed": 0,
+  "rtp_retransmit_fault_injected_drops": 0,
+  "rtp_layer_stepdowns": 0,
+  "rtp_slow_viewer_terminations": 0,
   "rtp_queue_depth": 0,
   "rtp_forward_write_samples": 180,
   "rtp_forward_write_mean_ns": 12000,
@@ -252,16 +318,34 @@ room list.
     {
       "room_id":"default","publishers":0,"subscribers":0,"tracks":0,"subscriptions":0,
       "rtp_ingress_packets":0,"rtp_ingress_payload_bytes":0,
+      "rtp_fanout_considered":0,"rtp_layer_filtered":0,"rtp_inactive_filtered":0,
+      "rtp_source_selection_filtered":0,"rtp_keyframe_recovery_filtered":0,
+      "rtp_adaptive_source_filtered":0,"rtp_queue_enqueued":0,"rtp_queue_dequeued":0,
       "rtp_forwarded_packets":0,"rtp_forwarded_payload_bytes":0,
-      "rtp_queue_drops":0,"rtp_queue_depth":0,
+      "rtp_queue_drops":0,"rtp_intentional_shed":0,"rtp_queue_full_rejected":0,
+      "rtp_queue_evicted":0,"rtp_stale_disposed":0,"rtp_lifecycle_cancelled":0,
+      "rtp_original_write_attempts":0,"rtp_original_write_succeeded":0,
+      "rtp_original_write_failed":0,"rtp_original_fault_injected_drops":0,
+      "rtp_retransmit_write_attempts":0,"rtp_retransmit_write_succeeded":0,
+      "rtp_retransmit_write_failed":0,"rtp_retransmit_fault_injected_drops":0,
+      "rtp_layer_stepdowns":0,"rtp_slow_viewer_terminations":0,"rtp_queue_depth":0,
       "rtp_forward_write_samples":0,"rtp_forward_write_mean_ns":0,
       "rtp_queue_wait_samples":0,"rtp_queue_wait_mean_ns":0
     },
     {
       "room_id":"team-a","publishers":1,"subscribers":2,"tracks":3,"subscriptions":2,
       "rtp_ingress_packets":100,"rtp_ingress_payload_bytes":24000,
+      "rtp_fanout_considered":180,"rtp_layer_filtered":0,"rtp_inactive_filtered":0,
+      "rtp_source_selection_filtered":0,"rtp_keyframe_recovery_filtered":0,
+      "rtp_adaptive_source_filtered":0,"rtp_queue_enqueued":180,"rtp_queue_dequeued":180,
       "rtp_forwarded_packets":180,"rtp_forwarded_payload_bytes":43200,
-      "rtp_queue_drops":0,"rtp_queue_depth":0,
+      "rtp_queue_drops":0,"rtp_intentional_shed":0,"rtp_queue_full_rejected":0,
+      "rtp_queue_evicted":0,"rtp_stale_disposed":0,"rtp_lifecycle_cancelled":0,
+      "rtp_original_write_attempts":180,"rtp_original_write_succeeded":180,
+      "rtp_original_write_failed":0,"rtp_original_fault_injected_drops":0,
+      "rtp_retransmit_write_attempts":0,"rtp_retransmit_write_succeeded":0,
+      "rtp_retransmit_write_failed":0,"rtp_retransmit_fault_injected_drops":0,
+      "rtp_layer_stepdowns":0,"rtp_slow_viewer_terminations":0,"rtp_queue_depth":0,
       "rtp_forward_write_samples":180,"rtp_forward_write_mean_ns":12000,
       "rtp_queue_wait_samples":180,"rtp_queue_wait_mean_ns":9000
     }
@@ -272,6 +356,14 @@ room list.
 Without an admin key, the same response contains aggregate fields and
 `"rooms": null`.
 Ingress/forwarded byte counters cover RTP payload bytes, not IP/UDP/RTP headers.
+`rtp_ingress_packets` and `rtp_ingress_payload_bytes` are shared track-source
+read counters; `rtp_fanout_considered` counts subscriber-boundary consideration
+and therefore scales with fanout. Original writes and retransmission writes
+have separate counters; a retransmission does not create another original-packet
+obligation. Subscriber-level disposition details and reconciliation are
+available through the opt-in, admin-authenticated, loopback-only managed
+operator subscriber-control response. Its reconciliation reports unresolved
+or over-accounted packets instead of forcing an identity while work is pending.
 Write and queue-wait means are cumulative per-room averages since process start;
 queue depth is a snapshot. CPU seconds, heap allocation, and goroutine count are
 process-wide snapshots and are not room-attributed. These counters do not provide

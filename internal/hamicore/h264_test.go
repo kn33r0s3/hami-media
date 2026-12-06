@@ -1,8 +1,11 @@
 package hamicore
 
 import (
+	"bytes"
+	"io"
 	"math/rand"
 	"testing"
+	"time"
 )
 
 func TestH264FirstMBInSliceMatchesRBSPReference(t *testing.T) {
@@ -38,12 +41,129 @@ func TestH264FirstMBInSliceAllocatesNothingForCommonSliceStart(t *testing.T) {
 	nal[0] = 0x41
 	nal[1] = 0x80
 	if allocations := testing.AllocsPerRun(100, func() {
-		if !h264FirstMBInSlice(nal) {
+		if !H264SliceStartsPicture(nal) {
 			t.Fatal("first macroblock was not recognized")
 		}
 	}); allocations != 0 {
 		t.Fatalf("slice-start probe allocations = %v, want 0", allocations)
 	}
+}
+
+func TestH264SliceStartsPictureCheckedRejectsMalformedFirstMBPrefixes(t *testing.T) {
+	for _, nal := range [][]byte{
+		nil,
+		{0x41},
+		{0x41, 0x00},
+		{0x41, 0x00, 0x00, 0x00, 0x00, 0x00},
+	} {
+		if starts, valid := H264SliceStartsPictureChecked(nal); valid {
+			t.Errorf("malformed slice %x returned starts=%t, valid=true", nal, starts)
+		}
+	}
+	for _, tc := range []struct {
+		nal        []byte
+		wantStarts bool
+	}{
+		{nal: []byte{0x41, 0x80}, wantStarts: true},
+		{nal: []byte{0x41, 0x40}, wantStarts: false},
+	} {
+		if starts, valid := H264SliceStartsPictureChecked(tc.nal); !valid || starts != tc.wantStarts {
+			t.Errorf("slice %x = starts:%t valid:%t, want starts:%t valid:true",
+				tc.nal, starts, valid, tc.wantStarts)
+		}
+	}
+}
+
+func TestReadH264FramesCountsPicturesAcrossReaderBoundaries(t *testing.T) {
+	sps := []byte{0x67, 0x42, 0x00, 0x1e, 0x80}
+	pps := []byte{0x68, 0xc0}
+	idrFirst := []byte{0x65, 0x80, 0x11}
+	idrContinuation := []byte{0x65, 0x40, 0x22}
+	pFirst := []byte{0x41, 0x80, 0x33}
+	pContinuation := []byte{0x41, 0x40, 0x44}
+	stream := annexBTestStream(sps, pps, idrFirst, idrContinuation, pFirst, pContinuation)
+
+	frames, err := ReadH264FramesWithDuration(&oneByteReader{data: stream}, 33*time.Millisecond)
+	if err != nil {
+		t.Fatalf("read chunked multi-slice stream: %v", err)
+	}
+	if len(frames) != 2 {
+		t.Fatalf("parsed %d frames from two pictures, want 2", len(frames))
+	}
+	if frames[0].Duration != 33*time.Millisecond || frames[1].Duration != 33*time.Millisecond {
+		t.Fatalf("frame durations = %s, %s; want 33ms each", frames[0].Duration, frames[1].Duration)
+	}
+	for _, nal := range [][]byte{sps, pps, idrFirst, idrContinuation} {
+		if !bytes.Contains(frames[0].Data, annexBNALTest(nal)) {
+			t.Errorf("first picture is missing NAL %x", nal)
+		}
+	}
+	for _, nal := range [][]byte{pFirst, pContinuation} {
+		if !bytes.Contains(frames[1].Data, annexBNALTest(nal)) {
+			t.Errorf("second picture is missing NAL %x", nal)
+		}
+	}
+	if bytes.Contains(frames[0].Data, annexBNALTest(pFirst)) ||
+		bytes.Contains(frames[1].Data, annexBNALTest(idrFirst)) {
+		t.Fatal("NAL slices crossed picture boundaries")
+	}
+}
+
+func TestReadH264FramesRejectsMalformedFirstMBPrefix(t *testing.T) {
+	stream := annexBTestStream(
+		[]byte{0x67, 0x42, 0x00, 0x1e, 0x80},
+		[]byte{0x68, 0xc0},
+		[]byte{0x65},
+	)
+	if _, err := ReadH264FramesWithDuration(bytes.NewReader(stream), 20*time.Millisecond); err == nil {
+		t.Fatal("truncated slice header was accepted")
+	}
+}
+
+func TestReadH264FramesCountsSingleSlicePicturesOnce(t *testing.T) {
+	stream := annexBTestStream(
+		[]byte{0x67, 0x42, 0x00, 0x1e, 0x80},
+		[]byte{0x68, 0xc0},
+		[]byte{0x65, 0x80, 0x11},
+		[]byte{0x41, 0x80, 0x22},
+	)
+	frames, err := ReadH264FramesWithDuration(bytes.NewReader(stream), 20*time.Millisecond)
+	if err != nil {
+		t.Fatalf("read single-slice stream: %v", err)
+	}
+	if len(frames) != 2 {
+		t.Fatalf("parsed %d single-slice frames, want 2", len(frames))
+	}
+}
+
+type oneByteReader struct {
+	data []byte
+	next int
+}
+
+func (r *oneByteReader) Read(buffer []byte) (int, error) {
+	if r.next == len(r.data) {
+		return 0, io.EOF
+	}
+	if len(buffer) == 0 {
+		return 0, nil
+	}
+	buffer[0] = r.data[r.next]
+	r.next++
+	return 1, nil
+}
+
+func annexBTestStream(nals ...[]byte) []byte {
+	var stream []byte
+	for _, nal := range nals {
+		stream = append(stream, annexBNALTest(nal)...)
+	}
+	return stream
+}
+
+func annexBNALTest(nal []byte) []byte {
+	out := []byte{0, 0, 0, 1}
+	return append(out, nal...)
 }
 
 func BenchmarkH264FirstMBInSlice(b *testing.B) {
@@ -64,7 +184,7 @@ func BenchmarkH264FirstMBInSlice(b *testing.B) {
 			benchmarkH264FirstMB(b, nal, tc.wantStart, h264FirstMBReference)
 		})
 		b.Run(tc.name+"/optimized", func(b *testing.B) {
-			benchmarkH264FirstMB(b, nal, tc.wantStart, h264FirstMBInSlice)
+			benchmarkH264FirstMB(b, nal, tc.wantStart, H264SliceStartsPicture)
 		})
 	}
 }
@@ -95,7 +215,7 @@ func benchmarkH264FirstMB(
 
 func assertH264FirstMBMatchesReference(t *testing.T, index int, nal []byte) {
 	t.Helper()
-	got, want := h264FirstMBInSlice(nal), h264FirstMBReference(nal)
+	got, want := H264SliceStartsPicture(nal), h264FirstMBReference(nal)
 	if got != want {
 		t.Fatalf("NAL case %d: optimized result=%v, reference=%v, bytes=%x", index, got, want, nal)
 	}

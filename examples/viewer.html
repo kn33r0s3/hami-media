@@ -83,6 +83,8 @@ const $ = id => document.getElementById(id);
 if (!$('server').value) {
   $('server').value = window.location.origin;
 }
+const quickstartParams = new URLSearchParams(window.location.search);
+if (quickstartParams.has('room')) $('room').value = quickstartParams.get('room');
 const linkViewerID = new URLSearchParams(window.location.search).get('viewer_id');
 if (linkViewerID && linkViewerID.trim()) {
   $('viewer-id').value = linkViewerID.trim();

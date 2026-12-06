@@ -38,6 +38,13 @@ The payload is JSON:
 - `exp`: expiry as unix seconds. The token is rejected at or after `exp`. No clock-skew allowance.
 - `iat`: minted-at unix seconds.
 
+An authenticated administrator can revoke a token through
+`POST /admin/tokens/revoke` in serve mode. The server retains only a
+SHA-256 fingerprint until expiry, with a 10,000-entry process-local bound.
+Revoked tokens are denied on future signaling/API requests, but an existing
+PeerConnection is not forcibly closed. Revocations do not survive restart;
+short expiries and HMAC-key rotation are still required operational controls.
+
 Mint one:
 
 ```sh

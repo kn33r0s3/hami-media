@@ -15,6 +15,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+
+	"github.com/kn33r0s3/hami-media/internal/hamicore"
 )
 
 // H264Frame is one video frame: Annex-B NAL units (with start codes)
@@ -290,11 +292,10 @@ func MasterPlaylist(mediaPlaylist string, bandwidth int, width, height int) stri
 		bandwidth, width, height, mediaPlaylist)
 }
 
-// ParseAnnexB splits Annex-B H.264 into frames. Each slice NAL
-// (type 1 or 5) starts a new frame; SPS/PPS/AUD NALs attach to the
-// following frame. Frame duration defaults to 3000 ticks at 90 kHz
-// (30 fps); callers with a known frame rate should rescale
-// Duration afterwards. Returns the frames plus the first SPS/PPS.
+// ParseAnnexB splits Annex-B H.264 into pictures. SPS/PPS/AUD NALs
+// attach to the following picture. Frame duration defaults to 3000
+// ticks at 90 kHz (30 fps); callers with a known frame rate should
+// rescale Duration afterwards. Returns the pictures plus the first SPS/PPS.
 func ParseAnnexB(raw []byte) (frames []H264Frame, sps, pps []byte, err error) {
 	nals := splitAnnexB(raw)
 	if len(nals) == 0 {
@@ -302,23 +303,27 @@ func ParseAnnexB(raw []byte) (frames []H264Frame, sps, pps []byte, err error) {
 	}
 	var pending [][]byte
 	var pendingKey bool
+	var pendingHasSlice bool
 	flush := func() {
-		if len(pending) == 0 {
+		if !pendingHasSlice {
 			return
 		}
 		frames = append(frames, H264Frame{NALs: pending, KeyFrame: pendingKey, Duration: 3000})
 		pending = nil
 		pendingKey = false
+		pendingHasSlice = false
 	}
 	for _, nal := range nals {
 		t := NALType(nal)
 		switch t {
 		case 7:
+			flush()
 			if sps == nil {
 				sps = append([]byte(nil), nal...)
 			}
 			pending = append(pending, nal)
 		case 8:
+			flush()
 			if pps == nil {
 				pps = append([]byte(nil), nal...)
 			}
@@ -326,20 +331,15 @@ func ParseAnnexB(raw []byte) (frames []H264Frame, sps, pps []byte, err error) {
 		case 9: // AUD: starts a new access unit
 			flush()
 		case 1, 5:
-			if len(pending) > 0 {
-				// A slice after parameter sets starts a new frame
-				// only if the pending group already has a slice.
-				hasSlice := false
-				for _, p := range pending {
-					if NALType(p) == 1 || NALType(p) == 5 {
-						hasSlice = true
-					}
-				}
-				if hasSlice {
-					flush()
-				}
+			startsPicture, validSliceHeader := hamicore.H264SliceStartsPictureChecked(nal)
+			if !validSliceHeader {
+				return nil, nil, nil, errors.New("packager: malformed first_mb_in_slice prefix")
+			}
+			if pendingHasSlice && startsPicture {
+				flush()
 			}
 			pending = append(pending, nal)
+			pendingHasSlice = true
 			if t == 5 {
 				pendingKey = true
 			}

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -49,6 +50,61 @@ func TestSFUTokenMintVerifyRoundTrip(t *testing.T) {
 		if claims.Room != "default" || claims.Subject != "alice" {
 			t.Fatalf("claims mismatch: %+v", claims)
 		}
+	}
+}
+
+func TestSFUTokenRevocationIsSharedAcrossRoomVerifiers(t *testing.T) {
+	rootVerifier := testSFUAuthVerifier(t)
+	token, err := mintBrowserSFUTokenForRoom(rootVerifier, "room-b", "viewer-1", sfuTokenRoleSubscribe, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomVerifier, err := newSFUAuthVerifier([]byte(testSFUAuthKey), "room-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomVerifier.revocations = rootVerifier.revocations
+	if _, err := verifyBrowserSFUTokenForRoom(roomVerifier, token, sfuTokenRoleSubscribe, "viewer-1", "room-b"); err != nil {
+		t.Fatalf("room verifier rejected token before revocation: %v", err)
+	}
+	if err := rootVerifier.revokeBrowserToken(token); err != nil {
+		t.Fatalf("revoke browser token: %v", err)
+	}
+	if _, err := verifyBrowserSFUTokenForRoom(roomVerifier, token, sfuTokenRoleSubscribe, "viewer-1", "room-b"); !errors.Is(err, errSFUAuthRevoked) {
+		t.Fatalf("room verifier accepted revoked token: %v", err)
+	}
+	if err := rootVerifier.revokeBrowserToken(token); err != nil {
+		t.Fatalf("repeat revocation should be idempotent: %v", err)
+	}
+
+	legacyToken, err := rootVerifier.mintSFUToken("room-b", "publisher-1", []string{sfuTokenRolePublish}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := roomVerifier.verifyForRoom(legacyToken, sfuTokenRolePublish, "room-b"); err != nil {
+		t.Fatalf("room verifier rejected legacy token before revocation: %v", err)
+	}
+	if err := rootVerifier.revokeBrowserToken(legacyToken); err != nil {
+		t.Fatalf("revoke legacy token: %v", err)
+	}
+	if _, err := roomVerifier.verifyForRoom(legacyToken, sfuTokenRolePublish, "room-b"); !errors.Is(err, errSFUAuthRevoked) {
+		t.Fatalf("legacy verifier accepted revoked token: %v", err)
+	}
+}
+
+func TestSFUTokenRevocationStoreIsBoundedAndReclaimsExpiredEntries(t *testing.T) {
+	store := newSFUTokenRevocations()
+	now := time.Now().Unix()
+	for index := range sfuTokenRevocationMaxEntries {
+		if err := store.revoke(fmt.Sprintf("token-%d", index), now+60, now); err != nil {
+			t.Fatalf("revoke entry %d: %v", index, err)
+		}
+	}
+	if err := store.revoke("overflow-token", now+60, now); !errors.Is(err, errSFUTokenRevokeLimit) {
+		t.Fatalf("revocation overflow = %v, want bounded-store error", err)
+	}
+	if err := store.revoke("new-token", now+120, now+61); err != nil {
+		t.Fatalf("expired revocations were not reclaimed: %v", err)
 	}
 }
 

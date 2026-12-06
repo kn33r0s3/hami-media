@@ -57,6 +57,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -83,7 +84,61 @@ var (
 	errSFUAuthWrongRoom    = errors.New("token is not for this room")
 	errSFUAuthWrongRole    = errors.New("token does not grant the required role")
 	errSFUAuthWrongSubject = errors.New("token is not for this identity")
+	errSFUAuthRevoked      = errors.New("token revoked")
+	errSFUTokenRevokeLimit = errors.New("token revocation capacity reached")
 )
+
+const sfuTokenRevocationMaxEntries = 10_000
+
+type sfuTokenRevocations struct {
+	mu      sync.RWMutex
+	entries map[[sha256.Size]byte]int64
+}
+
+func newSFUTokenRevocations() *sfuTokenRevocations {
+	return &sfuTokenRevocations{entries: make(map[[sha256.Size]byte]int64)}
+}
+
+func (r *sfuTokenRevocations) isRevoked(token string, now int64) bool {
+	if r == nil {
+		return false
+	}
+	fingerprint := sha256.Sum256([]byte(token))
+	r.mu.RLock()
+	expiry, exists := r.entries[fingerprint]
+	r.mu.RUnlock()
+	return exists && expiry > now
+}
+
+func (r *sfuTokenRevocations) revoke(token string, expiry int64, now int64) error {
+	if r == nil {
+		return errors.New("token revocation is unavailable")
+	}
+	if expiry <= now {
+		return errSFUAuthExpired
+	}
+	fingerprint := sha256.Sum256([]byte(token))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if existingExpiry, exists := r.entries[fingerprint]; exists {
+		if existingExpiry > now {
+			return nil
+		}
+		delete(r.entries, fingerprint)
+	}
+	if len(r.entries) >= sfuTokenRevocationMaxEntries {
+		for key, existingExpiry := range r.entries {
+			if existingExpiry <= now {
+				delete(r.entries, key)
+			}
+		}
+	}
+	if len(r.entries) >= sfuTokenRevocationMaxEntries {
+		return errSFUTokenRevokeLimit
+	}
+	r.entries[fingerprint] = expiry
+	return nil
+}
 
 // sfuTokenClaims is the signed payload of an SFU token.
 type sfuTokenClaims struct {
@@ -229,6 +284,12 @@ func verifyBrowserSFUTokenForRoom(verifier *sfuAuthVerifier, token, requiredRole
 	if claims.TURNURL != "" && (claims.Iat == 0 || claims.Exp-claims.Iat > int64(sfuTURNRESTCredentialTTL.Seconds())) {
 		return nil, errSFUAuthExpired
 	}
+	if verifier.revocations.isRevoked(token, now.Unix()) {
+		return nil, errSFUAuthRevoked
+	}
+	if requiredRole == "" {
+		return &claims, nil
+	}
 	for _, role := range claims.Roles {
 		if role == requiredRole {
 			return &claims, nil
@@ -239,10 +300,11 @@ func verifyBrowserSFUTokenForRoom(verifier *sfuAuthVerifier, token, requiredRole
 
 // sfuAuthVerifier mints and verifies SFU tokens for one room with one key.
 type sfuAuthVerifier struct {
-	key        []byte
-	room       string
-	turnURL    string
-	turnSecret string
+	key         []byte
+	room        string
+	turnURL     string
+	turnSecret  string
+	revocations *sfuTokenRevocations
 }
 
 // validSFURole reports whether role is one the SFU grants.
@@ -259,7 +321,11 @@ func newSFUAuthVerifier(key []byte, room string) (*sfuAuthVerifier, error) {
 	if strings.TrimSpace(room) == "" {
 		return nil, errors.New("SFU room is required")
 	}
-	return &sfuAuthVerifier{key: append([]byte(nil), key...), room: room}, nil
+	return &sfuAuthVerifier{
+		key:         append([]byte(nil), key...),
+		room:        room,
+		revocations: newSFUTokenRevocations(),
+	}, nil
 }
 
 // readSFUKeyFile reads the key from a file that only its owner can read.
@@ -447,6 +513,9 @@ func (v *sfuAuthVerifier) verifyForRoom(token, role, expectedRoom string) (*sfuT
 	if strings.TrimSpace(claims.Room) == "" || (expectedRoom != "" && claims.Room != expectedRoom) {
 		return nil, errSFUAuthWrongRoom
 	}
+	if v.revocations.isRevoked(token, time.Now().Unix()) {
+		return nil, errSFUAuthRevoked
+	}
 	if !validSFURole(role) {
 		return nil, errSFUAuthWrongRole
 	}
@@ -456,6 +525,27 @@ func (v *sfuAuthVerifier) verifyForRoom(token, role, expectedRoom string) (*sfuT
 		}
 	}
 	return nil, errSFUAuthWrongRole
+}
+
+func (v *sfuAuthVerifier) revokeBrowserToken(token string) error {
+	if v == nil || len(v.key) == 0 {
+		return errSFUAuthNoKey
+	}
+	token = strings.TrimSpace(token)
+	if token == "" || len(token) > sfuTokenMaxLength {
+		return errSFUAuthMalformed
+	}
+	if v.revocations == nil {
+		return errors.New("token revocation is unavailable")
+	}
+	claims, err := verifyBrowserSFUTokenForRoom(v, token, "", "", "")
+	if errors.Is(err, errSFUAuthRevoked) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return v.revocations.revoke(token, claims.Exp, time.Now().Unix())
 }
 
 func runMintBrowserToken(room, subject, role string, ttl time.Duration) error {

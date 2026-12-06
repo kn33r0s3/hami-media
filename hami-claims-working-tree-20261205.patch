@@ -1,0 +1,1204 @@
+diff --git a/docs/hami-evolution-v2.md b/docs/hami-evolution-v2.md
+index c42e139..6dca866 100644
+--- a/docs/hami-evolution-v2.md
++++ b/docs/hami-evolution-v2.md
+@@ -91,6 +91,22 @@ scoped native-benchmark authorization input, so it records the decision and
+ blocked action and does not launch the benchmark. Changed source hashes make
+ the evidence stale and suppress derived candidates.
+ 
++Every benchmark-evidence ledger record now carries an explicit claim assessment.
++Legacy artifacts without an effect contract, included/excluded measurement
++boundary, explicit verification for each guarantee, and method for each
++measured cost remain ingestible as TEST evidence, but cannot support a
++best-measured or Pareto claim. Guarantee verification is reported by the
++artifact harness, not independently proven by Core. With those declarations,
++Core reports the best observed candidate per measured metric and the
++uncertainty-aware Pareto set separately; it does not collapse the vector into
++one score. Search exhaustion is reported only when the declared baseline and
++optimized candidates are both evaluated and the artifact declares that space
++exhaustive. That label is scoped to the declared space, not all mechanisms.
++Global minimum remains `not_claimable`; there is no proof checker for the
++relevant mechanism space. Evidence ingestion is read-only and records rollback
++as not applicable; managed changes continue through the existing operator
++accept/reject and rollback verification path.
++
+ ## Cross-domain proof
+ 
+ Hami's first V2 investigation discovered
+@@ -338,11 +354,37 @@ native execution timings. Raw test output and machine-scan ledgers from this
+ verification were retained outside the source tree.
+ 
+ Limitations are material: inventory is Go-AST based rather than type-resolved,
+-dynamic or multi-language analysis; direct selector calls are not resolved to
+-runtime implementations; the experiment subset is deliberately narrow; and
+-step counts are measurements of Hami's interpreter, not native runtime
+-performance, memory use, or production behavior. The mechanism is evidence-
+-grounded discovery within this declared domain, not general intelligence.
++dynamic or multi-language analysis; interface, external, and dynamic dispatch
++are not resolved to runtime implementations; the experiment subset is
++deliberately narrow; and step counts are measurements of Hami's interpreter,
++not native runtime performance, memory use, or production behavior. The
++mechanism is evidence-grounded discovery within this declared domain, not
++general intelligence.
++
++## Blind structural discovery substrate
++
++Each ordinary `core discover` cycle now also persists an `architecture_model`
++event. It attempts to connect packet-read and packet-write source operations
++through locally resolved method calls and matching channel-field use. Every
++node and edge is source-hash-pinned and carries evidence IDs. If a prior
++`sfu_observation` exists, the model links its aggregate subscriber and RTP
++payload counters without attributing them to individual functions.
++
++For source graphs containing receiver fan-out or queue handoffs, Core emits
++structurally different alternatives rather than parameter tweaks. Each is
++`HYPOTHESIS`, includes a preserved-media contract and a discriminating
++experiment outline, and carries prior-art search queries. The current model
++does **not** perform those searches: `prior_art_status` is `not_searched`,
++`novelty_status` is `unknown`, and execution is explicitly blocked until
++prior-art and experiment review. No alternative is called a discovery.
++
++This is only the first blind-discovery substrate, not the requested
++breakthrough. The source graph is syntax/type-declaration based, not compiler
++SSA or a runtime trace. Queue-field matching is an inference; aggregate SFU
++metrics do not prove a specific path ran or identify its cost. External and
++interface dispatch can be missed. Candidate generation is intentionally
++hypothesis-only until those gaps, prior art, matched experiments, and
++receiver-equivalence criteria are addressed.
+ 
+ ## Managed machine operation
+ 
+@@ -406,3 +448,13 @@ delivery was demonstrated, and the unexplained packet-accounting gap must be
+ resolved first. The workload is local synthetic RTP and does not decode video
+ frames or operate the shared service. OS scheduling changes, network-interface
+ control, wireless, GPU, and other physical hardware remain unavailable.
++
++Operator result artifacts now include the same claim distinctions, calculated
++from matched healthy baseline/candidate trials. The cost vector reports managed
++process CPU, heap allocations, and receiver p99 with median absolute deviation;
++the effect gate requires complete RTP delivery, zero queue drops, verified room
++isolation, cleanup, and the configured p99 limit. Its boundary explicitly
++excludes client-side work, network bytes/airtime, device energy, decoded
++quality, kernel, and hardware costs. A rejected candidate remains linked to
++the recorded rollback status. The operator tests one bounded derived candidate,
++so its search is not exhausted and it cannot claim a global minimum.
+diff --git a/docs/source-manifest.json b/docs/source-manifest.json
+index 7373cc4..9d89f55 100644
+--- a/docs/source-manifest.json
++++ b/docs/source-manifest.json
+@@ -12,21 +12,21 @@
+     "README.md": "ea27c305132acfa0d1ec8bc028e0af8d217c4eb82662d0c8f0c07c3aac1cdf39",
+     "REPORT.md": "bf02ad6884d7ad84bbe660aaec747567ade7491a9ad5da5f5257786d266639e4",
+     "SECURITY.md": "4becf08233b54f521e71193ef17db488081c3a0d79ef6e3a4ce3dc90b44a8ed0",
+-    "adaptation.go": "2a3dbc78a347244b8b7f1fbe4c4e046b6ca76051609171cccaa894b17e28b0c8",
++    "adaptation.go": "cb5ac82c6eefc4fff63f6e4734fc98625c1b23368624c6e722c03b53a86f5320",
+     "admin.go": "e7d82a578175117ffd12eea8abedb374d9fe27ee7de71e356b4be47869d2669b",
+     "assembler_test.go": "3cceb94a139cd8b8d48f833cb766300942219a33d8d56e37cf876270314b600c",
+     "audio_ext.go": "c4c83d836fba45d75814c1d51a2810dea0a52425bc2a32f0687da206d528d36e",
+     "audio_ext_test.go": "1073cd5f7ecee36c6f02115427e4b553f0d6fbbb10878ae8ff52fa4467ac9c65",
+     "auth.go": "1bda1b5b28c1ce9094a88bf7de310ad9e452facc4c8af25a1c42e62a8c149563",
+     "auth_test.go": "8f21300c82ce710f746d0202a84bb6757a133fa9b64d38311c431275360a3087",
+-    "bench_test.go": "31f688307ff083b3fe9ab92c5b5e81c601e345ab70221857bfddaa039ecb8e58",
++    "bench_test.go": "19b15989295584b0bec9c7562254ecddd8ef1b29ea147d3505b92117f5b0f082",
+     "capacity.go": "c9938a7f210e7990d06392cf99c7f17bd73162569668c243293c78a65ae2ee7d",
+     "capacity_test.go": "ba50d7393e4b9c4ff12e8e196c954f446b64d8dd415338e88361b90c1ce190cc",
+     "cdn_sim.go": "5079e0ac7e87048fa687121715cd8d29adf51a9f4a71ab8e2867240f82dba326",
+     "client_errors.go": "4deb62f2a864c0ef08827d6043ee8e70284b11e43f800d5ada12474f0c05986c",
+-    "cluster_a_section2_test.go": "a271cf5d2c0bb373f22658b7d5a9bd1d00629b18e1c6f47d5dfa3f4cebfb49fe",
++    "cluster_a_section2_test.go": "cb4ee937a1ec60d87ef8016ac92c221d4daaf46e14195eefad2a158089f0b10a",
+     "cluster_c_fuzz_test.go": "3ee08e3a262f983a81d804c92fc3080f31bff1bdbd52c67770931a66838d1173",
+-    "cluster_c_section6_test.go": "d8c8f8460d42604a55df5b7a0c02d3ba04cc0d2ec013bff203bb1b872f05f91b",
++    "cluster_c_section6_test.go": "5e9698fb96d91f327dd6cd833bf0b806aba5c67f4f73b9d522b1f9a360505564",
+     "cluster_c_section7_test.go": "57076cb32b8995a7bced100bfda5c839dce574c29bf6709e36509aaa83bf9680",
+     "cluster_c_section8_test.go": "b45453ad0fc3612082d55ff0b9baec0da8b48c3ac3c1bd34d059f00ee097927b",
+     "cluster_c_section9_test.go": "92898cc8b8c04f3e8db9287d0afb41cdab41f87ab0468d1c604a9f94757ff770",
+@@ -48,7 +48,7 @@
+     "docs/api-auth.md": "eeb781154ca939eb99e061b4b9f24d12873d28b640737fd2f9fa4ac0fe09f749",
+     "docs/api.md": "fd7274e299caead10bc7fd672281050cc1bc9de0f50369338f8579cc43324989",
+     "docs/approval-register.md": "830a96d9398ce47de46604c64bfb4236e03cf922462809816280d456c507f24a",
+-    "docs/architecture.md": "c86652e2189dde603ddc554a0c4bd3e07cee16b7088f4b83bb9679f721fc0795",
++    "docs/architecture.md": "8dac98d53e8b68ee4d32b230e5d3a43389cc0376f96e5cd6f8586051ece8fe4a",
+     "docs/archive/build-contribute-adopt-framework-19.2.md": "ca769137e7524d4f7cbfc8cefc7e5f3a09f02c975a10e4a1dc43cf6bd1242ad4",
+     "docs/archive/cluster-e-evidence-15.2.md": "120c25f58f72a5dac41469c33803e28530289ab8ba75d1acb0706ea713632dc9",
+     "docs/archive/cluster-e-report.md": "0cedf4c5c3a3799293c9e2366c1372128da24e68da19102228f29f9cc25f4b26",
+@@ -115,6 +115,7 @@
+     "docs/configuration.md": "ecf3c52947df03b48b5e96c04b686001f95f88103dca15323e8a418df9a6cde5",
+     "docs/cost-comparison.md": "fc88531f5f2cfc9c90ebb52959e1cdf39442fd0e1502fa46bd8a32337040808f",
+     "docs/counts-table-rule.md": "d3371c88263438ced767cc79bc6c4b8da5f61a844c82677b8dbb31438c0627e9",
++    "docs/delivery-economics.md": "edd412987c746bda82fed7a80f359d04ac4e088a33e97e27871812716101c629",
+     "docs/direct-media-multicast.md": "ada30b6539f2bc286f85117f01d395ae83569f0def9d41436df48f8071da943a",
+     "docs/environment.md": "26c4d92bb01faafe9622b204f0af4012f20d1c848e3a17f838a5494b85209dd8",
+     "docs/fail-before-pass-after-register.md": "2c7680a5a8863ff76ca629330685e3b35b20b499e54115baed765ece82b3abed",
+@@ -124,12 +125,12 @@
+     "docs/hami-core-recovery-and-autonomy.md": "e03e26602dd29c44729fa85043b6a9959bb11c1f901fe42d0cac0f15534729e3",
+     "docs/hami-core-v0.md": "a62c590363c7dc25d4a8aa447091c8a9c92280032295fcf6aea1a01ef79a7fab",
+     "docs/hami-evolution-v1.md": "74d597869a975ae4a66889e62e3e06295b1e5ffeecbd79ce5fcc06570d69139c",
+-    "docs/hami-evolution-v2.md": "bebf25a325f69714fac894214f24d6a49231841de265ef658b64e88becdeb3f5",
++    "docs/hami-evolution-v2.md": "64616f90dae2bd18948eb8883665cb014a3bc37dd016f7881bba131c7e2d43d2",
+     "docs/hami-livekit-campaign-status.md": "31dbfe7529c86f8216b443e272001210ba1be5c12535c0bdbd11bec6776d26d7",
+     "docs/heap-cap-18.5.md": "c1239bf77246205b95b8c71cdd8f02a69cc8eb98fbe501521bb9118d47f02267",
+     "docs/host-preflight-18.1.md": "df4b3afd67b1d4d631be1dc3df6e7c18d796e7b149fcd6f3e9326f5b6f787828",
+     "docs/integration.md": "74f9d55c9490db3ea9916b52c228911259abf4598dfc49edf1f12d39e208c95d",
+-    "docs/known-limitations.md": "1a65fcc526deb5e23e97281af24fe3c0a4b5decb5a9971560a6844cea48a9a64",
++    "docs/known-limitations.md": "43cee1ecbf73f6efb9145db88381545336cef06832fad52f0664891e8795ef56",
+     "docs/known-results-swap-zero-entry.md": "a480629ce9b0bc8ba39e8e134783ea20220e56d41844b3803a5341e8eccc88e6",
+     "docs/known-results.md": "9697c343622ea4f0f1b4046e3be47f7680fc8234702a2f53dc073d68fd6ac70e",
+     "docs/launch.md": "052bafec74453f6712573581363d758565dff07ea2d1598cfbebff45aae3bb50",
+@@ -141,6 +142,7 @@
+     "docs/operator.md": "1ae742dce60684b2fee20f032016d602279e0340a0ac3033bb1c5b028fad3daf",
+     "docs/per-viewer-memory-budget.md": "b331a468b66acd9a6dce09e267952e38dbb00bb70c923d02ecd407ae331d7242",
+     "docs/preregistration-16.1-16.2.md": "3e9bd634dc743fca8dcc61ce76692c360a684566d3e3d3dd64015317d8c009d5",
++    "docs/receiver-isolation.md": "5b1f98fdd580a21803d3be02f55f810952efe77b5253b9688a2ee4b994eeb004",
+     "docs/sdk.md": "1a7c0ae86de2d97eeaf6ed6a6c0f47ed33cf49a322c65ffc813fd03f491daff3",
+     "docs/setup.md": "359515bd13e54edf0414c01104360409db8216bfa487e4e4f60975c4407162cd",
+     "docs/share-demo.md": "edbe85665de42fbf48fb378852455c7cdfb5d69a1f325f7675686f6e73353637",
+@@ -148,6 +150,7 @@
+     "docs/stop-rules.md": "713f3d9dd7912cd5758a5990ce0ac342e466e3ec75fa8c0d09caa88dcd7e0445",
+     "docs/swap-rule-18.2.md": "a773fafd8d93b5dbe53e17abe634a8e7bdf52671fde0d0cd41b6fd95a35b1cf4",
+     "docs/systemd-install-17.2.md": "5ada1d300c7aa4e21ee7f98e0163870c3b669fde333f8e4eebbc30f8f1674ffd",
++    "docs/tier-cost-20261203.md": "c063dae30e37de738f9cfea2ef8966700bfaa90b6101a48b07f6d5a491fe97d7",
+     "docs/troubleshooting.md": "6f12e0a142b5c54a4cfc78a961bea2f32354bff9c8ab507ef038adb0531fe3ef",
+     "docs/turn.md": "8b46b7462529294e8fb08a00767379c61042f5b439821914840e11b0617a095c",
+     "docs/wiki/Configuration-Reference.md": "181aa9cbf8ba3aa0e6ee0253e9ae8fa31da1550aa51ce8d4da146c817839ff0c",
+@@ -167,20 +170,24 @@
+     "host_safety_test.go": "50e88c2d643b596619e1cdc4b9bcc7b5095032a63662ec1814eb169d8290d118",
+     "ice.go": "4af195206a14b3d5b7282ad887b38fb6daf9b019c4fb834151993ba475332db2",
+     "impairment.go": "b71dfdb2a1398e4ba80a6232b10dea90e614241e0b1744680d724fa57371c882",
+-    "internal/hamicore/core.go": "51da55b2c3db2b50327d8d6e6ae1eb3c0ae02e57f412b34393888a9bcfe39b1a",
++    "internal/hamicore/architecture.go": "5a9025114b31f158a40107562ae2d59726b814a302474cf690fbe200e28f0355",
++    "internal/hamicore/architecture_test.go": "72e8d1603e136933d9bdeac45e195d124138e0a4eb6858e7351c550f06d63647",
++    "internal/hamicore/core.go": "9d56fa718ff2fe07bc5c777592c338b9c898b31b9c9e011ba108b04e101661d5",
+     "internal/hamicore/core_test.go": "4b7131e18bba9ef80cf5bdee2ad10a6ebad421510053335de14312346c5dc4c6",
++    "internal/hamicore/delivery.go": "74884b9467f4c30d0fee91873c0b6c1d83f2fcc1bce7a52bcb81206e0f41b81d",
++    "internal/hamicore/delivery_test.go": "af920f258d5527284306d98febdbb5584c81eb289326944ea18d553f5fa54ab0",
+     "internal/hamicore/directmedia.go": "dc18a5bd43d285ea5104b62c8094db9356c0e48cae4a714b53be0c08367f5442",
+     "internal/hamicore/directmedia_test.go": "c6de288cfd11d0f92b285bc021d235ffc5ec020503280d4ae4b92364b4bf5cc1",
+     "internal/hamicore/directmedia_worker.go": "cb1e04257ed88ffce30d95f1e5113e2626a9a75b2f11a03bd387e047e29537bd",
+-    "internal/hamicore/discovery.go": "a56d7ff496c58745dea10612e4f381d95abb76f8575f22aa77a68341c684376b",
+-    "internal/hamicore/discovery_evidence_test.go": "903090a51e057d0d4963c7e1ae622af71f5d27ba0cb30228a4bf9fcc4df8a3e4",
+-    "internal/hamicore/discovery_test.go": "e1676510bcd5b0c6498fe882352d5f00f0576c988c91b1f3a531471f5baaafb8",
++    "internal/hamicore/discovery.go": "b8453303a626ce05ea3ad2b37e3303b602db0ca8da7cf993b3522ff300bd1969",
++    "internal/hamicore/discovery_evidence_test.go": "43f29015e589698bc6551242d128f92630809fd0def8121c0abf9357fee55763",
++    "internal/hamicore/discovery_test.go": "d628a2f4b4efe92c4391a6f2406a36de18f5f89f1b4272b482594af1f18d7f5f",
+     "internal/hamicore/h264.go": "b7c2c8e8de42feac3d84156616ec55fed69c426aa33db417c3e60b97250087f4",
+     "internal/hamicore/h264_test.go": "705c6ff5a7c77cf1f19f4f1a3bceafdcaa069a497aecd56a5aa35096013c28e2",
+-    "internal/hamicore/operator.go": "6277dc52f19bc160a1eb9016cf19227500e7c2e3411d4fe0b28e61ce79a7f316",
+-    "internal/hamicore/operator_test.go": "2bc04073b28ef7c20e70ba30f2d5bf77fc6990596a45d16497c630bc0eb2a67a",
+-    "internal/hamicore/platform_darwin.go": "031a1649cf99cdc664095b586594acef24bc89e0bf88f7ec7281f720d4b5de69",
+-    "internal/hamicore/platform_linux.go": "7fb2aa72e1a5a3755a750d58acdf7f92cd0f8e18a187fa3e969437752b6d33ba",
++    "internal/hamicore/operator.go": "1f49fb594c6912bd6cfd39ca7043c135e2eaf3d92e5e4eba7b3e27d4394c851a",
++    "internal/hamicore/operator_test.go": "370a4acec282fa2a380d411990d1edbe1ccf907575f204e73f8e898e1e060b39",
++    "internal/hamicore/platform_darwin.go": "a4de9cfc2ab6d6b912ec8297bd128d470abdfd765ff6e01c8462c0e5d7f04933",
++    "internal/hamicore/platform_linux.go": "5dd087b5351ccc2128b739ba5ac16aae0bad7ff3c96073461329b6172cf90bc4",
+     "internal/hamicore/platform_other.go": "9cf811f4d971d2e5a012384c3d75343e4844ee491d748debf4851e74e1a5d685",
+     "internal/hamicore/rendition.go": "b0c0d6a616f4d4c61bceee335decfcf3df608380cfee5563537de2c75c9b2dff",
+     "internal/hamicore/rendition_test.go": "a4f433682ff93590d73fe19addff8daaf59b21f33f372dac67271d020f12d497",
+@@ -191,8 +198,8 @@
+     "latency_test.go": "b06900685ba7aac7e3a9b4fae1bc3fa06285c3f4cd690e3bc9f2cec3227df384",
+     "layers_test.go": "ca08997ce6c457ef79ba703796c0a550a2bc8a0c23ed8c708f74b5d240292af2",
+     "limits.go": "607e637bdd789e243d600791fb8b06f387217fd9efa1ee88a5dc91ce608dfecb",
+-    "main.go": "39973e2c7bdb1cbd1df603b09c189862ce7b04481d20ac0af780235b0211e53d",
+-    "main_test.go": "b521eaf3dc0f29ed9d8e6034126f10c334f588fe994009d8d8d0756b56c3e71c",
++    "main.go": "70bbffefd096092343bf151ec15dc05891335ffaecea0e8d9698c5617af6dc5c",
++    "main_test.go": "d914d83a91cf29e13efa01ee257f8077d8ee618fb67d7023d7a212e0e0278fd7",
+     "managed_runtime_control_test.go": "b09b88a053a297171078582af3089105eebfb7a3f4d35f79d8af6d30617c104f",
+     "memorybudget_test.go": "923099fa3bb667956c9929086e48da527cfcc07a5f0d42457a3399e6d78ae706",
+     "multinode.go": "b2ce762fdecac99748d368e9341913cfa25df74e4c1dded47c6ba8ddbd03ef78",
+@@ -219,7 +226,7 @@
+     "recording_test.go": "1b3c49f0508a15313ebbb1ef8db78d1a2e3896375dc36eba70218092f569af29",
+     "resources.go": "e5f2b0dedb1f7d515bb46bcd45eb96e3887c630e014641ecbfae476b61d89093",
+     "resources_test.go": "0d6fc6c4a0c57a7cfcc0da741417f6ba69e43a363d8094d8183eee6a0f2942e6",
+-    "retransmit_test.go": "ad9ca264d037bd47ff193e54830e0d9d66a417d77a0ce39f1841cc49a75f02ed",
++    "retransmit_test.go": "c56628a761cf77938f8e9bdffaf90c08a4f8760b893be2752bc825cbae1d2612",
+     "room_runtime.go": "84bc1b7824f8495746571bc56b129fc303b77f97ec4b112592be6d5d891f74f8",
+     "room_runtime_test.go": "ee2d285e3b86dad34cfef8eed3a3a73eaad5b912337059004c4d51931d7e6422",
+     "rooms.go": "213c2ca9bd4d8a5f2bfcbda54a55b106265483284c697a8bc0ab5c57a876e176",
+@@ -229,6 +236,7 @@
+     "scripts/benchmark-runner.sh": "be65dfe50682b615fbf8b9216dc5b06655f2619dec4fbfffcb6aa7f0eae919db",
+     "scripts/build-reproducible.sh": "371540dce10479701d47cc67ac787f08bf8ce4dff43e949dd9d6f59f9ccc4575",
+     "scripts/compare-livekit.py": "a0d3b66965ef66761e5c5f1d759b917f4cfaa0b09281bbbfefda6ded075fb9dc",
++    "scripts/delivery-economics.py": "20fb3b281ecc2978c8a13ec968389179ed9c6a92957a05a6d926343bf6f70764",
+     "scripts/fuzz-smoke.sh": "770d7ff57f9a275fb9b7ae218b225e8172a891cc0261d81aac7c9cb356b75903",
+     "scripts/generate-counts-table.py": "6ac54a9989dd2deeb3de00e09197e9755ff63a44955744e0d8389216132b41e9",
+     "scripts/host-preflight.sh": "47bc936fa1b23ac8535acb896199a4be9353b3c9b1c876efa5747bd8558b3b99",
+@@ -242,6 +250,7 @@
+     "scripts/soak.sh": "6e7db763a53b196eb741d4c14044ee88e004e74f2f442aa218dae76ad0c981b7",
+     "scripts/source-manifest.py": "3e18a7b53923a160bfc5adc54370a69b7f0f9b47c650bc1c4273dfdabb16bf17",
+     "scripts/test-all.sh": "ece885f0439efeadd5e3b4613cdb651e4ceda1f79d5593c6b65946e4223b5e71",
++    "scripts/test_delivery_economics.py": "46bfbff46e024fe8e9a320e628ba57335b40424e29b3b481cdba905cd1ef1c89",
+     "scripts/test_load_test.py": "a82b903b472cabaa6b7bf7a398fe4fc5ea041fd4a3361829f30b106969a0302a",
+     "scripts/test_source_manifest.py": "673a58e80e339d03bfc173ebec8e4f9d0f6d45f87feaa3f756522537ecd85ce8",
+     "scripts/test_verify_numbers.py": "b4ff877fb6fd06708a2ff10984ff2ad6594f5a43f81d80be75d4f08e739377bd",
+@@ -263,7 +272,7 @@
+     "sfu_mux.go": "ec95b00715a71284918b34257df6c18b7adc5b7335eb531ff89a9495b731bf5d",
+     "sfu_mux_test.go": "52d698458dc75a0165e6c53fdf39b6ce33f967273bf6df2867a048352827806f",
+     "signaling.go": "784cb767a33e86db5f940f497edcddf4699615822a46056a4a52cf193170e22d",
+-    "slowviewer_test.go": "3590a5c969f0d1a3bb02b1f15bb7855bff720749a213d7e53a1791844530c031",
++    "slowviewer_test.go": "d5f22ca6ffc74e1c8f45d49d9f22e47842ba3b865dd49c90ee5ae97c5ddd6dc7",
+     "srtp_replay.go": "a2b543b00ef22e506c59945cfe871e27996f643742df6d63f42951cfe4fef963",
+     "srtp_replay_default.go": "feac2fe7f37860cda691c9c93a32f0acd1cfb2fd486820604f9506b888c6742c",
+     "srtp_replay_disable.go": "2d3d22abe00d743f66ed2a4e236cbedd10302d0f5d0896ef856440fc47f472c7",
+diff --git a/internal/hamicore/discovery.go b/internal/hamicore/discovery.go
+index 80f3d17..c838b76 100644
+--- a/internal/hamicore/discovery.go
++++ b/internal/hamicore/discovery.go
+@@ -270,8 +270,9 @@ type coreMeasuredBenchmarkOperation struct {
+ }
+ 
+ type coreMeasuredBenchmarkCorrectness struct {
+-	Status     string `json:"status"`
+-	Comparison string `json:"comparison"`
++	Status             string   `json:"status"`
++	Comparison         string   `json:"comparison"`
++	VerifiedGuarantees []string `json:"verified_guarantees,omitempty"`
+ }
+ 
+ type coreMeasuredBenchmarkArtifact struct {
+@@ -286,9 +287,62 @@ type coreMeasuredBenchmarkArtifact struct {
+ 	Profiles        []coreMeasuredBenchmarkProfile   `json:"profiles"`
+ 	Correctness     coreMeasuredBenchmarkCorrectness `json:"correctness"`
+ 	Limitations     []string                         `json:"limitations"`
++	EffectContract  *coreEffectContract              `json:"effect_contract,omitempty"`
++	Boundary        *coreMeasurementBoundary         `json:"measurement_boundary,omitempty"`
++	Methods         map[string]string                `json:"measurement_methods,omitempty"`
++	SearchSpace     *coreDiscoverySearchSpace        `json:"search_space,omitempty"`
+ 	IntegritySHA256 string                           `json:"integrity_sha256"`
+ }
+ 
++type coreEffectContract struct {
++	Statement  string   `json:"statement"`
++	Guarantees []string `json:"guarantees"`
++}
++
++type coreMeasurementBoundary struct {
++	Included []string `json:"included"`
++	Excluded []string `json:"excluded"`
++}
++
++type coreDiscoverySearchSpace struct {
++	ID                    string   `json:"id"`
++	DeclaredCandidateIDs  []string `json:"declared_candidate_ids"`
++	EvaluatedCandidateIDs []string `json:"evaluated_candidate_ids"`
++	Exhaustive            bool     `json:"exhaustive"`
++}
++
++type coreClaimCostMeasurement struct {
++	Dimension   string  `json:"dimension"`
++	Metric      string  `json:"metric"`
++	Unit        string  `json:"unit"`
++	Direction   string  `json:"direction"`
++	Value       float64 `json:"value"`
++	Uncertainty float64 `json:"uncertainty"`
++	Method      string  `json:"method"`
++}
++
++type coreProfileClaimAssessment struct {
++	Profile                   string                                `json:"profile"`
++	BestMeasuredByMetric      map[string][]string                   `json:"best_measured_by_metric"`
++	ParetoEfficientCandidates []string                              `json:"pareto_efficient_candidates"`
++	CostVectors               map[string][]coreClaimCostMeasurement `json:"cost_vectors"`
++}
++
++type coreDiscoveryClaimAssessment struct {
++	Status              string                       `json:"status"`
++	EffectContract      string                       `json:"effect_contract,omitempty"`
++	EffectGuarantees    []string                     `json:"effect_guarantees,omitempty"`
++	BestMeasuredStatus  string                       `json:"best_measured_status"`
++	ParetoStatus        string                       `json:"pareto_status"`
++	SearchSpaceStatus   string                       `json:"search_space_status"`
++	GlobalMinimumStatus string                       `json:"global_minimum_status"`
++	Profiles            []coreProfileClaimAssessment `json:"profiles,omitempty"`
++	MeasurementBoundary *coreMeasurementBoundary     `json:"measurement_boundary,omitempty"`
++	MeasurementMethods  map[string]string            `json:"measurement_methods,omitempty"`
++	RollbackStatus      string                       `json:"rollback_status"`
++	Limitations         []string                     `json:"limitations,omitempty"`
++}
++
+ type coreMeasuredBenchmarkEvidence struct {
+ 	ExperimentID    string                        `json:"experiment_id"`
+ 	ArtifactSHA256  string                        `json:"artifact_sha256"`
+@@ -298,6 +352,7 @@ type coreMeasuredBenchmarkEvidence struct {
+ 	Relations       []coreKnowledgeRelation       `json:"relations"`
+ 	Capability      coreDiscoveredCapability      `json:"capability"`
+ 	Artifact        coreMeasuredBenchmarkArtifact `json:"artifact"`
++	Claims          coreDiscoveryClaimAssessment  `json:"claims"`
+ }
+ 
+ type coreEvidenceCandidateStatus struct {
+@@ -334,17 +389,18 @@ type coreDiscoveryResourceSample struct {
+ }
+ 
+ type coreDiscoveryEvaluation struct {
+-	Status                       string             `json:"status"`
+-	Interpretation               string             `json:"interpretation"`
+-	ExperimentID                 string             `json:"experiment_id"`
+-	ResultEventID                string             `json:"result_event_id"`
+-	SourceSHA256                 string             `json:"source_sha256"`
+-	UpdatedHypothesisConfidences map[string]float64 `json:"updated_hypothesis_confidences"`
+-	NextInvestigation            string             `json:"next_investigation,omitempty"`
+-	Limitations                  []string           `json:"limitations,omitempty"`
+-	Class                        coreEvidenceClass  `json:"evidence_class"`
+-	Provenance                   string             `json:"provenance"`
+-	EvaluatedAt                  time.Time          `json:"evaluated_at_utc"`
++	Status                       string                       `json:"status"`
++	Interpretation               string                       `json:"interpretation"`
++	Claims                       coreDiscoveryClaimAssessment `json:"claims"`
++	ExperimentID                 string                       `json:"experiment_id"`
++	ResultEventID                string                       `json:"result_event_id"`
++	SourceSHA256                 string                       `json:"source_sha256"`
++	UpdatedHypothesisConfidences map[string]float64           `json:"updated_hypothesis_confidences"`
++	NextInvestigation            string                       `json:"next_investigation,omitempty"`
++	Limitations                  []string                     `json:"limitations,omitempty"`
++	Class                        coreEvidenceClass            `json:"evidence_class"`
++	Provenance                   string                       `json:"provenance"`
++	EvaluatedAt                  time.Time                    `json:"evaluated_at_utc"`
+ }
+ 
+ type coreDiscoveryRecord struct {
+@@ -394,12 +450,14 @@ type coreDiscoveryCycleOutput struct {
+ 	Message                   string                         `json:"message"`
+ 	EvidenceIngestionEventID  string                         `json:"evidence_ingestion_event_id,omitempty"`
+ 	EvidenceIngestionStatus   string                         `json:"evidence_ingestion_status,omitempty"`
++	EvidenceClaims            *coreDiscoveryClaimAssessment  `json:"evidence_claims,omitempty"`
+ 	MachineObservationEventID string                         `json:"machine_observation_event_id,omitempty"`
+ 	MachineModelEventID       string                         `json:"machine_model_event_id,omitempty"`
+ 	MachineObservation        *coreObservation               `json:"machine_observation,omitempty"`
+ 	EvidenceCandidates        []coreEvidenceCandidateStatus  `json:"evidence_candidates,omitempty"`
+ 	FollowupStatus            string                         `json:"followup_status,omitempty"`
+ 	InventoryEventID          string                         `json:"inventory_event_id"`
++	ArchitectureEventID       string                         `json:"architecture_event_id,omitempty"`
+ 	HypothesisEventID         string                         `json:"hypothesis_event_id,omitempty"`
+ 	ExperimentEventID         string                         `json:"experiment_event_id,omitempty"`
+ 	DecisionEventID           string                         `json:"decision_event_id,omitempty"`
+@@ -409,6 +467,7 @@ type coreDiscoveryCycleOutput struct {
+ 	EvaluationEventID         string                         `json:"evaluation_event_id,omitempty"`
+ 	DiscoveryEventID          string                         `json:"discovery_event_id,omitempty"`
+ 	Inventory                 coreRepositoryInventory        `json:"inventory"`
++	Architecture              *coreDeliveryArchitecture      `json:"delivery_architecture,omitempty"`
+ 	Hypotheses                []coreDiscoveryHypothesis      `json:"hypotheses,omitempty"`
+ 	Experiment                *coreDiscoveryExperiment       `json:"experiment,omitempty"`
+ 	CandidateScores           []coreCandidateScore           `json:"candidate_scores,omitempty"`
+@@ -470,6 +529,12 @@ func runCoreDiscoverCommand(args []string) error {
+ 	if evidenceEvent.EventID != "" {
+ 		output.EvidenceIngestionEventID = evidenceEvent.EventID
+ 		output.EvidenceIngestionStatus = evidenceStatus
++		var evidence coreMeasuredBenchmarkEvidence
++		if decodeErr := json.Unmarshal(evidenceEvent.Payload, &evidence); decodeErr != nil {
++			err = errors.Join(err, fmt.Errorf("decode ingested evidence claims: %w", decodeErr))
++		} else {
++			output.EvidenceClaims = &evidence.Claims
++		}
+ 	}
+ 	if writeErr := writeCoreJSON(os.Stdout, output); writeErr != nil {
+ 		return errors.Join(err, writeErr)
+@@ -743,7 +808,256 @@ func buildCoreMeasuredBenchmarkEvidence(
+ 		IntegritySHA256: artifact.IntegritySHA256, Evidence: evidence,
+ 		Operation: entity, Relations: []coreKnowledgeRelation{relation},
+ 		Capability: capability, Artifact: artifact,
++		Claims: assessCoreMeasuredBenchmarkClaims(artifact),
++	}
++}
++
++func assessCoreMeasuredBenchmarkClaims(
++	artifact coreMeasuredBenchmarkArtifact,
++) coreDiscoveryClaimAssessment {
++	assessment := coreDiscoveryClaimAssessment{
++		Status: "insufficient_evidence", BestMeasuredStatus: "not_assessed",
++		ParetoStatus: "not_assessed", SearchSpaceStatus: "not_exhausted",
++		GlobalMinimumStatus: "not_claimable", RollbackStatus: "not_applicable_read_only_benchmark",
++		Limitations: []string{
++			"Global minimum is not inferred from the cheapest candidate observed; this evaluator has no proof checker for the relevant mechanism space.",
++			"Cost claims apply only to the explicitly declared measurement boundary and cannot establish total-system savings when relevant work is excluded.",
++			"Benchmark guarantee verification is reported by the artifact harness and is not an independent formal proof.",
++			"Benchmark evidence ingestion does not apply a live configuration; promotion and rollback remain governed by the managed operator.",
++		},
++	}
++	if artifact.EffectContract != nil {
++		assessment.EffectContract = artifact.EffectContract.Statement
++		assessment.EffectGuarantees = normalizedCoreClaimStrings(artifact.EffectContract.Guarantees)
++	}
++	if artifact.Boundary != nil {
++		assessment.MeasurementBoundary = artifact.Boundary
++	}
++	assessment.MeasurementMethods = artifact.Methods
++	if artifact.EffectContract == nil ||
++		strings.TrimSpace(artifact.EffectContract.Statement) == "" ||
++		len(normalizedCoreClaimStrings(artifact.EffectContract.Guarantees)) == 0 ||
++		len(normalizedCoreClaimStrings(artifact.EffectContract.Guarantees)) != len(artifact.EffectContract.Guarantees) {
++		assessment.Limitations = append(assessment.Limitations,
++			"Effect contract and required guarantees are missing; neither candidate is admissible.")
++		return assessment
++	}
++	if artifact.Boundary == nil ||
++		len(normalizedCoreClaimStrings(artifact.Boundary.Included)) == 0 ||
++		len(normalizedCoreClaimStrings(artifact.Boundary.Included)) != len(artifact.Boundary.Included) ||
++		len(normalizedCoreClaimStrings(artifact.Boundary.Excluded)) == 0 ||
++		len(normalizedCoreClaimStrings(artifact.Boundary.Excluded)) != len(artifact.Boundary.Excluded) {
++		assessment.Limitations = append(assessment.Limitations,
++			"Measurement boundary must explicitly identify included and excluded work.")
++		return assessment
++	}
++	if !strings.EqualFold(strings.TrimSpace(artifact.Correctness.Status), "pass") ||
++		strings.TrimSpace(artifact.Correctness.Comparison) == "" {
++		assessment.Limitations = append(assessment.Limitations,
++			"Effect equivalence has not been verified against the declared contract.")
++		return assessment
++	}
++	verifiedGuarantees := make(map[string]bool, len(artifact.Correctness.VerifiedGuarantees))
++	for _, guarantee := range artifact.Correctness.VerifiedGuarantees {
++		verifiedGuarantees[strings.TrimSpace(guarantee)] = true
++	}
++	for _, guarantee := range assessment.EffectGuarantees {
++		if !verifiedGuarantees[guarantee] {
++			assessment.Limitations = append(assessment.Limitations,
++				fmt.Sprintf("Declared effect guarantee %q lacks an explicit verification result.", guarantee))
++			return assessment
++		}
++	}
++	metrics := []string{"ns_per_op", "bytes_per_op", "allocations_per_op"}
++	for _, metric := range metrics {
++		if strings.TrimSpace(artifact.Methods[metric]) == "" {
++			assessment.Limitations = append(assessment.Limitations,
++				fmt.Sprintf("Measurement method for %s is missing.", metric))
++			return assessment
++		}
++	}
++	if len(artifact.Profiles) < 2 {
++		assessment.Limitations = append(assessment.Limitations,
++			"At least two input profiles are required for an evidence-based comparison.")
++		return assessment
++	}
++	for _, profile := range artifact.Profiles {
++		if len(profile.Baseline) < 3 || len(profile.Baseline) != len(profile.Optimized) {
++			assessment.Limitations = append(assessment.Limitations,
++				fmt.Sprintf("Profile %q lacks complete paired measurements.", profile.Name))
++			return assessment
++		}
++	}
++	assessment.Status = "assessed"
++	assessment.BestMeasuredStatus = "assessed_by_metric_within_declared_boundary"
++	assessment.ParetoStatus = "assessed_with_uncertainty_within_declared_boundary"
++	for _, profile := range artifact.Profiles {
++		claim := assessCoreProfileClaims(profile, artifact.Methods)
++		assessment.Profiles = append(assessment.Profiles, claim)
++	}
++	if coreSearchSpaceExhausted(artifact.SearchSpace) {
++		assessment.SearchSpaceStatus = "declared_search_space_exhausted"
++	} else {
++		assessment.Limitations = append(assessment.Limitations,
++			"The declared mechanism search space is absent, incomplete, or not marked exhaustive.")
++	}
++	return assessment
++}
++
++func normalizedCoreClaimStrings(values []string) []string {
++	result := make([]string, 0, len(values))
++	seen := make(map[string]bool, len(values))
++	for _, value := range values {
++		value = strings.TrimSpace(value)
++		if value == "" || seen[value] {
++			continue
++		}
++		seen[value] = true
++		result = append(result, value)
++	}
++	return result
++}
++
++func assessCoreProfileClaims(
++	profile coreMeasuredBenchmarkProfile,
++	methods map[string]string,
++) coreProfileClaimAssessment {
++	metricSamples := func(samples []coreMeasuredBenchmarkSample) map[string][]float64 {
++		values := map[string][]float64{
++			"ns_per_op": {}, "bytes_per_op": {}, "allocations_per_op": {},
++		}
++		for _, sample := range samples {
++			values["ns_per_op"] = append(values["ns_per_op"], sample.NSPerOp)
++			values["bytes_per_op"] = append(values["bytes_per_op"], float64(sample.BytesPerOp))
++			values["allocations_per_op"] = append(values["allocations_per_op"], float64(sample.AllocationsPerOp))
++		}
++		return values
++	}
++	baseline, optimized := metricSamples(profile.Baseline), metricSamples(profile.Optimized)
++	result := coreProfileClaimAssessment{
++		Profile:              profile.Name,
++		BestMeasuredByMetric: make(map[string][]string),
++		CostVectors: map[string][]coreClaimCostMeasurement{
++			"baseline": {}, "optimized": {},
++		},
++	}
++	metricUnits := map[string]string{
++		"ns_per_op": "ns/op", "bytes_per_op": "bytes/op",
++		"allocations_per_op": "allocations/op",
++	}
++	metricDimensions := map[string]string{
++		"ns_per_op": "computation", "bytes_per_op": "memory",
++		"allocations_per_op": "memory",
++	}
++	for _, metric := range []string{"ns_per_op", "bytes_per_op", "allocations_per_op"} {
++		baseMedian := coreMedianFloat(baseline[metric])
++		optimizedMedian := coreMedianFloat(optimized[metric])
++		result.BestMeasuredByMetric[metric] = []string{"baseline"}
++		if optimizedMedian < baseMedian {
++			result.BestMeasuredByMetric[metric] = []string{"optimized"}
++		} else if optimizedMedian == baseMedian {
++			result.BestMeasuredByMetric[metric] = []string{"baseline", "optimized"}
++		}
++		result.CostVectors["baseline"] = append(result.CostVectors["baseline"], coreClaimCostMeasurement{
++			Dimension: metricDimensions[metric], Metric: metric, Unit: metricUnits[metric],
++			Direction: "minimize", Value: baseMedian,
++			Uncertainty: coreMedianAbsoluteDeviation(baseline[metric], baseMedian),
++			Method:      methods[metric],
++		})
++		result.CostVectors["optimized"] = append(result.CostVectors["optimized"], coreClaimCostMeasurement{
++			Dimension: metricDimensions[metric], Metric: metric, Unit: metricUnits[metric],
++			Direction: "minimize", Value: optimizedMedian,
++			Uncertainty: coreMedianAbsoluteDeviation(optimized[metric], optimizedMedian),
++			Method:      methods[metric],
++		})
++	}
++	if !coreCostVectorRobustlyDominates(result.CostVectors["optimized"], result.CostVectors["baseline"]) {
++		result.ParetoEfficientCandidates = append(result.ParetoEfficientCandidates, "baseline")
++	}
++	if !coreCostVectorRobustlyDominates(result.CostVectors["baseline"], result.CostVectors["optimized"]) {
++		result.ParetoEfficientCandidates = append(result.ParetoEfficientCandidates, "optimized")
++	}
++	return result
++}
++
++func coreMedianAbsoluteDeviation(values []float64, median float64) float64 {
++	deviations := make([]float64, len(values))
++	for index, value := range values {
++		deviations[index] = math.Abs(value - median)
++	}
++	return coreMedianFloat(deviations)
++}
++
++func coreCostVectorRobustlyDominates(left, right []coreClaimCostMeasurement) bool {
++	if len(left) == 0 || len(left) != len(right) {
++		return false
++	}
++	strict := false
++	for index := range left {
++		if left[index].Dimension != right[index].Dimension ||
++			left[index].Metric != right[index].Metric ||
++			left[index].Unit != right[index].Unit ||
++			left[index].Direction != right[index].Direction ||
++			left[index].Method != right[index].Method {
++			return false
++		}
++		leftLower := left[index].Value - left[index].Uncertainty
++		leftUpper := left[index].Value + left[index].Uncertainty
++		rightLower := right[index].Value - right[index].Uncertainty
++		rightUpper := right[index].Value + right[index].Uncertainty
++		switch left[index].Direction {
++		case "minimize":
++			if leftUpper > rightLower {
++				return false
++			}
++			strict = strict || leftUpper < rightLower
++		case "maximize":
++			if leftLower < rightUpper {
++				return false
++			}
++			strict = strict || leftLower > rightUpper
++		default:
++			return false
++		}
++	}
++	return strict
++}
++
++func unassessedCoreDiscoveryClaims() coreDiscoveryClaimAssessment {
++	return coreDiscoveryClaimAssessment{
++		Status: "insufficient_evidence", BestMeasuredStatus: "not_assessed",
++		ParetoStatus: "not_assessed", SearchSpaceStatus: "not_exhausted",
++		GlobalMinimumStatus: "not_claimable", RollbackStatus: "not_applicable",
++		Limitations: []string{
++			"This discovery result contains no effect-equivalence contract and complete multi-dimensional cost vector.",
++			"Global minimum is not inferred from the cheapest candidate observed; no proof checker covers the relevant mechanism space.",
++		},
++	}
++}
++
++func coreSearchSpaceExhausted(space *coreDiscoverySearchSpace) bool {
++	if space == nil || strings.TrimSpace(space.ID) == "" || !space.Exhaustive ||
++		len(space.DeclaredCandidateIDs) != 2 || len(space.EvaluatedCandidateIDs) != 2 ||
++		len(space.DeclaredCandidateIDs) != len(space.EvaluatedCandidateIDs) {
++		return false
++	}
++	declared := make(map[string]bool, len(space.DeclaredCandidateIDs))
++	for _, id := range space.DeclaredCandidateIDs {
++		if strings.TrimSpace(id) == "" || declared[id] {
++			return false
++		}
++		declared[id] = true
++	}
++	if !declared["baseline"] || !declared["optimized"] {
++		return false
+ 	}
++	for _, id := range space.EvaluatedCandidateIDs {
++		if !declared[id] {
++			return false
++		}
++		delete(declared, id)
++	}
++	return len(declared) == 0
+ }
+ 
+ func runCoreDiscoveryAgentCommand(args []string) error {
+@@ -983,6 +1297,25 @@ func runCoreDiscoveryCycleContextWithOptions(
+ 	if err != nil {
+ 		return output, fmt.Errorf("reload inventory evidence: %w", err)
+ 	}
++	architecture, err := buildCoreDeliveryArchitecture(
++		inventory, functions, inventoryEvent.EventID, events,
++	)
++	if err != nil {
++		return output, fmt.Errorf("reconstruct source delivery architecture: %w", err)
++	}
++	architectureEvent, err := persistCoreDeliveryArchitecture(store, architecture, events)
++	if err != nil {
++		return output, fmt.Errorf("persist source delivery architecture: %w", err)
++	}
++	if err := json.Unmarshal(architectureEvent.Payload, &architecture); err != nil {
++		return output, fmt.Errorf("decode persisted source delivery architecture: %w", err)
++	}
++	output.Architecture = &architecture
++	output.ArchitectureEventID = architectureEvent.EventID
++	events, err = readCoreLedger(store)
++	if err != nil {
++		return output, fmt.Errorf("reload architecture evidence: %w", err)
++	}
+ 	plans := buildCoreDiscoveryPlans(inventory, functions, events)
+ 	measuredPlans, evidenceStatuses, err := buildCoreMeasuredBenchmarkPlans(root, events)
+ 	if err != nil {
+@@ -2819,7 +3152,8 @@ func evaluateCoreMachineResourceDiscovery(
+ 	evaluation := coreDiscoveryEvaluation{
+ 		Status: "inconclusive", ExperimentID: experiment.ID, ResultEventID: resultEventID,
+ 		SourceSHA256: experiment.SourceSHA256, UpdatedHypothesisConfidences: make(map[string]float64),
+-		Class: result.Class, Provenance: coreDiscoveryVersion, EvaluatedAt: time.Now().UTC(),
++		Claims: unassessedCoreDiscoveryClaims(),
++		Class:  result.Class, Provenance: coreDiscoveryVersion, EvaluatedAt: time.Now().UTC(),
+ 		Limitations: []string{
+ 			"Three local observations characterize only this short time window.",
+ 			"Paging counter activity does not identify a process or prove the cause of memory pressure.",
+@@ -3802,6 +4136,7 @@ func evaluateCoreDiscovery(
+ 		Status: "failed", ExperimentID: experiment.ID,
+ 		ResultEventID: resultEventID, SourceSHA256: experiment.SourceSHA256,
+ 		UpdatedHypothesisConfidences: make(map[string]float64),
++		Claims:                       unassessedCoreDiscoveryClaims(),
+ 		Class:                        coreEvidenceTest, Provenance: coreDiscoveryVersion, EvaluatedAt: time.Now().UTC(),
+ 	}
+ 	if result.Status != "passed" {
+diff --git a/internal/hamicore/discovery_evidence_test.go b/internal/hamicore/discovery_evidence_test.go
+index 309d431..1c1b7b4 100644
+--- a/internal/hamicore/discovery_evidence_test.go
++++ b/internal/hamicore/discovery_evidence_test.go
+@@ -43,6 +43,10 @@ func TestCoreMeasuredBenchmarkEvidenceValidatesAndIngestsIdempotently(t *testing
+ 		record.IntegritySHA256 != record.Artifact.IntegritySHA256 {
+ 		t.Fatalf("ingested evidence lost identity, integrity, or TEST classification: %+v", record)
+ 	}
++	if record.Claims.Status != "insufficient_evidence" ||
++		record.Claims.GlobalMinimumStatus != "not_claimable" {
++		t.Fatalf("legacy evidence made unsupported claims: %+v", record.Claims)
++	}
+ 	events, err := readCoreLedger(store)
+ 	if err != nil {
+ 		t.Fatalf("verify ledger after ingestion: %v", err)
+@@ -67,6 +71,80 @@ func TestCoreMeasuredBenchmarkEvidenceValidatesAndIngestsIdempotently(t *testing
+ 	}
+ }
+ 
++func TestCoreMeasuredBenchmarkClaimLevelsRequireDeclaredEvidence(t *testing.T) {
++	_, artifact := writeCoreMeasuredBenchmarkFixture(t, t.TempDir())
++	artifact.EffectContract = &coreEffectContract{
++		Statement:  "Preserve the operation output for every benchmark input.",
++		Guarantees: []string{"byte-identical output"},
++	}
++	artifact.Correctness.VerifiedGuarantees = []string{"byte-identical output"}
++	artifact.Boundary = &coreMeasurementBoundary{
++		Included: []string{"benchmark process operation"},
++		Excluded: []string{"compile time", "device energy", "network work"},
++	}
++	artifact.Methods = map[string]string{
++		"ns_per_op":          "paired Go benchmark samples; median and MAD",
++		"bytes_per_op":       "paired Go benchmark samples; median and MAD",
++		"allocations_per_op": "paired Go benchmark samples; median and MAD",
++	}
++	artifact.SearchSpace = &coreDiscoverySearchSpace{
++		ID:                    "declared-baseline-vs-optimized",
++		DeclaredCandidateIDs:  []string{"baseline", "optimized"},
++		EvaluatedCandidateIDs: []string{"optimized", "baseline"},
++		Exhaustive:            true,
++	}
++
++	claims := assessCoreMeasuredBenchmarkClaims(artifact)
++	if claims.Status != "assessed" ||
++		claims.BestMeasuredStatus != "assessed_by_metric_within_declared_boundary" ||
++		claims.ParetoStatus != "assessed_with_uncertainty_within_declared_boundary" ||
++		claims.SearchSpaceStatus != "declared_search_space_exhausted" ||
++		claims.GlobalMinimumStatus != "not_claimable" ||
++		len(claims.Profiles) != len(artifact.Profiles) {
++		t.Fatalf("complete declared comparison produced incorrect claim assessment: %+v", claims)
++	}
++	if got := claims.Profiles[0].ParetoEfficientCandidates; len(got) != 1 || got[0] != "optimized" {
++		t.Fatalf("strictly dominated baseline was not excluded from Pareto set: %v", got)
++	}
++	if got := claims.Profiles[0].CostVectors["optimized"]; len(got) != 3 ||
++		got[0].Dimension != "computation" || got[1].Dimension != "memory" {
++		t.Fatalf("measured costs lost their declared dimensions: %+v", got)
++	}
++
++	tradeoff := artifact
++	tradeoff.Profiles = append([]coreMeasuredBenchmarkProfile(nil), artifact.Profiles...)
++	tradeoff.Profiles[0].Optimized = append([]coreMeasuredBenchmarkSample(nil), artifact.Profiles[0].Optimized...)
++	for index := range tradeoff.Profiles[0].Optimized {
++		tradeoff.Profiles[0].Optimized[index].BytesPerOp = 2048
++	}
++	tradeoffClaims := assessCoreMeasuredBenchmarkClaims(tradeoff)
++	if got := tradeoffClaims.Profiles[0].ParetoEfficientCandidates; len(got) != 2 {
++		t.Fatalf("computation/communication tradeoff was collapsed to a single winner: %v", got)
++	}
++
++	incomplete := artifact
++	incomplete.SearchSpace = &coreDiscoverySearchSpace{
++		ID: "partial", DeclaredCandidateIDs: []string{"baseline", "optimized", "unmeasured"},
++		EvaluatedCandidateIDs: []string{"baseline", "optimized"}, Exhaustive: true,
++	}
++	incompleteClaims := assessCoreMeasuredBenchmarkClaims(incomplete)
++	if incompleteClaims.SearchSpaceStatus != "not_exhausted" ||
++		incompleteClaims.GlobalMinimumStatus != "not_claimable" {
++		t.Fatalf("incomplete search was promoted to exhaustive or global: %+v", incompleteClaims)
++	}
++
++	incomplete.Correctness.VerifiedGuarantees = nil
++	if got := assessCoreMeasuredBenchmarkClaims(incomplete); got.Status != "insufficient_evidence" {
++		t.Fatalf("unverified effect guarantee supported claims: %+v", got)
++	}
++
++	incomplete.EffectContract = nil
++	if got := assessCoreMeasuredBenchmarkClaims(incomplete); got.Status != "insufficient_evidence" ||
++		got.BestMeasuredStatus != "not_assessed" {
++		t.Fatalf("missing effect contract did not block claims: %+v", got)
++	}
++}
++
+ func TestCoreMeasuredBenchmarkEvidenceRejectsTamperedMalformedAndStaleArtifacts(t *testing.T) {
+ 	root := t.TempDir()
+ 	artifactPath, artifact := writeCoreMeasuredBenchmarkFixture(t, root)
+diff --git a/internal/hamicore/discovery_test.go b/internal/hamicore/discovery_test.go
+index de04d74..af66a0b 100644
+--- a/internal/hamicore/discovery_test.go
++++ b/internal/hamicore/discovery_test.go
+@@ -17,6 +17,21 @@ import (
+ 	"time"
+ )
+ 
++func TestCoreDiscoveryEvaluationKeepsMinimumClaimsUnproven(t *testing.T) {
++	evaluation := evaluateCoreDiscovery(
++		coreDiscoveryExperiment{ID: "source-scaling"},
++		coreDiscoveryExperimentResult{Status: "failed"},
++		"result-event",
++	)
++	if evaluation.Claims.Status != "insufficient_evidence" ||
++		evaluation.Claims.BestMeasuredStatus != "not_assessed" ||
++		evaluation.Claims.ParetoStatus != "not_assessed" ||
++		evaluation.Claims.SearchSpaceStatus != "not_exhausted" ||
++		evaluation.Claims.GlobalMinimumStatus != "not_claimable" {
++		t.Fatalf("ordinary source-discovery evaluation made unsupported minimum claims: %+v", evaluation.Claims)
++	}
++}
++
+ func TestCoreAutonomousDiscoveryFindsAndLearnsUnfamiliarCapability(t *testing.T) {
+ 	root := t.TempDir()
+ 	functionName := "Probe" + randomDiscoverySuffix(t)
+@@ -77,6 +92,12 @@ func connect(values []int) int {
+ 	if proposal.Experiment == nil || proposal.Experiment.FunctionName != functionName {
+ 		t.Fatalf("selected unfamiliar function = %+v, want %s", proposal.Experiment, functionName)
+ 	}
++	if proposal.Architecture == nil || proposal.ArchitectureEventID == "" ||
++		proposal.Architecture.SourceFingerprint != proposal.Inventory.Fingerprint ||
++		proposal.Architecture.InventoryEventID != proposal.InventoryEventID {
++		t.Fatalf("discovery omitted its source-pinned architecture model: architecture=%+v event=%q",
++			proposal.Architecture, proposal.ArchitectureEventID)
++	}
+ 	if proposal.Authorization == nil || proposal.Authorization.Allowed || proposal.Result != nil {
+ 		t.Fatalf("unauthorized proposal executed: authorization=%+v result=%+v", proposal.Authorization, proposal.Result)
+ 	}
+@@ -149,7 +170,7 @@ func connect(values []int) int {
+ 	if len(restarted) == 0 {
+ 		t.Fatal("discovery history was not persisted")
+ 	}
+-	foundInventory, foundGraphChunk, foundHypotheses, foundProposal, foundResult, foundEvaluation, foundDiscovery, foundAction := false, false, false, false, false, false, false, false
++	foundInventory, foundGraphChunk, foundArchitecture, foundHypotheses, foundProposal, foundResult, foundEvaluation, foundDiscovery, foundAction := false, false, false, false, false, false, false, false, false
+ 	eventByID := make(map[string]coreLedgerEvent, len(restarted))
+ 	for _, event := range restarted {
+ 		eventByID[event.EventID] = event
+@@ -192,6 +213,8 @@ func connect(values []int) int {
+ 			}
+ 		case "repository_graph_chunk":
+ 			foundGraphChunk = true
++		case "architecture_model":
++			foundArchitecture = true
+ 		case "discovery_hypotheses":
+ 			foundHypotheses = true
+ 		case "discovery_experiment_proposed":
+@@ -206,10 +229,11 @@ func connect(values []int) int {
+ 			foundAction = true
+ 		}
+ 	}
+-	if !foundInventory || !foundGraphChunk || !foundHypotheses || !foundProposal || !foundResult ||
++	if !foundInventory || !foundGraphChunk || !foundArchitecture || !foundHypotheses || !foundProposal || !foundResult ||
+ 		!foundEvaluation || !foundDiscovery || !foundAction {
+-		t.Fatalf("ledger lacks knowledge representation event types: inventory=%t hypotheses=%t proposal=%t result=%t evaluation=%t discovery=%t action=%t",
+-			foundInventory, foundHypotheses, foundProposal, foundResult, foundEvaluation, foundDiscovery, foundAction)
++		t.Fatalf("ledger lacks knowledge representation event types: inventory=%t graph=%t architecture=%t hypotheses=%t proposal=%t result=%t evaluation=%t discovery=%t action=%t",
++			foundInventory, foundGraphChunk, foundArchitecture, foundHypotheses, foundProposal, foundResult,
++			foundEvaluation, foundDiscovery, foundAction)
+ 	}
+ 	if producer := coreEventProducer("discovery_experiment_result", baseline.Result); producer != "hami_core_restricted_ast_interpreter" {
+ 		t.Fatalf("result provenance producer = %q", producer)
+diff --git a/internal/hamicore/operator.go b/internal/hamicore/operator.go
+index 3155cfa..774bb7d 100644
+--- a/internal/hamicore/operator.go
++++ b/internal/hamicore/operator.go
+@@ -12,6 +12,7 @@ import (
+ 	"flag"
+ 	"fmt"
+ 	"io"
++	"math"
+ 	"net"
+ 	"net/http"
+ 	"net/url"
+@@ -132,38 +133,39 @@ type operatorRTPTrial struct {
+ }
+ 
+ type operatorDecision struct {
+-	Status                   string                  `json:"status"`
+-	Objective                string                  `json:"objective"`
+-	NextInvestigation        string                  `json:"next_investigation,omitempty"`
+-	ObservedGOMAXPROCS       int                     `json:"observed_gomaxprocs"`
+-	LogicalCPUs              int                     `json:"logical_cpus"`
+-	CandidateGOMAXPROCS      int                     `json:"derived_gomaxprocs"`
+-	CandidateQueueLimit      int                     `json:"derived_queue_limit"`
+-	Hypotheses               []string                `json:"hypotheses"`
+-	Rationale                string                  `json:"rationale"`
+-	Baseline                 []operatorRTPTrial      `json:"baseline_trials,omitempty"`
+-	Candidate                []operatorRTPTrial      `json:"candidate_trials,omitempty"`
+-	SelectedTrial            *operatorRTPTrial       `json:"selected_trial,omitempty"`
+-	RollbackTrial            *operatorRTPTrial       `json:"rollback_verification,omitempty"`
+-	Capabilities             []operatorCapability    `json:"capabilities"`
+-	Authorization            operatorAuthorization   `json:"authorization"`
+-	SourceSHA256             map[string]string       `json:"source_sha256"`
+-	BinarySHA256             string                  `json:"binary_sha256"`
+-	MachineIdentity          string                  `json:"machine_identity_sha256"`
+-	OperatingSystem          string                  `json:"operating_system"`
+-	Architecture             string                  `json:"architecture"`
+-	Kernel                   string                  `json:"kernel,omitempty"`
+-	PhysicalMemoryBytes      uint64                  `json:"physical_memory_bytes,omitempty"`
+-	PriorCycleCount          int                     `json:"prior_cycle_count"`
+-	PriorCycleStatus         string                  `json:"prior_cycle_status,omitempty"`
+-	PriorConfigurationReused bool                    `json:"prior_configuration_reused"`
+-	ArtifactPath             string                  `json:"artifact_path,omitempty"`
+-	StartedAt                time.Time               `json:"started_at_utc"`
+-	FinishedAt               time.Time               `json:"finished_at_utc"`
+-	Improved                 bool                    `json:"improved"`
+-	RollbackVerified         bool                    `json:"rollback_verified"`
+-	RollbackStatus           string                  `json:"rollback_status"`
+-	ResourceAssessment       *coreResourceAssessment `json:"resource_assessment,omitempty"`
++	Status                   string                       `json:"status"`
++	Objective                string                       `json:"objective"`
++	NextInvestigation        string                       `json:"next_investigation,omitempty"`
++	ObservedGOMAXPROCS       int                          `json:"observed_gomaxprocs"`
++	LogicalCPUs              int                          `json:"logical_cpus"`
++	CandidateGOMAXPROCS      int                          `json:"derived_gomaxprocs"`
++	CandidateQueueLimit      int                          `json:"derived_queue_limit"`
++	Hypotheses               []string                     `json:"hypotheses"`
++	Rationale                string                       `json:"rationale"`
++	Baseline                 []operatorRTPTrial           `json:"baseline_trials,omitempty"`
++	Candidate                []operatorRTPTrial           `json:"candidate_trials,omitempty"`
++	SelectedTrial            *operatorRTPTrial            `json:"selected_trial,omitempty"`
++	RollbackTrial            *operatorRTPTrial            `json:"rollback_verification,omitempty"`
++	Capabilities             []operatorCapability         `json:"capabilities"`
++	Authorization            operatorAuthorization        `json:"authorization"`
++	SourceSHA256             map[string]string            `json:"source_sha256"`
++	BinarySHA256             string                       `json:"binary_sha256"`
++	MachineIdentity          string                       `json:"machine_identity_sha256"`
++	OperatingSystem          string                       `json:"operating_system"`
++	Architecture             string                       `json:"architecture"`
++	Kernel                   string                       `json:"kernel,omitempty"`
++	PhysicalMemoryBytes      uint64                       `json:"physical_memory_bytes,omitempty"`
++	PriorCycleCount          int                          `json:"prior_cycle_count"`
++	PriorCycleStatus         string                       `json:"prior_cycle_status,omitempty"`
++	PriorConfigurationReused bool                         `json:"prior_configuration_reused"`
++	ArtifactPath             string                       `json:"artifact_path,omitempty"`
++	StartedAt                time.Time                    `json:"started_at_utc"`
++	FinishedAt               time.Time                    `json:"finished_at_utc"`
++	Improved                 bool                         `json:"improved"`
++	RollbackVerified         bool                         `json:"rollback_verified"`
++	RollbackStatus           string                       `json:"rollback_status"`
++	Claims                   coreDiscoveryClaimAssessment `json:"claims"`
++	ResourceAssessment       *coreResourceAssessment      `json:"resource_assessment,omitempty"`
+ }
+ 
+ type managedMediaService struct {
+@@ -773,6 +775,7 @@ func appendOperatorTrial(store, eventType string, trial operatorRTPTrial) error
+ }
+ 
+ func persistOperatorDecision(store, outputDir string, decision operatorDecision, authorizationEventID string) error {
++	decision.Claims = assessOperatorDecisionClaims(decision)
+ 	name, err := operatorRandomID()
+ 	if err != nil {
+ 		return err
+@@ -854,6 +857,150 @@ func validateOperatorAuthorization(scope operatorAuthorization, now time.Time) e
+ 	return nil
+ }
+ 
++func assessOperatorDecisionClaims(decision operatorDecision) coreDiscoveryClaimAssessment {
++	rollbackStatus := decision.RollbackStatus
++	if rollbackStatus == "" {
++		rollbackStatus = "not_run"
++	}
++	assessment := coreDiscoveryClaimAssessment{
++		Status: "insufficient_evidence", EffectContract: "Deliver every authorized loopback RTP packet with zero queue drops, verified room isolation, and p99 latency within the configured hard limit.",
++		EffectGuarantees: []string{
++			"all sent RTP packets are received",
++			"zero queue drops",
++			"two-room isolation verified",
++			"p99 latency remains within the configured hard limit",
++			"managed process cleanup verified",
++		},
++		BestMeasuredStatus: "not_assessed", ParetoStatus: "not_assessed",
++		SearchSpaceStatus: "not_exhausted", GlobalMinimumStatus: "not_claimable",
++		RollbackStatus: rollbackStatus,
++		MeasurementBoundary: &coreMeasurementBoundary{
++			Included: []string{
++				"managed Hami-media child process CPU and heap-allocation counters",
++				"RTP delivery, queue-drop, and publisher-to-viewer latency outcomes in the loopback trial",
++			},
++			Excluded: []string{
++				"client-side computation and memory",
++				"network bytes, airtime, and external network-path costs",
++				"device energy, decoded media quality, kernel, and hardware costs",
++			},
++		},
++		MeasurementMethods: map[string]string{
++			"process_cpu_seconds": "median across repeated managed-process trials; uncertainty is median absolute deviation",
++			"heap_alloc_bytes":    "median across repeated managed-process trials; uncertainty is median absolute deviation",
++			"media_p99_ns":        "median of per-trial publisher-to-viewer p99; uncertainty is median absolute deviation",
++		},
++		Limitations: []string{
++			"Claims are limited to the listed loopback process boundary; excluded work prevents total-system efficiency claims.",
++			"The operator derives and tests a bounded candidate; it does not enumerate the relevant mechanism space.",
++			"Global minimum is not inferred from observed trials and is blocked without a verified proof over the mechanism space.",
++		},
++	}
++	if len(decision.Baseline) < 2 || len(decision.Candidate) < 2 ||
++		!operatorTrialGroupMeasured(decision.Baseline) ||
++		!operatorTrialGroupMeasured(decision.Candidate) {
++		assessment.Limitations = append(assessment.Limitations,
++			"At least two healthy matched baseline and candidate trials are required before comparative claims are assessed.")
++		return assessment
++	}
++	assessment.Status = "assessed_within_declared_boundary"
++	assessment.BestMeasuredStatus = "assessed_by_metric_within_declared_boundary"
++	assessment.ParetoStatus = "assessed_with_uncertainty_within_declared_boundary"
++	assessment.Profiles = []coreProfileClaimAssessment{
++		operatorProfileClaimAssessment(decision.Baseline, decision.Candidate),
++	}
++	return assessment
++}
++
++func operatorTrialGroupHealthy(trials []operatorRTPTrial) bool {
++	for _, trial := range trials {
++		if !operatorTrialHealthy(trial) {
++			return false
++		}
++	}
++	return true
++}
++
++func operatorTrialGroupMeasured(trials []operatorRTPTrial) bool {
++	if !operatorTrialGroupHealthy(trials) {
++		return false
++	}
++	for _, trial := range trials {
++		if trial.Elapsed <= 0 || trial.ProcessCPU <= 0 ||
++			math.IsNaN(trial.ProcessCPU) || math.IsInf(trial.ProcessCPU, 0) {
++			return false
++		}
++	}
++	return true
++}
++
++func operatorProfileClaimAssessment(
++	baseline, candidate []operatorRTPTrial,
++) coreProfileClaimAssessment {
++	metricSamples := func(trials []operatorRTPTrial) map[string][]float64 {
++		values := map[string][]float64{
++			"process_cpu_seconds": {}, "heap_alloc_bytes": {}, "media_p99_ns": {},
++		}
++		for _, trial := range trials {
++			values["process_cpu_seconds"] = append(values["process_cpu_seconds"], trial.ProcessCPU)
++			values["heap_alloc_bytes"] = append(values["heap_alloc_bytes"], float64(trial.HeapAllocBytes))
++			values["media_p99_ns"] = append(values["media_p99_ns"], float64(trial.MediaP99))
++		}
++		return values
++	}
++	baseSamples, candidateSamples := metricSamples(baseline), metricSamples(candidate)
++	methods := map[string]string{
++		"process_cpu_seconds": "median managed-process CPU seconds over repeated trials",
++		"heap_alloc_bytes":    "median managed-process heap allocations over repeated trials",
++		"media_p99_ns":        "median per-trial publisher-to-viewer p99 over repeated trials",
++	}
++	units := map[string]string{
++		"process_cpu_seconds": "s", "heap_alloc_bytes": "bytes", "media_p99_ns": "ns",
++	}
++	result := coreProfileClaimAssessment{
++		Profile:              "managed-loopback-trial",
++		BestMeasuredByMetric: make(map[string][]string),
++		CostVectors: map[string][]coreClaimCostMeasurement{
++			"baseline": {}, "candidate": {},
++		},
++	}
++	for _, metric := range []string{"process_cpu_seconds", "heap_alloc_bytes", "media_p99_ns"} {
++		baseMedian := coreMedianFloat(baseSamples[metric])
++		candidateMedian := coreMedianFloat(candidateSamples[metric])
++		dimension := "memory"
++		if metric == "process_cpu_seconds" {
++			dimension = "computation"
++		} else if metric == "media_p99_ns" {
++			dimension = "outcome"
++		}
++		result.BestMeasuredByMetric[metric] = []string{"baseline"}
++		if candidateMedian < baseMedian {
++			result.BestMeasuredByMetric[metric] = []string{"candidate"}
++		} else if candidateMedian == baseMedian {
++			result.BestMeasuredByMetric[metric] = []string{"baseline", "candidate"}
++		}
++		result.CostVectors["baseline"] = append(result.CostVectors["baseline"], coreClaimCostMeasurement{
++			Dimension: dimension, Metric: metric, Unit: units[metric],
++			Direction: "minimize", Value: baseMedian,
++			Uncertainty: coreMedianAbsoluteDeviation(baseSamples[metric], baseMedian),
++			Method:      methods[metric],
++		})
++		result.CostVectors["candidate"] = append(result.CostVectors["candidate"], coreClaimCostMeasurement{
++			Dimension: dimension, Metric: metric, Unit: units[metric],
++			Direction: "minimize", Value: candidateMedian,
++			Uncertainty: coreMedianAbsoluteDeviation(candidateSamples[metric], candidateMedian),
++			Method:      methods[metric],
++		})
++	}
++	if !coreCostVectorRobustlyDominates(result.CostVectors["candidate"], result.CostVectors["baseline"]) {
++		result.ParetoEfficientCandidates = append(result.ParetoEfficientCandidates, "baseline")
++	}
++	if !coreCostVectorRobustlyDominates(result.CostVectors["baseline"], result.CostVectors["candidate"]) {
++		result.ParetoEfficientCandidates = append(result.ParetoEfficientCandidates, "candidate")
++	}
++	return result
++}
++
+ func deriveOperatorGOMAXPROCS(current, logicalCPUs int, baseline []operatorRTPTrial) int {
+ 	if current < 1 || logicalCPUs < 1 {
+ 		return 0
+diff --git a/internal/hamicore/operator_test.go b/internal/hamicore/operator_test.go
+index c61d0a6..260baad 100644
+--- a/internal/hamicore/operator_test.go
++++ b/internal/hamicore/operator_test.go
+@@ -2,6 +2,7 @@ package hamicore
+ 
+ import (
+ 	"context"
++	"encoding/json"
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
+@@ -143,6 +144,86 @@ func TestOperatorRequiresCorrectnessAndTailLatencyBeforePromotion(t *testing.T)
+ 	}
+ }
+ 
++func TestOperatorClaimsRespectMeasuredBoundarySearchAndRollback(t *testing.T) {
++	baseline := []operatorRTPTrial{
++		operatorTestTrial(2, 20*time.Millisecond),
++		operatorTestTrial(2, 20*time.Millisecond),
++	}
++	candidate := []operatorRTPTrial{
++		operatorTestTrial(1, 15*time.Millisecond),
++		operatorTestTrial(1, 15*time.Millisecond),
++	}
++	for index := range baseline {
++		baseline[index].Elapsed = int64(time.Second)
++		candidate[index].Elapsed = int64(time.Second)
++		baseline[index].HeapAllocBytes = 2048
++		candidate[index].HeapAllocBytes = 1024
++	}
++	claims := assessOperatorDecisionClaims(operatorDecision{
++		Baseline: baseline, Candidate: candidate, RollbackStatus: "verified",
++	})
++	if claims.Status != "assessed_within_declared_boundary" ||
++		claims.GlobalMinimumStatus != "not_claimable" ||
++		claims.SearchSpaceStatus != "not_exhausted" ||
++		claims.RollbackStatus != "verified" {
++		t.Fatalf("operator claim levels lost boundary, search, or rollback limits: %+v", claims)
++	}
++	if got := claims.Profiles[0].ParetoEfficientCandidates; len(got) != 1 || got[0] != "candidate" {
++		t.Fatalf("strictly dominated baseline was not excluded: %v", got)
++	}
++	if len(claims.MeasurementBoundary.Excluded) == 0 {
++		t.Fatal("operator claim omitted work outside its measured boundary")
++	}
++
++	incomplete := assessOperatorDecisionClaims(operatorDecision{Baseline: baseline})
++	if incomplete.Status != "insufficient_evidence" ||
++		incomplete.BestMeasuredStatus != "not_assessed" ||
++		incomplete.GlobalMinimumStatus != "not_claimable" {
++		t.Fatalf("single-arm evidence supported a comparison: %+v", incomplete)
++	}
++}
++
++func TestOperatorCyclePersistsClaimAssessmentWithExistingDecision(t *testing.T) {
++	dir := t.TempDir()
++	store := filepath.Join(dir, "knowledge.jsonl")
++	outputDir := filepath.Join(dir, "cycles")
++	if err := os.Mkdir(outputDir, 0o700); err != nil {
++		t.Fatal(err)
++	}
++	baseline := []operatorRTPTrial{
++		operatorTestTrial(2, 20*time.Millisecond),
++		operatorTestTrial(2, 20*time.Millisecond),
++	}
++	candidate := []operatorRTPTrial{
++		operatorTestTrial(1, 15*time.Millisecond),
++		operatorTestTrial(1, 15*time.Millisecond),
++	}
++	for index := range baseline {
++		baseline[index].Elapsed = int64(time.Second)
++		candidate[index].Elapsed = int64(time.Second)
++	}
++	decision := operatorDecision{
++		Status: "rejected_and_rolled_back", Baseline: baseline, Candidate: candidate,
++		RollbackStatus: "verified", RollbackVerified: true,
++	}
++	if err := persistOperatorDecision(store, outputDir, decision, "auth-event"); err != nil {
++		t.Fatalf("persist operator decision: %v", err)
++	}
++	events, err := readCoreLedger(store)
++	if err != nil || len(events) != 1 {
++		t.Fatalf("operator decision ledger events=%d err=%v", len(events), err)
++	}
++	var persisted operatorDecision
++	if err := json.Unmarshal(events[0].Payload, &persisted); err != nil {
++		t.Fatalf("decode persisted operator decision: %v", err)
++	}
++	if persisted.Claims.Status != "assessed_within_declared_boundary" ||
++		persisted.Claims.RollbackStatus != "verified" ||
++		persisted.Claims.GlobalMinimumStatus != "not_claimable" {
++		t.Fatalf("persisted operator cycle omitted its bounded claims or rollback: %+v", persisted.Claims)
++	}
++}
++
+ func TestOperatorDerivesQueueLimitFromMeasuredLatencyAndCapacity(t *testing.T) {
+ 	tests := []struct {
+ 		name        string

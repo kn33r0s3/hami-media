@@ -1,15 +1,169 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"os"
 	"runtime"
 	"sort"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 )
+
+// BenchmarkSFU9x10030FPSMemory profiles the production loopback SFU path
+// with nine publishers and 100 viewers per publisher for 15 seconds.
+// The small checked-in H.264 fixture is padded to 5 KB per frame so the
+// synthetic TEST workload approximates a 1.2 Mbps stream at 30 fps.
+func BenchmarkSFU9x10030FPSMemory(b *testing.B) {
+	hostSnapshot, err := readSFUHostSnapshot()
+	if err != nil {
+		b.Skipf("host safety preflight is unavailable: %v", err)
+		return
+	}
+	if failures := sfuHostPreflightFailures(hostSnapshot); len(failures) != 0 {
+		b.Skipf("existing host safety preflight blocks this TEST workload: %v", failures)
+		return
+	}
+	profilePath := os.Getenv("HAMI_HEAP_PROFILE_PATH")
+	if profilePath == "" {
+		profilePath = "/tmp/hami-heap-live.prof"
+	}
+	fixture, err := base64.StdEncoding.DecodeString(testH264AccessUnit)
+	if err != nil {
+		b.Fatal(err)
+	}
+	frames, err := readH264FramesWithFrameRate(bytes.NewReader(fixture), 30)
+	if err != nil {
+		b.Fatalf("read embedded H.264 TEST fixture: %v", err)
+	}
+	for i := range frames {
+		if len(frames[i].Data) < 5000 {
+			frames[i].Data = append(frames[i].Data, bytes.Repeat([]byte{0x55}, 5000-len(frames[i].Data))...)
+		}
+	}
+	config, err := buildSFUScaleProofConfig(9, 100)
+	if err != nil {
+		b.Fatal(err)
+	}
+	config.proofID = "memory-benchmark-9x100-30fps-TEST"
+	config.videoInterval = time.Second / 30
+	config.exerciseRTCP = false
+	config.faultInjection = nil
+	config.logRTPPath = false
+	config.hostPreflight = &hostSnapshot
+
+	const (
+		duration       = 15 * time.Second
+		heapLimitBytes = uint64(900_000_000)
+	)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for iteration := 0; iteration < b.N; iteration++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		var peakAlloc, peakInuse atomic.Uint64
+		var heapLimitHit, profileWritten atomic.Bool
+		var firstForwardAt atomic.Int64
+		sampleStart := time.Now()
+		samples := make([]struct {
+			elapsed time.Duration
+			alloc   uint64
+			inuse   uint64
+		}, 0, 64)
+		var profileErr error
+		stopMonitor := make(chan struct{})
+		monitorDone := make(chan struct{})
+		go func() {
+			defer close(monitorDone)
+			ticker := time.NewTicker(20 * time.Millisecond)
+			defer ticker.Stop()
+			lastReportedSecond := time.Duration(0)
+			for {
+				select {
+				case <-stopMonitor:
+					return
+				case <-ticker.C:
+					var memory runtime.MemStats
+					runtime.ReadMemStats(&memory)
+					for old := peakAlloc.Load(); memory.HeapAlloc > old; old = peakAlloc.Load() {
+						if peakAlloc.CompareAndSwap(old, memory.HeapAlloc) {
+							break
+						}
+					}
+					for old := peakInuse.Load(); memory.HeapInuse > old; old = peakInuse.Load() {
+						if peakInuse.CompareAndSwap(old, memory.HeapInuse) {
+							break
+						}
+					}
+					elapsed := time.Since(sampleStart)
+					if elapsed-lastReportedSecond >= time.Second {
+						samples = append(samples, struct {
+							elapsed time.Duration
+							alloc   uint64
+							inuse   uint64
+						}{elapsed: elapsed, alloc: memory.HeapAlloc, inuse: memory.HeapInuse})
+						lastReportedSecond = elapsed.Truncate(time.Second)
+					}
+					firstForward := firstForwardAt.Load()
+					captureAtMediaPeak := firstForward != 0 &&
+						time.Since(time.Unix(0, firstForward)) >= 8*time.Second
+					if (memory.HeapAlloc >= 512<<20 || captureAtMediaPeak) &&
+						profileWritten.CompareAndSwap(false, true) {
+						profileErr = writeM7HHeapProfile(profilePath)
+					}
+					if memory.HeapAlloc >= heapLimitBytes {
+						heapLimitHit.Store(true)
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+		config.forwardingSample = func(_ string, _ time.Duration) {
+			firstForwardAt.CompareAndSwap(0, time.Now().UnixNano())
+		}
+		result, runErr := runLocalSFUProofWithConfig(ctx, frames, duration, config)
+		cancel()
+		close(stopMonitor)
+		<-monitorDone
+		if !profileWritten.Load() && profileErr == nil {
+			profileErr = writeM7HHeapProfile(profilePath)
+		}
+		var finalMemory runtime.MemStats
+		runtime.ReadMemStats(&finalMemory)
+		b.ReportMetric(float64(peakAlloc.Load())/(1<<20), "peak-HeapAlloc-MiB")
+		b.ReportMetric(float64(peakInuse.Load())/(1<<20), "peak-HeapInuse-MiB")
+		b.Logf(
+			"TEST workload: publishers=9 viewers=900 frame_rate=30 duration=%s frame_bytes=5000 "+
+				"peak_HeapAlloc=%d peak_HeapInuse=%d final_HeapAlloc=%d final_HeapInuse=%d profile=%s",
+			duration, peakAlloc.Load(), peakInuse.Load(), finalMemory.HeapAlloc, finalMemory.HeapInuse, profilePath,
+		)
+		for _, sample := range samples {
+			b.Logf("TEST heap sample elapsed=%s HeapAlloc=%d HeapInuse=%d",
+				sample.elapsed.Truncate(time.Second), sample.alloc, sample.inuse)
+		}
+		if profileErr != nil {
+			b.Fatalf("write live TEST heap profile: %v", profileErr)
+		}
+		if heapLimitHit.Load() {
+			b.Fatalf("TEST workload reached the 900 MB HeapAlloc safety limit: peak=%d bytes", peakAlloc.Load())
+		}
+		if runErr != nil {
+			b.Fatalf("run 9x100 30 fps TEST workload: %v", runErr)
+		}
+		if len(result.Viewers) != 900 {
+			b.Fatalf("TEST workload returned %d viewers, want 900", len(result.Viewers))
+		}
+		if !result.CleanupVerified {
+			b.Fatal("TEST workload did not verify cleanup")
+		}
+	}
+}
 
 // newMemoryBudgetViewer builds one idle viewer the way the router
 // does: a real Pion PeerConnection with a downtrack, a

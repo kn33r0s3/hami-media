@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -338,16 +339,16 @@ func TestServeStateClosesRoomStreamsAndClearsRoomState(t *testing.T) {
 	state.addMember(&serveMember{ID: "same-id", Room: "room-a"})
 	state.addMember(&serveMember{ID: "same-id", Room: "room-b"})
 	state.addChat("room-a", serveChatMessage{Text: "old"})
-	broker, events, ok := state.subscribeRoom("room-a")
-	if !ok {
-		t.Fatal("could not subscribe to active room")
+	broker, events, err := state.subscribeRoom("room-a")
+	if err != nil {
+		t.Fatalf("could not subscribe to active room: %v", err)
 	}
 
 	state.closeRoom("room-a")
 	if _, open := <-events; open {
 		t.Fatal("room stream remained open after room closure")
 	}
-	broker.unsubscribe(events)
+	state.unsubscribeRoom(broker, events)
 	if got := len(state.listMembers("room-a")); got != 0 {
 		t.Fatalf("room-a members after closure = %d, want 0", got)
 	}
@@ -359,11 +360,67 @@ func TestServeStateClosesRoomStreamsAndClearsRoomState(t *testing.T) {
 	if got := len(state.recentChat("room-a")); got != 0 {
 		t.Fatalf("recreated room has %d stale chat messages, want 0", got)
 	}
-	recreatedBroker, recreatedEvents, ok := state.subscribeRoom("room-a")
-	if !ok {
-		t.Fatal("recreated room did not accept a new event stream")
+	recreatedBroker, recreatedEvents, err := state.subscribeRoom("room-a")
+	if err != nil {
+		t.Fatalf("recreated room did not accept a new event stream: %v", err)
 	}
-	recreatedBroker.unsubscribe(recreatedEvents)
+	state.unsubscribeRoom(recreatedBroker, recreatedEvents)
+}
+
+func TestServeStateBoundsSSEClients(t *testing.T) {
+	state := newServeState()
+	defer func() {
+		for roomIndex := range maxServeSSEClients / maxServeSSEClientsPerRoom {
+			state.closeRoom(fmt.Sprintf("sse-room-%d", roomIndex))
+		}
+	}()
+	room0 := "sse-room-0"
+	room0Clients := make([]chan sseEvent, 0, maxServeSSEClientsPerRoom)
+	var room0Broker *sseBroker
+	for range maxServeSSEClientsPerRoom {
+		broker, ch, err := state.subscribeRoom(room0)
+		if err != nil {
+			t.Fatalf("subscribe to room at %d clients: %v", len(room0Clients), err)
+		}
+		room0Broker = broker
+		room0Clients = append(room0Clients, ch)
+	}
+	if _, _, err := state.subscribeRoom(room0); !errors.Is(err, errServeSSEClientLimit) {
+		t.Fatalf("per-room overflow error = %v, want SSE client limit", err)
+	}
+
+	state.unsubscribeRoom(room0Broker, room0Clients[0])
+	if _, _, err := state.subscribeRoom(room0); err != nil {
+		t.Fatalf("room did not admit a client after unsubscribe: %v", err)
+	}
+
+	for clientIndex := maxServeSSEClientsPerRoom; clientIndex < maxServeSSEClients; clientIndex++ {
+		room := fmt.Sprintf("sse-room-%d", clientIndex/maxServeSSEClientsPerRoom)
+		if _, _, err := state.subscribeRoom(room); err != nil {
+			t.Fatalf("subscribe to room %q at global client %d: %v", room, clientIndex, err)
+		}
+	}
+	if len(state.sseClients) != maxServeSSEClients {
+		t.Fatalf("active SSE clients = %d, want global cap %d", len(state.sseClients), maxServeSSEClients)
+	}
+	if _, _, err := state.subscribeRoom("sse-overflow-room"); !errors.Is(err, errServeSSEClientLimit) {
+		t.Fatalf("global overflow error = %v, want SSE client limit", err)
+	}
+	recorder := httptest.NewRecorder()
+	serveSSE(recorder, httptest.NewRequest(http.MethodGet, "/rooms/sse-overflow-room/events", nil), state, "sse-overflow-room")
+	if recorder.Code != http.StatusTooManyRequests {
+		t.Fatalf("SSE overflow HTTP status = %d, want %d", recorder.Code, http.StatusTooManyRequests)
+	}
+
+	state.closeRoom(room0)
+	if got, want := len(state.sseClients), maxServeSSEClients-maxServeSSEClientsPerRoom; got != want {
+		t.Fatalf("active SSE clients after closing a room = %d, want %d", got, want)
+	}
+	broker, ch, err := state.subscribeRoom("sse-after-close")
+	if err != nil {
+		t.Fatalf("SSE admission did not recover after room closure: %v", err)
+	}
+	state.unsubscribeRoom(broker, ch)
 }
 
 func TestBrowserStatsRequireAdminForRoomNames(t *testing.T) {
@@ -422,6 +479,35 @@ func TestBrowserStatsRequireAdminForRoomNames(t *testing.T) {
 		router.rtpForwardSamples.Store(sample.forwardSamples)
 		router.rtpQueueWaitNanos.Store(sample.queueWaitNanos)
 		router.rtpQueueWaitSamples.Store(sample.queueWaitSamples)
+		if sample.roomID == "room-a" {
+			key := sfuTrackKey{PublisherID: "publisher-a", TrackID: "video-a"}
+			source := &sfuPublishedTrack{key: key}
+			peer, peerErr := runtime.apis[0].NewPeerConnection(webrtc.Configuration{})
+			if peerErr != nil {
+				release()
+				t.Fatalf("create stats fixture peer: %v", peerErr)
+			}
+			subscription := &sfuSubscription{
+				viewerID:   "viewer-a",
+				key:        key,
+				source:     source,
+				router:     router,
+				viewerPeer: peer,
+				active:     true,
+				rtpQueue:   make(chan queuedRTP, 4),
+			}
+			router.mu.Lock()
+			router.tracks[key] = source
+			router.viewers["viewer-a"] = &sfuViewer{
+				id:            "viewer-a",
+				peer:          peer,
+				subscriptions: map[sfuTrackKey]*sfuSubscription{key: subscription},
+			}
+			router.mu.Unlock()
+			runtime.mu.Lock()
+			runtime.viewers["viewer-a"] = viewerEndpoint{id: "viewer-a", viewerID: "viewer-a", key: key}
+			runtime.mu.Unlock()
+		}
 		release()
 	}
 	defer func() {
@@ -445,6 +531,24 @@ func TestBrowserStatsRequireAdminForRoomNames(t *testing.T) {
 		publicStats.RTPForwardWriteMeanNS < 533 || publicStats.RTPForwardWriteMeanNS > 534 {
 		t.Fatalf("aggregate forwarding stats = %+v", publicStats)
 	}
+	publicDetailedResponse := httptest.NewRecorder()
+	handler.ServeHTTP(publicDetailedResponse,
+		httptest.NewRequest(http.MethodGet, "/stats?include_subscribers=true", nil))
+	var publicDetailedStats sfuServerStats
+	if err := json.NewDecoder(publicDetailedResponse.Body).Decode(&publicDetailedStats); err != nil {
+		t.Fatal(err)
+	}
+	if publicDetailedResponse.Code != http.StatusOK || len(publicDetailedStats.Rooms) != 0 {
+		t.Fatalf("unauthorized detailed stats response exposed rooms: status=%d stats=%+v",
+			publicDetailedResponse.Code, publicDetailedStats)
+	}
+	invalidDetailsResponse := httptest.NewRecorder()
+	handler.ServeHTTP(invalidDetailsResponse,
+		httptest.NewRequest(http.MethodGet, "/stats?include_subscribers=1", nil))
+	if invalidDetailsResponse.Code != http.StatusBadRequest {
+		t.Fatalf("invalid include_subscribers value returned %d, want %d",
+			invalidDetailsResponse.Code, http.StatusBadRequest)
+	}
 
 	adminRequest := httptest.NewRequest(http.MethodGet, "/stats", nil)
 	adminRequest.Header.Set("Authorization", "Bearer "+adminKey)
@@ -456,6 +560,12 @@ func TestBrowserStatsRequireAdminForRoomNames(t *testing.T) {
 	}
 	if adminResponse.Code != http.StatusOK || len(adminStats.Rooms) != 2 {
 		t.Fatalf("authorized stats response omitted room details: status=%d stats=%+v", adminResponse.Code, adminStats)
+	}
+	for _, room := range adminStats.Rooms {
+		if len(room.ForwardingBySubscriber) != 0 {
+			t.Fatalf("default stats request unexpectedly collected detailed subscriber metrics: %+v",
+				room.ForwardingBySubscriber)
+		}
 	}
 	if adminStats.RTPQueueDrops != 3 || adminStats.RTPQueueWaitSamples != 6 ||
 		adminStats.RTPQueueWaitMeanNS < 166 || adminStats.RTPQueueWaitMeanNS > 167 {
@@ -472,5 +582,26 @@ func TestBrowserStatsRequireAdminForRoomNames(t *testing.T) {
 	}
 	if roomDrops["room-a"] != 2 || roomDrops["room-b"] != 1 {
 		t.Fatalf("room-scoped queue drops = %v, want room-a=2 and room-b=1", roomDrops)
+	}
+
+	detailedRequest := httptest.NewRequest(http.MethodGet, "/stats?include_subscribers=true", nil)
+	detailedRequest.Header.Set("Authorization", "Bearer "+adminKey)
+	detailedResponse := httptest.NewRecorder()
+	handler.ServeHTTP(detailedResponse, detailedRequest)
+	var detailedStats sfuServerStats
+	if err := json.NewDecoder(detailedResponse.Body).Decode(&detailedStats); err != nil {
+		t.Fatal(err)
+	}
+	foundSubscriber := false
+	for _, room := range detailedStats.Rooms {
+		if room.RoomID == "room-a" && len(room.ForwardingBySubscriber) == 1 &&
+			room.ForwardingBySubscriber[0].SubscriberID == "viewer-a" &&
+			room.ForwardingBySubscriber[0].RoomID == "room-a" {
+			foundSubscriber = true
+		}
+	}
+	if detailedResponse.Code != http.StatusOK || !foundSubscriber {
+		t.Fatalf("admin detailed stats omitted subscriber: status=%d stats=%+v",
+			detailedResponse.Code, detailedStats)
 	}
 }

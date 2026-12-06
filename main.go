@@ -219,6 +219,11 @@ var m7hHeapProfileCaptureOffsets = [...]time.Duration{
 	120 * time.Second,
 }
 
+type sfuRTPKeyframeRecoveryEvent struct {
+	Sequence   uint16 `json:"sequence"`
+	DurationNS uint64 `json:"duration_ns"`
+}
+
 const (
 	sfuScoringStrict   = "strict"
 	sfuScoringDissolve = "dissolve"
@@ -445,23 +450,82 @@ type sfuFeedbackCounts struct {
 }
 
 type sfuRTPForwardingSnapshot struct {
-	RoomID                string   `json:"room_id,omitempty"`
-	Active                bool     `json:"active"`
-	PublisherID           string   `json:"publisher_id"`
-	TrackID               string   `json:"track_id"`
-	StreamID              string   `json:"stream_id"`
-	SourcePacketsRead     uint64   `json:"source_packets_read"`
-	QueueEnqueued         uint64   `json:"queue_enqueued"`
-	QueueDequeued         uint64   `json:"queue_dequeued"`
-	QueueDropped          uint64   `json:"queue_dropped"`
-	QueueDepth            int      `json:"queue_depth"`
-	QueueCapacity         int      `json:"queue_capacity"`
-	QueueLimit            int      `json:"queue_limit"`
-	WriteSucceeded        uint64   `json:"write_succeeded"`
-	WriteErrors           uint64   `json:"write_errors"`
-	WriteDelayNanos       uint64   `json:"write_delay_ns"`
-	LastSequence          uint16   `json:"last_sequence"`
-	FaultDroppedSequences []uint16 `json:"fault_dropped_sequences,omitempty"`
+	RoomID                       string                        `json:"room_id,omitempty"`
+	SubscriberID                 string                        `json:"subscriber_id,omitempty"`
+	Active                       bool                          `json:"active"`
+	PublisherID                  string                        `json:"publisher_id"`
+	TrackID                      string                        `json:"track_id"`
+	StreamID                     string                        `json:"stream_id"`
+	TrackSourcePacketsRead       uint64                        `json:"track_source_packets_read"`
+	FanoutConsidered             uint64                        `json:"fanout_considered"`
+	LayerFiltered                uint64                        `json:"layer_filtered"`
+	InactiveFiltered             uint64                        `json:"inactive_filtered"`
+	SourceSelectionFiltered      uint64                        `json:"source_selection_filtered"`
+	KeyframeRecoveryFiltered     uint64                        `json:"keyframe_recovery_filtered"`
+	KeyframeRecoveryStarts       uint64                        `json:"keyframe_recovery_starts"`
+	KeyframeRecoveryComplete     uint64                        `json:"keyframe_recovery_completions"`
+	KeyframeRecoveryDuration     uint64                        `json:"keyframe_recovery_duration_ns"`
+	KeyframeRecoveryMax          uint64                        `json:"keyframe_recovery_max_duration_ns"`
+	LastRecoveredSequence        uint16                        `json:"last_recovered_keyframe_sequence"`
+	KeyframeRecoveryEvents       []sfuRTPKeyframeRecoveryEvent `json:"keyframe_recovery_events"`
+	AdaptiveSourceFiltered       uint64                        `json:"adaptive_source_filtered"`
+	QueueEnqueued                uint64                        `json:"queue_enqueued"`
+	QueueDequeued                uint64                        `json:"queue_dequeued"`
+	QueueDropped                 uint64                        `json:"queue_dropped"`
+	QueueFullRejected            uint64                        `json:"queue_full_rejected"`
+	QueueEvicted                 uint64                        `json:"queue_evicted"`
+	StaleDisposed                uint64                        `json:"stale_disposed"`
+	LifecycleCancelled           uint64                        `json:"lifecycle_cancelled"`
+	QueueDepth                   int                           `json:"queue_depth"`
+	SharedFanoutQueueDepth       int                           `json:"shared_fanout_queue_depth"`
+	QueueCapacity                int                           `json:"queue_capacity"`
+	QueueLimit                   int                           `json:"queue_limit"`
+	QueueWaitSamples             uint64                        `json:"queue_wait_samples"`
+	QueueWaitMeanNS              float64                       `json:"queue_wait_mean_ns"`
+	SharedFanoutQueueWaitSamples uint64                        `json:"shared_fanout_queue_wait_samples"`
+	SharedFanoutQueueWaitMeanNS  float64                       `json:"shared_fanout_queue_wait_mean_ns"`
+	OriginalWriteAttempts        uint64                        `json:"original_write_attempts"`
+	OriginalWriteSucceeded       uint64                        `json:"original_write_succeeded"`
+	OriginalWriteFailed          uint64                        `json:"original_write_failed"`
+	OriginalFaultInjected        uint64                        `json:"original_fault_injected_drops"`
+	RetransmitWriteAttempts      uint64                        `json:"retransmit_write_attempts"`
+	RetransmitWriteSucceeded     uint64                        `json:"retransmit_write_succeeded"`
+	RetransmitWriteFailed        uint64                        `json:"retransmit_write_failed"`
+	RetransmitFaultInjected      uint64                        `json:"retransmit_fault_injected_drops"`
+	LayerStepdowns               uint64                        `json:"layer_stepdowns"`
+	SlowViewerTerminations       uint64                        `json:"slow_viewer_terminations"`
+	WriteSucceeded               uint64                        `json:"write_succeeded"`
+	WriteErrors                  uint64                        `json:"write_errors"`
+	WriteDelayNanos              uint64                        `json:"write_delay_ns"`
+	SelectedRID                  string                        `json:"selected_rid,omitempty"`
+	Pion                         sfuPionSubscriberStats        `json:"pion"`
+	LastSequence                 uint16                        `json:"last_sequence"`
+	FaultDroppedSequences        []uint16                      `json:"fault_dropped_sequences,omitempty"`
+	Reconciliation               sfuRTPOutcomeReconciliation   `json:"reconciliation"`
+}
+
+type sfuPionSubscriberStats struct {
+	OutboundRTPAvailable              bool    `json:"outbound_rtp_available"`
+	OutboundRTPPacketsSent            uint64  `json:"outbound_rtp_packets_sent"`
+	OutboundRTPBytesSent              uint64  `json:"outbound_rtp_bytes_sent"`
+	OutboundRTPRetransmittedPackets   uint64  `json:"outbound_rtp_retransmitted_packets"`
+	OutboundRTPRetransmittedBytes     uint64  `json:"outbound_rtp_retransmitted_bytes"`
+	OutboundRTPNACKCount              uint64  `json:"outbound_rtp_nack_count"`
+	OutboundRTPPLICount               uint64  `json:"outbound_rtp_pli_count"`
+	SelectedCandidatePairAvailable    bool    `json:"selected_candidate_pair_available"`
+	CurrentRTTSeconds                 float64 `json:"current_rtt_seconds"`
+	CurrentRTTAvailable               bool    `json:"current_rtt_available"`
+	AvailableOutgoingBitrateBPS       float64 `json:"available_outgoing_bitrate_bps"`
+	AvailableOutgoingBitrateAvailable bool    `json:"available_outgoing_bitrate_available"`
+}
+
+type sfuRTPOutcomeReconciliation struct {
+	Considered           uint64   `json:"considered"`
+	TerminalDispositions uint64   `json:"terminal_dispositions"`
+	Unresolved           uint64   `json:"unresolved"`
+	Overaccounted        uint64   `json:"overaccounted"`
+	Complete             bool     `json:"complete"`
+	MissingStages        []string `json:"missing_stages,omitempty"`
 }
 
 type sfuViewerResult struct {
@@ -1189,6 +1253,8 @@ func main() {
 	)
 	// Part 4: standalone serve flags for -mode=serve.
 	serveListen := flag.String("serve-listen", "127.0.0.1:8080", "listen address for -mode=serve")
+	serveTLSCert := flag.String("serve-tls-cert", "", "TLS certificate PEM for remote -mode=serve listeners")
+	serveTLSKey := flag.String("serve-tls-key", "", "TLS private key PEM for remote -mode=serve listeners")
 	servePublicIP := flag.String("serve-public-ip", "", "explicit public ICE candidate IP (IPv4 or IPv6) for -mode=serve; also configure firewall UDP range")
 	// FIX 25: cell-sharded capacity run (see runLocalSFUCellShardedProof).
 	// N worker subprocesses, each a complete single-process room for
@@ -1527,7 +1593,7 @@ func main() {
 		if roomSubscribers == 0 {
 			roomSubscribers = serveLimits.MaxSubscribers
 		}
-		if err := runServeMode(*serveListen, *maxRooms, serveLimits, roomPublishers, roomSubscribers); err != nil {
+		if err := runServeMode(*serveListen, *serveTLSCert, *serveTLSKey, *maxRooms, serveLimits, roomPublishers, roomSubscribers); err != nil {
 			fail("serve: %v", err)
 		}
 		return
@@ -5921,16 +5987,35 @@ type sfuSubscription struct {
 	// policy's steps. All atomics: forwardTrack (direct path) and
 	// shard.run (shard path) are the writers, one goroutine per
 	// subscription at a time.
-	maxLayer         atomic.Int32
-	queueFullStrikes atomic.Uint64
-	layerStepDowns   atomic.Uint64
-	layerFiltered    atomic.Uint64
-	slowViewerDrops  atomic.Uint64
-	router           *sfuRouter
-	h264Video        bool
-	viewerPeer       *webrtc.PeerConnection
-	downTrack        *webrtc.TrackLocalStaticRTP
-	sender           *webrtc.RTPSender
+	maxLayer                    atomic.Int32
+	queueFullStrikes            atomic.Uint64
+	layerStepDowns              atomic.Uint64
+	layerFiltered               atomic.Uint64
+	slowViewerDrops             atomic.Uint64
+	rtpFanoutConsidered         atomic.Uint64
+	rtpOutstanding              atomic.Uint64
+	rtpInactiveFiltered         atomic.Uint64
+	rtpSourceSelectionFiltered  atomic.Uint64
+	rtpKeyframeFiltered         atomic.Uint64
+	rtpAdaptiveFiltered         atomic.Uint64
+	rtpQueueFullRejected        atomic.Uint64
+	rtpQueueEvicted             atomic.Uint64
+	rtpStaleDisposed            atomic.Uint64
+	rtpLifecycleCancelled       atomic.Uint64
+	rtpInvalidQueued            atomic.Uint64
+	rtpOriginalWriteAttempts    atomic.Uint64
+	rtpOriginalWriteSucceeded   atomic.Uint64
+	rtpOriginalWriteFailed      atomic.Uint64
+	rtpOriginalFaultInjected    atomic.Uint64
+	rtpRetransmitWriteAttempts  atomic.Uint64
+	rtpRetransmitWriteSucceeded atomic.Uint64
+	rtpRetransmitWriteFailed    atomic.Uint64
+	rtpRetransmitFaultInjected  atomic.Uint64
+	router                      *sfuRouter
+	h264Video                   bool
+	viewerPeer                  *webrtc.PeerConnection
+	downTrack                   *webrtc.TrackLocalStaticRTP
+	sender                      *webrtc.RTPSender
 
 	mu                        sync.RWMutex
 	active                    bool
@@ -5940,6 +6025,13 @@ type sfuSubscription struct {
 	keyframeNeededAt          atomic.Int64
 	keyframeRecoveryTimestamp atomic.Uint32
 	keyframeRecoveryActive    atomic.Bool
+	rtpKeyframeRecoveryStarts atomic.Uint64
+	rtpKeyframeRecoveryDone   atomic.Uint64
+	rtpKeyframeRecoveryNanos  atomic.Uint64
+	rtpKeyframeRecoveryMaxNS  atomic.Uint64
+	rtpLastRecoveredSequence  atomic.Uint32
+	keyframeRecoveryEventsMu  sync.Mutex
+	keyframeRecoveryEvents    []sfuRTPKeyframeRecoveryEvent
 	// retransmittedAt records, per RTP sequence number, when this
 	// subscription last retransmitted it (NACK aggregation, M6-H
 	// attempt 8). Owned by the nackWorker goroutine only — handleNACK's
@@ -5948,20 +6040,24 @@ type sfuSubscription struct {
 	nackQueue       chan queuedNACK
 	rtpQueueClosed  bool
 	// nackQueueClosed records that nackQueue was closed; guarded by mu.
-	nackQueueClosed       bool
-	nackInFlight          atomic.Uint64
-	writeRTPOverride      func(*rtp.Packet) error
-	rembReceived          atomic.Uint64
-	bandwidthEstimateKbps atomic.Int64
-	ridSwitches           atomic.Uint64
-	rtpQueueEnqueued      atomic.Uint64
-	rtpQueueDequeued      atomic.Uint64
-	rtpQueueDropped       atomic.Uint64
-	rtpIntentionalShed    atomic.Uint64
-	rtpWriteSucceeded     atomic.Uint64
-	rtpWriteFailed        atomic.Uint64
-	rtpQueueLimit         atomic.Int64
-	forwardingSample      func(time.Duration)
+	nackQueueClosed           bool
+	nackInFlight              atomic.Uint64
+	writeRTPOverride          func(*rtp.Packet) error
+	rembReceived              atomic.Uint64
+	bandwidthEstimateKbps     atomic.Int64
+	ridSwitches               atomic.Uint64
+	rtpQueueEnqueued          atomic.Uint64
+	rtpQueueDequeued          atomic.Uint64
+	rtpQueueWaitNanos         atomic.Uint64
+	rtpQueueWaitSamples       atomic.Uint64
+	rtpSharedQueueWaitNanos   atomic.Uint64
+	rtpSharedQueueWaitSamples atomic.Uint64
+	rtpQueueDropped           atomic.Uint64
+	rtpIntentionalShed        atomic.Uint64
+	rtpWriteSucceeded         atomic.Uint64
+	rtpWriteFailed            atomic.Uint64
+	rtpQueueLimit             atomic.Int64
+	forwardingSample          func(time.Duration)
 }
 
 type sfuRouter struct {
@@ -6094,7 +6190,7 @@ func (shard *sfuEgressShard) remove(viewerID string) {
 	shard.mu.Unlock()
 }
 
-func (shard *sfuEgressShard) recordQueueDrop() {
+func (shard *sfuEgressShard) recordQueueDrop(evicted bool) {
 	shard.mu.RLock()
 	subscriptions := make([]*sfuSubscription, 0, len(shard.subscriptions))
 	for _, subscription := range shard.subscriptions {
@@ -6104,14 +6200,23 @@ func (shard *sfuEgressShard) recordQueueDrop() {
 
 	recorded := false
 	for _, subscription := range subscriptions {
+		subscription.recordRTPFanoutConsidered()
 		if !subscription.isActive() {
+			subscription.rtpInactiveFiltered.Add(1)
+			subscription.recordRTPOriginalTerminal()
 			continue
 		}
 		recorded = true
+		if evicted {
+			subscription.rtpQueueEvicted.Add(1)
+		} else {
+			subscription.rtpQueueFullRejected.Add(1)
+		}
 		subscription.rtpQueueDropped.Add(1)
 		shard.router.rtpQueueDropped.Add(1)
 		shard.router.rtpQueueDropShed.Add(1)
 		shard.router.recordRTPIntentionalShed(subscription)
+		subscription.recordRTPOriginalTerminal()
 		subscription.markNeedsKeyframe()
 		shard.router.requestRecoveryKeyframe(subscription)
 	}
@@ -6120,14 +6225,27 @@ func (shard *sfuEgressShard) recordQueueDrop() {
 	}
 }
 
+func (shard *sfuEgressShard) recordLifecycleCancellation() {
+	shard.mu.RLock()
+	subscriptions := make([]*sfuSubscription, 0, len(shard.subscriptions))
+	for _, subscription := range shard.subscriptions {
+		subscriptions = append(subscriptions, subscription)
+	}
+	shard.mu.RUnlock()
+	for _, subscription := range subscriptions {
+		subscription.recordRTPFanoutConsidered()
+		if subscription.isActive() {
+			subscription.rtpLifecycleCancelled.Add(1)
+		} else {
+			subscription.rtpInactiveFiltered.Add(1)
+		}
+		subscription.recordRTPOriginalTerminal()
+	}
+}
+
 func (shard *sfuEgressShard) enqueue(packet *rtp.Packet, l packetLayer, enqueuedAt time.Time) {
 	if packet == nil {
 		return
-	}
-	select {
-	case <-shard.closed:
-		return
-	default:
 	}
 	job := sfuEgressJob{
 		packet:     copyRTPPacketWithSharedPayload(packet),
@@ -6137,6 +6255,14 @@ func (shard *sfuEgressShard) enqueue(packet *rtp.Packet, l packetLayer, enqueued
 	}
 	select {
 	case <-shard.closed:
+		shard.recordLifecycleCancellation()
+		releaseRTPPacketCopy(job.packet)
+		return
+	default:
+	}
+	select {
+	case <-shard.closed:
+		shard.recordLifecycleCancellation()
 		releaseRTPPacketCopy(job.packet)
 		return
 	case shard.queue <- job:
@@ -6147,13 +6273,13 @@ func (shard *sfuEgressShard) enqueue(packet *rtp.Packet, l packetLayer, enqueued
 	// queue is shed at once — it never evicts a base/keyframe job.
 	if l == layerDelta {
 		releaseRTPPacketCopy(job.packet)
-		shard.recordQueueDrop()
+		shard.recordQueueDrop(false)
 		return
 	}
 	// A base/keyframe job must get in. Evict the oldest delta job; only
 	// if the queue holds no delta at all, fall back to dropping the
 	// oldest job, as before.
-	evictedDelta := evictOldestDeltaEgress(shard.queue)
+	_, evictedDelta := evictOldestDeltaEgress(shard.queue)
 	droppedOldest := false
 	if !evictedDelta {
 		select {
@@ -6164,15 +6290,16 @@ func (shard *sfuEgressShard) enqueue(packet *rtp.Packet, l packetLayer, enqueued
 		}
 	}
 	if evictedDelta || droppedOldest {
-		shard.recordQueueDrop()
+		shard.recordQueueDrop(true)
 	}
 	select {
 	case <-shard.closed:
+		shard.recordLifecycleCancellation()
 		releaseRTPPacketCopy(job.packet)
 	case shard.queue <- job:
 	default:
 		releaseRTPPacketCopy(job.packet)
-		shard.recordQueueDrop()
+		shard.recordQueueDrop(false)
 	}
 }
 
@@ -6187,6 +6314,7 @@ func (shard *sfuEgressShard) run() {
 			for {
 				select {
 				case job := <-shard.queue:
+					shard.recordLifecycleCancellation()
 					releaseRTPPacketCopy(job.packet)
 				default:
 					return
@@ -6209,7 +6337,10 @@ func (shard *sfuEgressShard) run() {
 				shard.mu.RUnlock()
 				cachedVersion = version
 			}
+			sharedQueueWait := time.Since(job.enqueuedAt)
 			for _, subscription := range subscriptions {
+				subscription.rtpSharedQueueWaitNanos.Add(uint64(sharedQueueWait))
+				subscription.rtpSharedQueueWaitSamples.Add(1)
 				shard.router.enqueueRTPFromSourceCopy(subscription, job.source, job.packet, job.layer, job.enqueuedAt)
 			}
 			// One copy is shared across all subscriptions in the
@@ -9090,8 +9221,8 @@ func (server *m7hRemoteSFUServer) handleHealth(token string) http.HandlerFunc {
 		}
 		// 14.4: readiness is dependency-checked, not unconditional.
 		// A node with a failing dependency reports not ready (503).
-		if status, code := clusterDHealthStatus(); code != http.StatusOK {
-			writeM7HJSON(w, code, map[string]any{"status": status, "failing": clusterDHealthFailing()})
+		if status, code, failing := clusterDServerHealthStatus(server); code != http.StatusOK {
+			writeM7HJSON(w, code, map[string]any{"status": status, "failing": failing})
 			return
 		}
 		writeM7HJSON(w, http.StatusOK, map[string]string{"status": "ready"})
@@ -10305,7 +10436,7 @@ drain:
 
 // evictOldestDeltaEgress is evictOldestDeltaRTP for the egress-shard job
 // queue: same rule, oldest layer-2 job goes first.
-func evictOldestDeltaEgress(queue chan sfuEgressJob) bool {
+func evictOldestDeltaEgress(queue chan sfuEgressJob) (sfuEgressJob, bool) {
 	drained := make([]sfuEgressJob, 0, cap(queue))
 drain:
 	for {
@@ -10317,12 +10448,12 @@ drain:
 		}
 	}
 	evicted := false
-	var evictedPacket *rtp.Packet
+	var evictedEntry sfuEgressJob
 	for i, entry := range drained {
 		if entry.layer != layerDelta {
 			continue
 		}
-		evictedPacket = entry.packet
+		evictedEntry = entry
 		drained = append(drained[:i], drained[i+1:]...)
 		evicted = true
 		break
@@ -10333,10 +10464,10 @@ drain:
 		default:
 		}
 	}
-	if evictedPacket != nil {
-		releaseRTPPacketCopy(evictedPacket)
+	if evictedEntry.packet != nil {
+		releaseRTPPacketCopy(evictedEntry.packet)
 	}
-	return evicted
+	return evictedEntry, evicted
 }
 
 func (r *sfuRouter) enqueueRTP(subscription *sfuSubscription, packet *rtp.Packet, layer packetLayer, enqueuedAt time.Time) {
@@ -10371,7 +10502,13 @@ func (r *sfuRouter) enqueueRTPFromSourceWithCopy(
 	enqueuedAt time.Time,
 	forceCopy bool,
 ) {
-	if subscription == nil || subscription.filterLayer(layer) {
+	if subscription == nil {
+		return
+	}
+	subscription.recordRTPFanoutConsidered()
+	if subscription.filterLayer(layer) {
+		r.recordRTPIntentionalShed(subscription)
+		subscription.recordRTPOriginalTerminal()
 		return
 	}
 	dropped, err := subscription.enqueueRTPFromSourceWithCopy(source, packet, layer, enqueuedAt, forceCopy)
@@ -10388,6 +10525,19 @@ func (r *sfuRouter) enqueueRTPFromSourceWithCopy(
 		r.rtpDropped.Add(1)
 		r.recordError(fmt.Errorf("forward track %s to viewer %s: %w",
 			subscription.key.TrackID, subscription.viewerID, err))
+	}
+}
+
+func (s *sfuSubscription) recordRTPFanoutConsidered() {
+	s.rtpFanoutConsidered.Add(1)
+	s.rtpOutstanding.Add(1)
+}
+
+func (s *sfuSubscription) recordRTPOriginalTerminal() {
+	for outstanding := s.rtpOutstanding.Load(); outstanding > 0; outstanding = s.rtpOutstanding.Load() {
+		if s.rtpOutstanding.CompareAndSwap(outstanding, outstanding-1) {
+			return
+		}
 	}
 }
 
@@ -10799,22 +10949,51 @@ func (t *sfuPublishedTrack) latestSequence() uint16 {
 	return t.lastSequence
 }
 
+type sfuRTPWriteResult struct {
+	sent          bool
+	err           error
+	faultInjected bool
+	inactive      bool
+}
+
 func (s *sfuSubscription) writeRTP(packet *rtp.Packet) (bool, error) {
+	result := s.writeRTPClassified(packet, false)
+	return result.sent, result.err
+}
+
+func (s *sfuSubscription) writeOriginalRTP(packet *rtp.Packet) sfuRTPWriteResult {
+	return s.writeRTPClassified(packet, true)
+}
+
+func (s *sfuSubscription) writeRTPClassified(packet *rtp.Packet, original bool) sfuRTPWriteResult {
 	s.mu.RLock()
 	if !s.active {
 		s.mu.RUnlock()
-		return false, nil
+		if original {
+			s.rtpLifecycleCancelled.Add(1)
+		}
+		return sfuRTPWriteResult{inactive: true}
 	}
 	injector := s.faultInjector
 	writer := s.writeRTPOverride
 	downTrack := s.downTrack
 	s.mu.RUnlock()
+	if original {
+		s.rtpOriginalWriteAttempts.Add(1)
+	} else {
+		s.rtpRetransmitWriteAttempts.Add(1)
+	}
 	// Job 4.6: the fault-injection seam. Both originals (via
 	// forwardQueuedRTP) and retransmits (via handleNACK) pass through
 	// writeRTP, so one check covers both. A dropped packet reports
 	// unsent with no error, exactly as a network loss would.
 	if injector != nil && injector.shouldDrop(packet) {
-		return false, nil
+		if original {
+			s.rtpOriginalFaultInjected.Add(1)
+		} else {
+			s.rtpRetransmitFaultInjected.Add(1)
+		}
+		return sfuRTPWriteResult{faultInjected: true}
 	}
 	if injector != nil {
 		injector.delayWrite()
@@ -10829,10 +11008,20 @@ func (s *sfuSubscription) writeRTP(packet *rtp.Packet) (bool, error) {
 	}
 	if err != nil {
 		s.rtpWriteFailed.Add(1)
-		return false, err
+		if original {
+			s.rtpOriginalWriteFailed.Add(1)
+		} else {
+			s.rtpRetransmitWriteFailed.Add(1)
+		}
+		return sfuRTPWriteResult{err: err}
 	}
 	s.rtpWriteSucceeded.Add(1)
-	return true, nil
+	if original {
+		s.rtpOriginalWriteSucceeded.Add(1)
+	} else {
+		s.rtpRetransmitWriteSucceeded.Add(1)
+	}
+	return sfuRTPWriteResult{sent: true}
 }
 
 func (s *sfuSubscription) currentSource() *sfuPublishedTrack {
@@ -11209,11 +11398,15 @@ func (s *sfuSubscription) enqueueRTPFromSourceWithCopy(
 	forceCopy bool,
 ) (bool, error) {
 	if packet == nil {
+		s.rtpInvalidQueued.Add(1)
+		s.recordRTPOriginalTerminal()
 		return false, errors.New("RTP packet is required")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.active {
+		s.rtpInactiveFiltered.Add(1)
+		s.recordRTPOriginalTerminal()
 		return false, nil
 	}
 	if source == nil {
@@ -11221,6 +11414,11 @@ func (s *sfuSubscription) enqueueRTPFromSourceWithCopy(
 	}
 	if s.adaptiveSourceMode.Load() {
 		if source == nil {
+			s.rtpSourceSelectionFiltered.Add(1)
+			if s.router != nil {
+				s.router.recordRTPIntentionalShed(s)
+			}
+			s.recordRTPOriginalTerminal()
 			return false, nil
 		}
 		if source != s.activeSource.Load() {
@@ -11235,11 +11433,18 @@ func (s *sfuSubscription) enqueueRTPFromSourceWithCopy(
 				s.pendingRTPSource = source
 				s.pendingRTPFrame = !packet.Marker
 			default:
+				s.rtpSourceSelectionFiltered.Add(1)
+				if s.router != nil {
+					s.router.recordRTPIntentionalShed(s)
+				}
+				s.recordRTPOriginalTerminal()
 				return false, nil
 			}
 		}
 	}
 	if s.rtpQueue == nil {
+		s.rtpInvalidQueued.Add(1)
+		s.recordRTPOriginalTerminal()
 		return false, errors.New("RTP queue is not initialized")
 	}
 
@@ -11269,6 +11474,8 @@ func (s *sfuSubscription) enqueueRTPFromSourceWithCopy(
 	if l == layerDelta {
 		releaseQueuedRTP(queued)
 		s.rtpQueueDropped.Add(1)
+		s.rtpQueueFullRejected.Add(1)
+		s.recordRTPOriginalTerminal()
 		s.markNeedsKeyframe()
 		return true, nil
 	}
@@ -11286,6 +11493,8 @@ func (s *sfuSubscription) enqueueRTPFromSourceWithCopy(
 		}
 	}
 	if evictedDelta || droppedOldest {
+		s.rtpQueueEvicted.Add(1)
+		s.recordRTPOriginalTerminal()
 		s.markNeedsKeyframe()
 	}
 	select {
@@ -11298,6 +11507,8 @@ func (s *sfuSubscription) enqueueRTPFromSourceWithCopy(
 	default:
 		releaseQueuedRTP(queued)
 		s.rtpQueueDropped.Add(1)
+		s.rtpQueueFullRejected.Add(1)
+		s.recordRTPOriginalTerminal()
 		if evictedDelta {
 			return true, errors.New("RTP queue remained full after dropping its oldest delta packet")
 		}
@@ -11314,10 +11525,14 @@ func (s *sfuSubscription) markNeedsKeyframe() bool {
 	if startedAt <= 0 {
 		startedAt = 1
 	}
-	return s.keyframeNeededAt.CompareAndSwap(0, startedAt)
+	started := s.keyframeNeededAt.CompareAndSwap(0, startedAt)
+	if started {
+		s.rtpKeyframeRecoveryStarts.Add(1)
+	}
+	return started
 }
 
-func (s *sfuSubscription) completeKeyframeRecovery() (time.Duration, bool) {
+func (s *sfuSubscription) completeKeyframeRecovery(sequence uint16) (time.Duration, bool) {
 	startedAt := s.keyframeNeededAt.Swap(0)
 	if startedAt == 0 {
 		return 0, false
@@ -11326,7 +11541,28 @@ func (s *sfuSubscription) completeKeyframeRecovery() (time.Duration, bool) {
 	if elapsed < 0 {
 		return 0, false
 	}
-	return time.Duration(elapsed), true
+	duration := time.Duration(elapsed)
+	nanos := uint64(duration)
+	s.rtpKeyframeRecoveryDone.Add(1)
+	s.rtpKeyframeRecoveryNanos.Add(nanos)
+	s.rtpLastRecoveredSequence.Store(uint32(sequence))
+	s.keyframeRecoveryEventsMu.Lock()
+	s.keyframeRecoveryEvents = append(s.keyframeRecoveryEvents, sfuRTPKeyframeRecoveryEvent{
+		Sequence: sequence, DurationNS: nanos,
+	})
+	s.keyframeRecoveryEventsMu.Unlock()
+	for current := s.rtpKeyframeRecoveryMaxNS.Load(); nanos > current; current = s.rtpKeyframeRecoveryMaxNS.Load() {
+		if s.rtpKeyframeRecoveryMaxNS.CompareAndSwap(current, nanos) {
+			break
+		}
+	}
+	return duration, true
+}
+
+func (s *sfuSubscription) keyframeRecoveryEventsSnapshot() []sfuRTPKeyframeRecoveryEvent {
+	s.keyframeRecoveryEventsMu.Lock()
+	defer s.keyframeRecoveryEventsMu.Unlock()
+	return append([]sfuRTPKeyframeRecoveryEvent(nil), s.keyframeRecoveryEvents...)
 }
 
 func (s *sfuSubscription) allowRTPDuringKeyframeRecovery(
@@ -11382,6 +11618,8 @@ func (s *sfuSubscription) stop() {
 	if s.rtpQueue != nil {
 		for queued := range s.rtpQueue {
 			releaseQueuedRTP(queued)
+			s.rtpLifecycleCancelled.Add(1)
+			s.recordRTPOriginalTerminal()
 		}
 	}
 	if s.nackQueue != nil {
@@ -11961,6 +12199,8 @@ func (r *sfuRouter) nackWorker(subscription *sfuSubscription) {
 			}
 			if !subscription.isActive() {
 				releaseQueuedRTP(queued)
+				subscription.rtpLifecycleCancelled.Add(1)
+				subscription.recordRTPOriginalTerminal()
 				return
 			}
 			r.forwardQueuedRTP(subscription, queued)
@@ -12005,6 +12245,8 @@ func (r *sfuRouter) forwardQueuedRTP(subscription *sfuSubscription, queued queue
 	// elsewhere; the queue wait is the prime suspect. Same bucket bounds
 	// (1..500 ms) as the forward histogram, so the two are comparable.
 	queueWait := time.Since(queued.enqueuedAt)
+	subscription.rtpQueueWaitNanos.Add(uint64(queueWait))
+	subscription.rtpQueueWaitSamples.Add(1)
 	r.rtpQueueWaitNanos.Add(uint64(queueWait))
 	r.rtpQueueWaitSamples.Add(1)
 	queueWaitBucket := len(rtpForwardLatencyBuckets)
@@ -12017,6 +12259,8 @@ func (r *sfuRouter) forwardQueuedRTP(subscription *sfuSubscription, queued queue
 	r.rtpQueueWaitBuckets[queueWaitBucket].Add(1)
 	packet := queued.packet
 	if packet == nil {
+		subscription.rtpInvalidQueued.Add(1)
+		subscription.recordRTPOriginalTerminal()
 		r.rtpDropped.Add(1)
 		r.recordError(fmt.Errorf("forward track %s to viewer %s: queued RTP packet is nil",
 			subscription.key.TrackID, subscription.viewerID))
@@ -12025,6 +12269,8 @@ func (r *sfuRouter) forwardQueuedRTP(subscription *sfuSubscription, queued queue
 	if queueWait > sfuRetransmitWindow {
 		subscription.markNeedsKeyframe()
 		subscription.rtpQueueDropped.Add(1)
+		subscription.rtpStaleDisposed.Add(1)
+		subscription.recordRTPOriginalTerminal()
 		r.rtpQueueDropped.Add(1)
 		r.rtpQueueDropShed.Add(1)
 		r.recordRTPIntentionalShed(subscription)
@@ -12032,26 +12278,34 @@ func (r *sfuRouter) forwardQueuedRTP(subscription *sfuSubscription, queued queue
 		return
 	}
 	if queued.source != nil && !subscription.acceptSourcePacket(queued.source, packet, time.Now()) {
+		subscription.rtpSourceSelectionFiltered.Add(1)
+		subscription.recordRTPOriginalTerminal()
 		r.recordRTPIntentionalShed(subscription)
 		return
 	}
 	needsKeyframe := subscription.keyframeNeededAt.Load() != 0
 	allowPacket, keyframeComplete := subscription.allowRTPDuringKeyframeRecovery(packet, queued.layer)
 	if !allowPacket {
+		subscription.rtpKeyframeFiltered.Add(1)
+		subscription.recordRTPOriginalTerminal()
 		r.recordRTPIntentionalShed(subscription)
 		return
 	}
 	inputSequence := packet.SequenceNumber
 	if !subscription.prepareAdaptivePacket(queued.source, packet, inputSequence, time.Now()) {
+		subscription.rtpAdaptiveFiltered.Add(1)
+		subscription.recordRTPOriginalTerminal()
 		r.recordRTPIntentionalShed(subscription)
 		return
 	}
 	started := time.Now()
-	sent, err := subscription.writeRTP(packet)
+	writeResult := subscription.writeOriginalRTP(packet)
+	sent, err := writeResult.sent, writeResult.err
 	if subscription.forwardingSample != nil {
 		subscription.forwardingSample(time.Since(queued.enqueuedAt))
 	}
 	if sent {
+		subscription.recordRTPOriginalTerminal()
 		elapsed := time.Since(started)
 		subscription.recordAdaptiveOutput(queued.source, inputSequence, packet)
 		r.rtpForwarded.Add(1)
@@ -12067,12 +12321,20 @@ func (r *sfuRouter) forwardQueuedRTP(subscription *sfuSubscription, queued queue
 		}
 		r.rtpForwardBuckets[bucket].Add(1)
 	}
+	if writeResult.faultInjected {
+		r.recordRTPIntentionalShed(subscription)
+		subscription.recordRTPOriginalTerminal()
+	}
+	if writeResult.inactive {
+		subscription.recordRTPOriginalTerminal()
+	}
 	if sent && needsKeyframe && keyframeComplete {
-		if recoveryDuration, recovered := subscription.completeKeyframeRecovery(); recovered {
+		if recoveryDuration, recovered := subscription.completeKeyframeRecovery(packet.SequenceNumber); recovered {
 			r.recordRTPKeyframeRecovery(recoveryDuration)
 		}
 	}
 	if err != nil && subscription.isActive() {
+		subscription.recordRTPOriginalTerminal()
 		r.rtpDropped.Add(1)
 		r.recordError(fmt.Errorf("forward track %s to viewer %s: %w",
 			subscription.key.TrackID, subscription.viewerID, err))
@@ -14226,16 +14488,7 @@ func registerH264OnlyCodecs(mediaEngine *webrtc.MediaEngine) error {
 // which does not need the generator. The responder is dead weight on a
 // recvonly PC (no RTPSenders to retransmit from).
 func newLocalSFULightAPI(settings webrtc.SettingEngine) (*webrtc.API, error) {
-	// Job 2.1: SRTP replay protection is RESTORED on viewer clients.
-	// FIX 2d disabled it so the retransmission gate could count
-	// duplicate-sequence packets, but that left every viewer open
-	// to replayed packets. Protection is on by default now; it is
-	// disabled only in a loss-test build via the
-	// hami_disable_srtp_replay build tag
-	// (srtpReplayProtectionDisabled), never in production.
-	if srtpReplayProtectionDisabled() {
-		settings.DisableSRTPReplayProtection(true)
-	}
+	// Keep Pion's default SRTP replay protection enabled for viewer peers.
 	mediaEngine := &webrtc.MediaEngine{}
 	if err := registerH264OnlyCodecs(mediaEngine); err != nil {
 		return nil, fmt.Errorf("register H264-only viewer codecs: %w", err)
@@ -14516,18 +14769,7 @@ func runLocalSFUProofWithConfig(
 	if err != nil {
 		return sfuProofResult{}, err
 	}
-	// Job 2.1: SRTP replay protection is RESTORED on the publisher
-	// clients. FIX 14 disabled it because the router's two upstream
-	// feedback paths assigned SRTCP sequence numbers out of order
-	// under load and the replay window dropped the late ones (~11%
-	// in 101/105). That traded correctness for delivery: protection
-	// is on by default now, disabled only in a loss-test build via
-	// the hami_disable_srtp_replay build tag
-	// (srtpReplayProtectionDisabled). If out-of-order RTCP loss
-	// returns, the fix belongs in the feedback sequencing, not here.
-	if srtpReplayProtectionDisabled() {
-		clientSettings.DisableSRTPReplayProtection(true)
-	}
+	// Keep Pion's default SRTP replay protection enabled for publisher peers.
 	if publisherMux != nil {
 		defer func() {
 			if closeErr := publisherMux.Close(); closeErr != nil {
@@ -14670,17 +14912,9 @@ func runLocalSFUProofWithConfig(
 				if muxErr != nil {
 					return sfuProofResult{}, muxErr
 				}
-				// Job 2.1: SRTP replay protection is RESTORED on the
-				// SFU router. FIX 22b disabled it as the prime
-				// suspect for run 144's in-Pion loss (~1.4M packets
-				// vanished between writeRTP and the viewers), with a
-				// note to revert if the loss did not move. Protection
-				// is on by default now, disabled only in a loss-test
-				// build via the hami_disable_srtp_replay build tag
-				// (srtpReplayProtectionDisabled).
-				if srtpReplayProtectionDisabled() {
-					routerSettings.DisableSRTPReplayProtection(true)
-				}
+				// Keep Pion's default SRTP replay protection enabled for
+				// router peers; unseen packets retransmitted within the
+				// replay window remain admissible.
 				if udpMux != nil {
 					routerMuxes = append(routerMuxes, udpMux)
 				}
@@ -14943,9 +15177,7 @@ func runLocalSFUProofWithConfig(
 				// The counting branch overrode FIX 2c's light API exactly
 				// when the socket diagnostic is on. The mux + counting
 				// still come from viewerClientSettings; the light API
-				// keeps SRTP replay protection on by default (job 2.1
-				// restored it; FIX 2d's disable survives only behind
-				// the hami_disable_srtp_replay build tag).
+				// keeps Pion's default SRTP replay protection enabled.
 				lightAPI, lightErr := newLocalSFULightAPI(viewerClientSettings)
 				if lightErr != nil {
 					return sfuProofResult{}, fmt.Errorf("create viewer light API for %s: %w", viewerID, lightErr)
@@ -17425,24 +17657,200 @@ func (r *sfuRouter) subscriptionRTPForwarding(
 	if source.remote != nil {
 		streamID = source.remote.StreamID()
 	}
-	return sfuRTPForwardingSnapshot{
-		PublisherID:           source.key.PublisherID,
-		TrackID:               source.key.TrackID,
-		StreamID:              streamID,
-		Active:                subscription.isActive(),
-		SourcePacketsRead:     source.rtpPacketsRead.Load(),
-		QueueEnqueued:         subscription.rtpQueueEnqueued.Load(),
-		QueueDequeued:         subscription.rtpQueueDequeued.Load(),
-		QueueDropped:          subscription.rtpQueueDropped.Load(),
-		QueueDepth:            len(subscription.rtpQueue),
-		QueueCapacity:         cap(subscription.rtpQueue),
-		QueueLimit:            int(subscription.rtpQueueLimit.Load()),
-		WriteSucceeded:        subscription.rtpWriteSucceeded.Load(),
-		WriteErrors:           subscription.rtpWriteFailed.Load(),
-		WriteDelayNanos:       writeDelayNanos,
-		LastSequence:          source.latestSequence(),
-		FaultDroppedSequences: injector.droppedSequencesSnapshot(),
-	}, true
+	queueWaitSamples := subscription.rtpQueueWaitSamples.Load()
+	var queueWaitMeanNS float64
+	if queueWaitSamples > 0 {
+		queueWaitMeanNS = float64(subscription.rtpQueueWaitNanos.Load()) / float64(queueWaitSamples)
+	}
+	sharedQueueWaitSamples := subscription.rtpSharedQueueWaitSamples.Load()
+	var sharedQueueWaitMeanNS float64
+	if sharedQueueWaitSamples > 0 {
+		sharedQueueWaitMeanNS = float64(subscription.rtpSharedQueueWaitNanos.Load()) /
+			float64(sharedQueueWaitSamples)
+	}
+	feedback := subscription.feedbackSnapshot()
+	snapshot := sfuRTPForwardingSnapshot{
+		PublisherID:                  source.key.PublisherID,
+		TrackID:                      source.key.TrackID,
+		StreamID:                     streamID,
+		Active:                       subscription.isActive(),
+		TrackSourcePacketsRead:       source.rtpPacketsRead.Load(),
+		FanoutConsidered:             subscription.rtpFanoutConsidered.Load(),
+		LayerFiltered:                subscription.layerFiltered.Load(),
+		InactiveFiltered:             subscription.rtpInactiveFiltered.Load(),
+		SourceSelectionFiltered:      subscription.rtpSourceSelectionFiltered.Load(),
+		KeyframeRecoveryFiltered:     subscription.rtpKeyframeFiltered.Load(),
+		KeyframeRecoveryStarts:       subscription.rtpKeyframeRecoveryStarts.Load(),
+		KeyframeRecoveryComplete:     subscription.rtpKeyframeRecoveryDone.Load(),
+		KeyframeRecoveryDuration:     subscription.rtpKeyframeRecoveryNanos.Load(),
+		KeyframeRecoveryMax:          subscription.rtpKeyframeRecoveryMaxNS.Load(),
+		LastRecoveredSequence:        uint16(subscription.rtpLastRecoveredSequence.Load()),
+		KeyframeRecoveryEvents:       subscription.keyframeRecoveryEventsSnapshot(),
+		AdaptiveSourceFiltered:       subscription.rtpAdaptiveFiltered.Load(),
+		QueueEnqueued:                subscription.rtpQueueEnqueued.Load(),
+		QueueDequeued:                subscription.rtpQueueDequeued.Load(),
+		QueueDropped:                 subscription.rtpQueueDropped.Load(),
+		QueueFullRejected:            subscription.rtpQueueFullRejected.Load(),
+		QueueEvicted:                 subscription.rtpQueueEvicted.Load(),
+		StaleDisposed:                subscription.rtpStaleDisposed.Load(),
+		LifecycleCancelled:           subscription.rtpLifecycleCancelled.Load(),
+		QueueDepth:                   len(subscription.rtpQueue),
+		QueueCapacity:                cap(subscription.rtpQueue),
+		QueueLimit:                   int(subscription.rtpQueueLimit.Load()),
+		QueueWaitSamples:             queueWaitSamples,
+		QueueWaitMeanNS:              queueWaitMeanNS,
+		SharedFanoutQueueWaitSamples: sharedQueueWaitSamples,
+		SharedFanoutQueueWaitMeanNS:  sharedQueueWaitMeanNS,
+		OriginalWriteAttempts:        subscription.rtpOriginalWriteAttempts.Load(),
+		OriginalWriteSucceeded:       subscription.rtpOriginalWriteSucceeded.Load(),
+		OriginalWriteFailed:          subscription.rtpOriginalWriteFailed.Load(),
+		OriginalFaultInjected:        subscription.rtpOriginalFaultInjected.Load(),
+		RetransmitWriteAttempts:      subscription.rtpRetransmitWriteAttempts.Load(),
+		RetransmitWriteSucceeded:     subscription.rtpRetransmitWriteSucceeded.Load(),
+		RetransmitWriteFailed:        subscription.rtpRetransmitWriteFailed.Load(),
+		RetransmitFaultInjected:      subscription.rtpRetransmitFaultInjected.Load(),
+		LayerStepdowns:               subscription.layerStepDowns.Load(),
+		SlowViewerTerminations:       subscription.slowViewerDrops.Load(),
+		WriteSucceeded:               subscription.rtpWriteSucceeded.Load(),
+		WriteErrors:                  subscription.rtpWriteFailed.Load(),
+		WriteDelayNanos:              writeDelayNanos,
+		SelectedRID:                  feedback.SelectedRID,
+		Pion:                         pionSubscriberStats(subscription.viewerPeer, subscription.sender),
+		LastSequence:                 source.latestSequence(),
+		FaultDroppedSequences:        injector.droppedSequencesSnapshot(),
+	}
+	if subscription.egressShard != nil {
+		snapshot.SharedFanoutQueueDepth = len(subscription.egressShard.queue)
+	}
+	snapshot.Reconciliation = rtpOutcomeReconciliation(snapshot)
+	return snapshot, true
+}
+
+func pionSubscriberStats(
+	peer *webrtc.PeerConnection,
+	sender *webrtc.RTPSender,
+) sfuPionSubscriberStats {
+	if peer == nil || sender == nil {
+		return sfuPionSubscriberStats{}
+	}
+	var primarySSRC webrtc.SSRC
+	for _, encoding := range sender.GetParameters().Encodings {
+		if encoding.SSRC != 0 {
+			primarySSRC = encoding.SSRC
+			break
+		}
+	}
+	if primarySSRC == 0 {
+		return sfuPionSubscriberStats{}
+	}
+	return pionSubscriberStatsFromReport(peer.GetStats(), primarySSRC)
+}
+
+func pionSubscriberStatsFromReport(
+	report webrtc.StatsReport,
+	primarySSRC webrtc.SSRC,
+) sfuPionSubscriberStats {
+	var result sfuPionSubscriberStats
+	var selectedPairID string
+	for _, stat := range report {
+		switch value := stat.(type) {
+		case webrtc.OutboundRTPStreamStats:
+			if value.SSRC != primarySSRC {
+				continue
+			}
+			result.OutboundRTPAvailable = true
+			result.OutboundRTPPacketsSent = uint64(value.PacketsSent)
+			result.OutboundRTPBytesSent = value.BytesSent
+			result.OutboundRTPRetransmittedPackets = value.RetransmittedPacketsSent
+			result.OutboundRTPRetransmittedBytes = value.RetransmittedBytesSent
+			result.OutboundRTPNACKCount = uint64(value.NACKCount)
+			result.OutboundRTPPLICount = uint64(value.PLICount)
+		case webrtc.TransportStats:
+			if value.SelectedCandidatePairID != "" {
+				selectedPairID = value.SelectedCandidatePairID
+			}
+		}
+	}
+	if stat, ok := report[selectedPairID].(webrtc.ICECandidatePairStats); ok && selectedPairID != "" {
+		result.SelectedCandidatePairAvailable = true
+		if stat.CurrentRoundTripTime > 0 {
+			result.CurrentRTTSeconds = stat.CurrentRoundTripTime
+			result.CurrentRTTAvailable = true
+		}
+		if stat.AvailableOutgoingBitrate > 0 {
+			result.AvailableOutgoingBitrateBPS = stat.AvailableOutgoingBitrate
+			result.AvailableOutgoingBitrateAvailable = true
+		}
+	}
+	return result
+}
+
+func (r *sfuRouter) forwardingSnapshots(roomID string) []sfuRTPForwardingSnapshot {
+	type target struct {
+		viewerID string
+		key      sfuTrackKey
+	}
+	r.mu.RLock()
+	targets := make([]target, 0)
+	for viewerID, viewer := range r.viewers {
+		for key := range viewer.subscriptions {
+			targets = append(targets, target{viewerID: viewerID, key: key})
+		}
+	}
+	r.mu.RUnlock()
+	sort.Slice(targets, func(i, j int) bool {
+		if targets[i].viewerID != targets[j].viewerID {
+			return targets[i].viewerID < targets[j].viewerID
+		}
+		if targets[i].key.PublisherID != targets[j].key.PublisherID {
+			return targets[i].key.PublisherID < targets[j].key.PublisherID
+		}
+		return targets[i].key.TrackID < targets[j].key.TrackID
+	})
+	snapshots := make([]sfuRTPForwardingSnapshot, 0, len(targets))
+	for _, item := range targets {
+		snapshot, ok := r.subscriptionRTPForwarding(item.viewerID, item.key)
+		if !ok {
+			continue
+		}
+		snapshot.RoomID = roomID
+		snapshot.SubscriberID = item.viewerID
+		snapshots = append(snapshots, snapshot)
+	}
+	return snapshots
+}
+
+func rtpOutcomeReconciliation(snapshot sfuRTPForwardingSnapshot) sfuRTPOutcomeReconciliation {
+	terminal := snapshot.LayerFiltered +
+		snapshot.InactiveFiltered +
+		snapshot.SourceSelectionFiltered +
+		snapshot.KeyframeRecoveryFiltered +
+		snapshot.AdaptiveSourceFiltered +
+		snapshot.QueueFullRejected +
+		snapshot.QueueEvicted +
+		snapshot.StaleDisposed +
+		snapshot.LifecycleCancelled +
+		snapshot.OriginalWriteSucceeded +
+		snapshot.OriginalWriteFailed +
+		snapshot.OriginalFaultInjected
+	result := sfuRTPOutcomeReconciliation{
+		Considered:           snapshot.FanoutConsidered,
+		TerminalDispositions: terminal,
+		Complete:             terminal == snapshot.FanoutConsidered,
+	}
+	if terminal < snapshot.FanoutConsidered {
+		result.Unresolved = snapshot.FanoutConsidered - terminal
+		switch {
+		case snapshot.QueueDepth > 0:
+			result.MissingStages = []string{"queued_or_in_flight_disposition"}
+		default:
+			result.MissingStages = []string{"post_fanout_disposition_not_yet_recorded"}
+		}
+	} else if terminal > snapshot.FanoutConsidered {
+		result.Overaccounted = terminal - snapshot.FanoutConsidered
+		result.MissingStages = []string{"terminal_counter_exceeds_fanout_consideration"}
+	}
+	return result
 }
 
 func (r *sfuRouter) updateManagedSubscriberControl(
@@ -18300,12 +18708,13 @@ func logViewerRTPPathDiagnosis(router *sfuRouter, viewers []viewerEndpoint, fail
 		}
 		fmt.Fprintf(
 			os.Stderr,
-			"viewer RTP path: viewer=%s registered=%t publisher=%s track=%s sourceRead=%d enqueued=%d dequeued=%d queueDropped=%d writeSucceeded=%d writeErrors=%d remoteReceived=%d routerSocketWrites=%d routerSocketWriteSTUN=%d routerSocketWriteNonSTUN=%d routerSocketWriteBytes=%d routerSocketDestination=%s clientSocketLocalAddress=%s routerSocketWriteCounted=%t socketReadPackets=%d socketReadNonSTUN=%d socketReadSTUN=%d socketReadCounted=%t clientCandidatePairsLast=[%s] routerCandidatePairsLast=[%s] trackBound=%t sourceLastSeq=%d remoteLastSeq=%d clientPeerStats={%s} serverPeerStats={%s}\n",
+			"viewer RTP path: viewer=%s registered=%t publisher=%s track=%s trackSourceRead=%d fanoutConsidered=%d enqueued=%d dequeued=%d queueDropped=%d writeSucceeded=%d writeErrors=%d remoteReceived=%d routerSocketWrites=%d routerSocketWriteSTUN=%d routerSocketWriteNonSTUN=%d routerSocketWriteBytes=%d routerSocketDestination=%s clientSocketLocalAddress=%s routerSocketWriteCounted=%t socketReadPackets=%d socketReadNonSTUN=%d socketReadSTUN=%d socketReadCounted=%t clientCandidatePairsLast=[%s] routerCandidatePairsLast=[%s] trackBound=%t sourceLastSeq=%d remoteLastSeq=%d clientPeerStats={%s} serverPeerStats={%s}\n",
 			viewer.id,
 			pathExists,
 			path.PublisherID,
 			path.TrackID,
-			path.SourcePacketsRead,
+			path.TrackSourcePacketsRead,
+			path.FanoutConsidered,
 			path.QueueEnqueued,
 			path.QueueDequeued,
 			path.QueueDropped,

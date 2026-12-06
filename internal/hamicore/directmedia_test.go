@@ -933,7 +933,8 @@ func TestDirectMediaExperimentalDecisionRequiresVerifiedAdvantage(t *testing.T) 
 			viewers[i].PeerConnection = "connected"
 			viewers[i].Received.PacketsReceived = 100
 			viewers[i].OnlyRequestedTrackReceived = true
-			viewers[i].RTPForwarding.SourcePacketsRead = 100
+			viewers[i].RTPForwarding.TrackSourcePacketsRead = 100
+			viewers[i].RTPForwarding.FanoutConsidered = 100
 			viewers[i].RTPForwarding.WriteSucceeded = 100
 			viewers[i].Latency = &struct {
 				Frames    uint64 `json:"frames"`
@@ -969,7 +970,7 @@ func TestDirectMediaExperimentalDecisionRequiresVerifiedAdvantage(t *testing.T) 
 				Status:                   "completed",
 				ReceiverCount:            receiverCount,
 				SourcePacketsExpected:    100,
-				SourcePacketsRead:        100,
+				TrackSourcePacketsRead:   100,
 				SourcePacketCountMatches: true,
 				InterfaceOutputDelta:     sfuEgress,
 				InterfaceBefore:          directMediaInterfaceCounters{Status: "measured"},
@@ -1151,7 +1152,7 @@ func TestDirectMediaLedgerBuildsEvidenceLinkedPathway(t *testing.T) {
 			InterfaceOutputDelta: 1280, CleanupVerified: true,
 			SFU: directMediaSFUTrial{
 				Status: "aborted_resource_watchdog", ReceiverCount: 1,
-				SourcePacketsExpected: 2, SourcePacketsRead: 1,
+				SourcePacketsExpected: 2, TrackSourcePacketsRead: 1,
 			},
 		}},
 	}

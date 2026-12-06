@@ -156,3 +156,61 @@ func TestInitSegmentRejectsShortSPSWithoutPanic(t *testing.T) {
 		}
 	}
 }
+
+func TestParseAnnexBGroupsMultiSlicePicturesAndPrefixes(t *testing.T) {
+	nals := [][]byte{
+		{0x67, 0x42, 0x00, 0x1e, 0x80},
+		{0x68, 0xc0},
+		{0x09, 0xf0},
+		{0x65, 0x80, 0x11},
+		{0x65, 0x40, 0x22},
+		{0x09, 0xf0},
+		{0x41, 0x80, 0x33},
+		{0x41, 0x40, 0x44},
+	}
+	var stream []byte
+	for _, nal := range nals {
+		stream = append(stream, 0, 0, 0, 1)
+		stream = append(stream, nal...)
+	}
+
+	frames, sps, pps, err := ParseAnnexB(stream)
+	if err != nil {
+		t.Fatalf("ParseAnnexB: %v", err)
+	}
+	if len(frames) != 2 {
+		t.Fatalf("parsed %d frames from two multi-slice pictures, want 2", len(frames))
+	}
+	if !bytes.Equal(sps, nals[0]) || !bytes.Equal(pps, nals[1]) {
+		t.Fatalf("parameter sets = %x / %x, want %x / %x", sps, pps, nals[0], nals[1])
+	}
+	if !frames[0].KeyFrame || frames[1].KeyFrame {
+		t.Fatalf("picture keyframe flags = %t / %t, want true / false", frames[0].KeyFrame, frames[1].KeyFrame)
+	}
+	if frames[0].Timestamp != 0 || frames[1].Timestamp != 3000 ||
+		frames[0].Duration != 3000 || frames[1].Duration != 3000 {
+		t.Fatalf("picture timing = (%d,%d) / (%d,%d), want 0/3000 and 3000/3000",
+			frames[0].Timestamp, frames[0].Duration, frames[1].Timestamp, frames[1].Duration)
+	}
+	for frameIndex, wantTypes := range [][]int{{7, 8, 5, 5}, {1, 1}} {
+		if len(frames[frameIndex].NALs) != len(wantTypes) {
+			t.Fatalf("frame %d has %d NALs, want %d", frameIndex, len(frames[frameIndex].NALs), len(wantTypes))
+		}
+		for nalIndex, wantType := range wantTypes {
+			if got := NALType(frames[frameIndex].NALs[nalIndex]); got != wantType {
+				t.Fatalf("frame %d NAL %d type = %d, want %d", frameIndex, nalIndex, got, wantType)
+			}
+		}
+	}
+}
+
+func TestParseAnnexBRejectsMalformedFirstMBPrefix(t *testing.T) {
+	stream := []byte{
+		0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e, 0x80,
+		0, 0, 0, 1, 0x68, 0xc0,
+		0, 0, 0, 1, 0x65,
+	}
+	if _, _, _, err := ParseAnnexB(stream); err == nil {
+		t.Fatal("packager accepted an IDR NAL with a malformed first_mb_in_slice prefix")
+	}
+}

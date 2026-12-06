@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/tls"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -169,9 +170,14 @@ func TestClusterCSecretsFailClosed(t *testing.T) {
 func TestClusterCSignalingTLS(t *testing.T) {
 	cert := testSelfSignedCert(t)
 	cfg := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
-	listener, err := startSignalingTLSListener("127.0.0.1:0", cfg)
+	rawListener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("signaling TLS listener: %v", err)
+		t.Fatalf("plain signaling listener: %v", err)
+	}
+	listener, err := configureSignalingListener(rawListener, cfg)
+	if err != nil {
+		_ = rawListener.Close()
+		t.Fatalf("secure signaling listener: %v", err)
 	}
 	defer func() { _ = listener.Close() }()
 	go func() {
@@ -200,6 +206,26 @@ func TestClusterCSignalingTLS(t *testing.T) {
 	if _, err := signalingTLSConfig("", ""); err == nil {
 		t.Fatal("signaling TLS config accepted missing cert/key")
 	}
+
+	loopbackListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("loopback signaling listener: %v", err)
+	}
+	if configured, err := configureSignalingListener(loopbackListener, nil); err != nil || configured != loopbackListener {
+		_ = loopbackListener.Close()
+		t.Fatalf("loopback plaintext listener = (%v, %v), want original listener and no error", configured, err)
+	}
+	_ = loopbackListener.Close()
+
+	remoteListener, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatalf("remote signaling listener: %v", err)
+	}
+	if _, err := configureSignalingListener(remoteListener, nil); err == nil {
+		_ = remoteListener.Close()
+		t.Fatal("remote signaling listener accepted plaintext without TLS")
+	}
+	_ = remoteListener.Close()
 	// NOTE: no TLS *scan* is claimed — no public endpoint exists in
 	// the VM. The scan (sslyze/testssl) is a reference-machine step
 	// against the deployed listener; the config it must check is

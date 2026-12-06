@@ -1,0 +1,24 @@
+{
+  "name": "hami-media-server-sdk",
+  "version": "0.1.0",
+  "description": "Backend client for the Hami media server",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    }
+  },
+  "scripts": {
+    "test": "node --test index.test.js",
+    "test:integration": "node integration.test.js"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "README.md"
+  ]
+}

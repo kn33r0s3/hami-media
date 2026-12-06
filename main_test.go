@@ -516,7 +516,7 @@ func TestSplitM7HPublisherViewerScaleReceivesRTP(t *testing.T) {
 					t.Fatalf("viewer %s forwarding identity mismatch: requested=%s path=%+v receivedStreamIDs=%v",
 						viewer.ViewerID, viewer.RequestedTrackID, path, viewer.ReceivedStreamIDs)
 				}
-				if path.SourcePacketsRead == 0 || path.QueueEnqueued == 0 ||
+				if path.TrackSourcePacketsRead == 0 || path.FanoutConsidered == 0 || path.QueueEnqueued == 0 ||
 					path.QueueDequeued == 0 || path.WriteSucceeded == 0 {
 					t.Fatalf("viewer %s did not traverse every RTP forwarding boundary: %+v",
 						viewer.ViewerID, path)
@@ -525,12 +525,13 @@ func TestSplitM7HPublisherViewerScaleReceivesRTP(t *testing.T) {
 					t.Fatalf("viewer %s forwarding reported drops or write errors: %+v",
 						viewer.ViewerID, path)
 				}
-				t.Logf("forwarding path: room=%s publisher=%s track=%s stream=%s sourceRead=%d enqueued=%d dequeued=%d writesSucceeded=%d received=%d",
+				t.Logf("forwarding path: room=%s publisher=%s track=%s stream=%s trackSourceRead=%d fanoutConsidered=%d enqueued=%d dequeued=%d writesSucceeded=%d received=%d",
 					path.RoomID,
 					path.PublisherID,
 					path.TrackID,
 					path.StreamID,
-					path.SourcePacketsRead,
+					path.TrackSourcePacketsRead,
+					path.FanoutConsidered,
 					path.QueueEnqueued,
 					path.QueueDequeued,
 					path.WriteSucceeded,
@@ -538,7 +539,7 @@ func TestSplitM7HPublisherViewerScaleReceivesRTP(t *testing.T) {
 				)
 				totalPackets += viewer.Received.PacketsReceived
 				totalBytes += viewer.Received.BytesReceived
-				totalSourceRead += path.SourcePacketsRead
+				totalSourceRead += path.TrackSourcePacketsRead
 				totalEnqueued += path.QueueEnqueued
 				totalDequeued += path.QueueDequeued
 				totalWritten += path.WriteSucceeded
@@ -1456,7 +1457,7 @@ func TestKeyframeRecoveryForFragmentedIDRCompletesAtMarker(t *testing.T) {
 			}
 		})
 	}
-	if _, recovered := subscription.completeKeyframeRecovery(); !recovered {
+	if _, recovered := subscription.completeKeyframeRecovery(1); !recovered {
 		t.Fatal("completed IDR frame did not clear keyframe recovery")
 	}
 }
@@ -1489,7 +1490,7 @@ func TestKeyframeRecoveryDurationIsRecordedAfterRecovery(t *testing.T) {
 	if subscription.markNeedsKeyframe() {
 		t.Fatal("duplicate keyframe-needed transition replaced the recovery start")
 	}
-	duration, recovered := subscription.completeKeyframeRecovery()
+	duration, recovered := subscription.completeKeyframeRecovery(7)
 	if !recovered || duration < 0 {
 		t.Fatalf("keyframe recovery duration = %s, recovered=%v", duration, recovered)
 	}

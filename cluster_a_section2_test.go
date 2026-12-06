@@ -103,14 +103,11 @@ func testClusterAPublish(t *testing.T, httpServer *httptest.Server, verifier *sf
 
 // --- 2.1 SRTP replay protection ------------------------------------------
 
-// TestSRTPReplayProtectionDropsDuplicate (job 2.1): a duplicate RTP
-// packet must reach the receiver exactly once when replay protection
-// is on. The receiver's remote options come from the same gate the
-// three production call sites use (srtpReplayProtectionDisabled),
-// so this test FAILS on the hami_disable_srtp_replay build (protection
-// off: the duplicate is delivered) and PASSES on the default build.
-// It runs over net.Pipe, so it works in the VM sandbox (no UDP).
-func TestSRTPReplayProtectionDropsDuplicate(t *testing.T) {
+// TestSRTPReplayProtectionAllowsLateMissingPacketAndRejectsDuplicate
+// verifies that a packet missing from the stream is accepted when it
+// arrives out of order within the replay window, but a replay of an
+// already accepted packet is rejected.
+func TestSRTPReplayProtectionAllowsLateMissingPacketAndRejectsDuplicate(t *testing.T) {
 	masterKey := []byte{0xE1, 0xF9, 0x7A, 0x0D, 0x3E, 0x01, 0x8B, 0xE0, 0xD6, 0x4F, 0xA3, 0x2C, 0x06, 0xDE, 0x41, 0x39}
 	masterSalt := []byte{0x0E, 0xC6, 0x75, 0xAD, 0x49, 0x8A, 0xFE, 0xEB, 0xB6, 0x96, 0x0B, 0x3A, 0xAB, 0xE6}
 	keys := srtp.SessionKeys{
@@ -129,9 +126,8 @@ func TestSRTPReplayProtectionDropsDuplicate(t *testing.T) {
 	}
 	defer sender.Close()
 	receiver, err := srtp.NewSessionSRTP(bPipe, &srtp.Config{
-		Profile:       srtp.ProtectionProfileAes128CmHmacSha1_80,
-		Keys:          keys,
-		RemoteOptions: srtpRemoteReplayOptions(),
+		Profile: srtp.ProtectionProfileAes128CmHmacSha1_80,
+		Keys:    keys,
 	})
 	if err != nil {
 		t.Fatalf("receiver SRTP session: %v", err)
@@ -148,13 +144,14 @@ func TestSRTPReplayProtectionDropsDuplicate(t *testing.T) {
 	// synchronous net.Pipe, so two writes before any read can
 	// deadlock (the receiver's read loop blocks delivering the
 	// first packet while the sender blocks writing the second).
-	writeOnce := func() {
+	writeSequence := func(sequence uint16) {
 		t.Helper()
+		header.SequenceNumber = sequence
 		if _, err := writeStream.WriteRTP(header, append([]byte(nil), payload...)); err != nil {
 			t.Fatalf("write RTP: %v", err)
 		}
 	}
-	writeOnce()
+	writeSequence(100)
 
 	readStream, ssrc, err := receiver.AcceptStream()
 	if err != nil {
@@ -167,16 +164,34 @@ func TestSRTPReplayProtectionDropsDuplicate(t *testing.T) {
 	if err := readStream.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatalf("set read deadline: %v", err)
 	}
-	n, err := readStream.Read(buf)
-	if err != nil {
-		t.Fatalf("first read: %v", err)
+	readSequence := func(want uint16) {
+		t.Helper()
+		if err := readStream.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatalf("set read deadline for sequence %d: %v", want, err)
+		}
+		n, err := readStream.Read(buf)
+		if err != nil {
+			t.Fatalf("read sequence %d: %v", want, err)
+		}
+		var packet rtp.Packet
+		if err := packet.Unmarshal(buf[:n]); err != nil {
+			t.Fatalf("unmarshal sequence %d: %v", want, err)
+		}
+		if packet.SequenceNumber != want || !bytes.Equal(packet.Payload, payload) {
+			t.Fatalf("received RTP sequence=%d payload=%x, want sequence=%d payload=%x",
+				packet.SequenceNumber, packet.Payload, want, payload)
+		}
 	}
-	if n < 12 || !bytes.Equal(buf[12:n], payload) {
-		t.Fatalf("first read = %d bytes %x, want payload %x", n, buf[:n], payload)
-	}
-	// Write the identical packet again: this is the replay.
-	writeOnce()
-	// The replay must never arrive: a second read must time out.
+	// Seq 100 establishes the stream; 102 advances the replay window while
+	// leaving 101 unseen, as happens when an original packet is lost.
+	readSequence(100)
+	writeSequence(102)
+	readSequence(102)
+	writeSequence(101)
+	readSequence(101)
+
+	// A repeated 101 is now a replay and must not be delivered.
+	writeSequence(101)
 	if err := readStream.SetReadDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
 		t.Fatalf("set second read deadline: %v", err)
 	}

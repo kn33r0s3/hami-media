@@ -399,6 +399,14 @@ subscriber's physical queue capacity and a maximum 100 ms controlled writer
 delay. The operator does not modify the shared service, firewall, interfaces,
 or firmware.
 
+Each operator trial stores a protected forwarding snapshot for every viewer
+subscription in both rooms. Track-source reads are labeled separately from
+subscriber fanout; queue rejection, eviction, stale disposal, lifecycle
+cancellation, original writes, retransmissions, and policy filters have
+separate counters. Per-subscriber reconciliation leaves unresolved work visible
+until a terminal disposition is recorded. These measurements do not by
+themselves establish why any historical sender/receiver discrepancy occurred.
+
 The earlier scheduler intervention remains historical evidence: on the
 10-logical-CPU machine, three matched trials at GOMAXPROCS 10 versus 7 delivered
 all 720/720 RTP packets in each configuration, with zero queue drops, verified

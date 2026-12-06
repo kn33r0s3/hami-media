@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -113,6 +114,112 @@ func TestOperatorAuthorizationIsExpiringAndActionScoped(t *testing.T) {
 	if err := validateOperatorAuthorization(external, now); err == nil {
 		t.Fatal("unregistered external action was accepted")
 	}
+}
+
+func TestManagedRTPOutcomeLedgerTwoRoomSlowViewerReproduction(t *testing.T) {
+	repoRoot, err := findCoreRepositoryRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceHashes, err := operatorSourceHashes(repoRoot)
+	if err != nil {
+		t.Fatalf("hash operator source: %v", err)
+	}
+	binary, binaryHash, err := buildManagedMediaBinary(repoRoot)
+	if err != nil {
+		t.Fatalf("build managed Hami-media: %v", err)
+	}
+	defer func() {
+		if err := os.RemoveAll(filepath.Dir(binary)); err != nil {
+			t.Errorf("remove owned managed build directory: %v", err)
+		}
+	}()
+	t.Logf("managed RTP source_sha256=%v binary_sha256=%s", sourceHashes, binaryHash)
+
+	now := time.Now().UTC()
+	authorization := operatorAuthorization{
+		ID: "rtp-outcome-ledger-test", IssuedAt: now, ExpiresAt: now.Add(5 * time.Minute),
+		Scope: "test-owned Hami-media process bound to loopback",
+		Actions: []string{
+			"build-managed-binary", "start-managed-process", "create-two-local-rooms",
+			"mint-short-lived-local-session-tokens", "set-managed-subscriber-queue-limit",
+			"set-managed-subscriber-write-delay", "configure-runtime-scheduler", "send-bounded-Pion-RTP",
+			"stop-owned-process", "remove-owned-temporary-runtime",
+		},
+		MaxServices: 1, Loopback: true,
+	}
+	trial, err := runManagedMediaTrial(
+		repoRoot, binary, binaryHash, sourceHashes["main.go"],
+		runtime.GOMAXPROCS(0), 18, 40, 1, time.Second, authorization,
+	)
+	if err != nil {
+		t.Fatalf("run controlled two-room RTP trial: %v; trial=%+v", err, trial)
+	}
+	if trial.RTPPacketsSent != uint64(operatorRooms*operatorPacketsPerRoom) {
+		t.Fatalf("sent packets = %d, want %d", trial.RTPPacketsSent, operatorRooms*operatorPacketsPerRoom)
+	}
+	if len(trial.SubscriberResults) != operatorRooms {
+		t.Fatalf("subscriber results = %d, want one per room: %+v", len(trial.SubscriberResults), trial.SubscriberResults)
+	}
+
+	var received, uniqueReceived, fanout, terminal, unresolved, overaccounted uint64
+	var layerFiltered, recoveryFiltered, queueRejected, writeSuccess, retransmitSuccess uint64
+	var slow operatorSubscriberControl
+	for _, subscriber := range trial.SubscriberResults {
+		t.Logf("RTP subscriber disposition room=%s report=%+v", subscriber.RoomID, subscriber)
+		received += subscriber.ClientReceivedPackets
+		uniqueReceived += subscriber.ClientUniqueReceivedPackets
+		fanout += subscriber.Reconciliation.Considered
+		terminal += subscriber.Reconciliation.TerminalDispositions
+		unresolved += subscriber.Reconciliation.Unresolved
+		overaccounted += subscriber.Reconciliation.Overaccounted
+		layerFiltered += subscriber.LayerFiltered
+		recoveryFiltered += subscriber.KeyframeRecoveryFiltered
+		queueRejected += subscriber.QueueFullRejected
+		writeSuccess += subscriber.OriginalWriteSucceeded
+		retransmitSuccess += subscriber.RetransmitWriteSucceeded
+		if subscriber.ClientUniqueReceivedPackets > subscriber.ClientReceivedPackets {
+			t.Errorf("room %s unique received=%d exceeds total receive attempts=%d",
+				subscriber.RoomID, subscriber.ClientUniqueReceivedPackets, subscriber.ClientReceivedPackets)
+		}
+		if !subscriber.Reconciliation.Complete {
+			t.Errorf("room %s reconciliation incomplete: %+v", subscriber.RoomID, subscriber.Reconciliation)
+		}
+		if subscriber.FanoutConsidered != uint64(operatorPacketsPerRoom) {
+			t.Errorf("room %s fanout considered=%d, want %d media packets (track source reads include the pre-subscription seed)",
+				subscriber.RoomID, subscriber.FanoutConsidered, operatorPacketsPerRoom)
+		}
+		if subscriber.TrackSourcePacketsRead < subscriber.FanoutConsidered {
+			t.Errorf("room %s track source reads=%d less than subscriber fanout=%d",
+				subscriber.RoomID, subscriber.TrackSourcePacketsRead, subscriber.FanoutConsidered)
+		}
+		if subscriber.RoomID == "operator-room-2" {
+			slow = subscriber
+		}
+	}
+	if received != trial.RTPPacketsRead {
+		t.Errorf("per-subscriber client receives sum=%d, operator total=%d", received, trial.RTPPacketsRead)
+	}
+	if uniqueReceived != trial.RTPUniquePacketsRead {
+		t.Errorf("per-subscriber unique receive sum=%d, operator unique total=%d", uniqueReceived, trial.RTPUniquePacketsRead)
+	}
+	if slow.RoomID == "" {
+		t.Fatal("slow-room subscriber result is missing")
+	}
+	if slow.QueueLimit != 18 || slow.WriteDelayNS != uint64(40*time.Millisecond) {
+		t.Fatalf("slow subscriber control readback=%+v, want queue 18 and 40ms write delay", slow)
+	}
+	if slow.QueueFullRejected == 0 || slow.KeyframeRecoveryFiltered == 0 || slow.OriginalWriteSucceeded == 0 {
+		t.Fatalf("delta-only slow subscriber did not exercise queue rejection, keyframe recovery filtering, and writes: %+v", slow)
+	}
+	if fanout != trial.RTPPacketsSent || terminal != fanout || unresolved != 0 || overaccounted != 0 {
+		t.Fatalf("operator subscriber dispositions do not reconcile: fanout=%d terminal=%d sent=%d unresolved=%d overaccounted=%d",
+			fanout, terminal, trial.RTPPacketsSent, unresolved, overaccounted)
+	}
+	t.Logf("RTP outcome reproduction sent_originals=%d track_source_reads=%d subscriber_fanout=%d client_packets=%d client_unique_sequences=%d terminal=%d layer_filtered=%d keyframe_recovery_filtered=%d queue_rejected=%d original_write_success=%d retransmit_write_success=%d unresolved=%d overaccounted=%d discrepancy_reproduced=%t",
+		trial.RTPPacketsSent, trial.RTPIngressPackets, fanout, trial.RTPPacketsRead, trial.RTPUniquePacketsRead,
+		terminal, layerFiltered, recoveryFiltered, queueRejected, writeSuccess, retransmitSuccess,
+		unresolved, overaccounted, trial.RTPPacketsRead < trial.RTPPacketsSent && unresolved == 0 && overaccounted == 0)
 }
 
 func TestOperatorRequiresCorrectnessAndTailLatencyBeforePromotion(t *testing.T) {

@@ -88,7 +88,9 @@ only.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-serve-listen` | `127.0.0.1:8080` | HTTP listen address. |
+| `-serve-listen` | `127.0.0.1:8080` | Serve address. Plain HTTP is allowed only on loopback; non-loopback listeners require TLS. |
+| `-serve-tls-cert` | — | TLS certificate PEM. Must be paired with `-serve-tls-key` for a remote listener; may also enable HTTPS on loopback. |
+| `-serve-tls-key` | — | TLS private key PEM corresponding to `-serve-tls-cert`; TLS 1.2 is the minimum. |
 | `-serve-public-ip` | — | Explicit public ICE candidate address (IPv4 or IPv6); equivalent to `HAMI_SFU_ICE_PUBLIC_IP`. Configure the matching UDP port range and firewall separately. |
 | `-max-publishers` | 100 | Process-wide publisher admission cap. |
 | `-max-subscribers` | 500 | Process-wide subscriber admission cap. |
@@ -99,8 +101,9 @@ only.
 These are admission limits, not capacity claims. `serve` remains
 loopback-only for media unless a globally routable ICE address and both UDP
 port bounds are configured. The operator must also route the entire UDP range
-to the server. `-mode=serve` does not provide TLS termination; put its HTTP
-listener behind a trusted HTTPS reverse proxy before using remote browsers.
+to the server. For remote signaling, configure `-serve-tls-cert` and
+`-serve-tls-key`, or bind the Hami listener to loopback behind a trusted HTTPS
+reverse proxy. Remote plaintext listeners fail closed.
 The automatic `/browser-token` endpoint is available only when the server
 listens on loopback; remote clients need operator-minted tokens.
 

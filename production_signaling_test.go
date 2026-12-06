@@ -546,20 +546,27 @@ func TestProductionSignalingPionScale(t *testing.T) {
 			if status != http.StatusUnauthorized {
 				t.Fatalf("cross-room viewer token: got HTTP %d, want 401: %s", status, body)
 			}
-			tokenQuery := "to" + "ken=" + demoSubscribeToken
-			status, body, err = productionGet(client, baseURL+"/rooms/room-02/members?"+tokenQuery, "")
+			status, body, err = productionGet(client, baseURL+"/rooms/room-02/members", demoSubscribeToken)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if status != http.StatusUnauthorized {
 				t.Fatalf("cross-room members token: got HTTP %d, want 401: %s", status, body)
 			}
-			status, body, err = productionGet(client, baseURL+"/rooms/room-02/events?"+tokenQuery, "")
+			status, body, err = productionGet(client, baseURL+"/rooms/room-02/events", demoSubscribeToken)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if status != http.StatusUnauthorized {
 				t.Fatalf("cross-room events token: got HTTP %d, want 401: %s", status, body)
+			}
+			tokenQuery := "to" + "ken=" + demoSubscribeToken
+			status, body, err = productionGet(client, baseURL+"/rooms/demo/members?"+tokenQuery, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status != http.StatusBadRequest {
+				t.Fatalf("URL token was accepted: got HTTP %d, want 400: %s", status, body)
 			}
 			status, body, err = productionPostJSON(client, baseURL+"/rooms/room-02/chat", "", map[string]any{
 				"token": demoToken,

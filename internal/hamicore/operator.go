@@ -32,12 +32,29 @@ import (
 )
 
 const (
-	operatorAlgorithmVersion = "hami-core-machine-operator/v1"
-	operatorMaxScope         = 15 * time.Minute
-	operatorHardLatencyP99   = 150 * time.Millisecond
-	operatorRooms            = 2
-	operatorPacketsPerRoom   = 120
+	operatorAlgorithmVersion    = "hami-core-machine-operator/v1"
+	operatorMaxScope            = 15 * time.Minute
+	operatorHardLatencyP99      = 150 * time.Millisecond
+	operatorRooms               = 2
+	operatorPacketsPerRoom      = 120
+	operatorPeriodicIDRInterval = 30
 )
+
+type operatorRTPSourceMode string
+
+const (
+	operatorRTPSourceDeltaOnly   operatorRTPSourceMode = "historical-delta-only"
+	operatorRTPSourcePeriodicIDR operatorRTPSourceMode = "periodic-idr-every-30-frames"
+	operatorRTPSourceH264Fixture operatorRTPSourceMode = "encoded-h264-fixture"
+)
+
+type operatorRTPPacketObserver func(stage, room string, packet *rtp.Packet) error
+type operatorRTPFrameSource func(roomIndex, frameIndex int, now time.Time) ([]*rtp.Packet, error)
+
+type operatorKeyframeRecoveryEvent struct {
+	Sequence   uint16 `json:"sequence"`
+	DurationNS uint64 `json:"duration_ns"`
+}
 
 type operatorCapability struct {
 	ID            string   `json:"id"`
@@ -78,58 +95,61 @@ type operatorAuthorization struct {
 }
 
 type operatorRTPTrial struct {
-	Trial                          int       `json:"trial"`
-	GOMAXPROCS                     int       `json:"gomaxprocs"`
-	QueueLimit                     int       `json:"managed_queue_limit"`
-	QueueCapacity                  int       `json:"managed_queue_capacity"`
-	SlowConsumerDelayMS            int       `json:"slow_consumer_delay_ms"`
-	StartedAt                      time.Time `json:"started_at_utc"`
-	Elapsed                        int64     `json:"elapsed_ns"`
-	SourceSHA256                   string    `json:"source_sha256"`
-	BinarySHA256                   string    `json:"binary_sha256"`
-	ServicePID                     int       `json:"managed_service_pid"`
-	ServiceStartedAt               time.Time `json:"managed_service_started_at_utc"`
-	ServiceExecutable              string    `json:"managed_service_executable"`
-	ServiceListener                string    `json:"managed_service_listener"`
-	ServiceRSSBytes                uint64    `json:"managed_service_rss_bytes"`
-	ServiceRSSStatus               string    `json:"managed_service_rss_status"`
-	ServicePhysicalFootprintBytes  uint64    `json:"managed_service_physical_footprint_bytes"`
-	ServicePhysicalFootprintStatus string    `json:"managed_service_physical_footprint_status"`
-	ServicePhysicalFootprintSource string    `json:"managed_service_physical_footprint_source,omitempty"`
-	ServiceNice                    int       `json:"managed_service_nice"`
-	ServiceNiceStatus              string    `json:"managed_service_nice_status"`
-	Rooms                          int       `json:"rooms"`
-	Publishers                     int       `json:"publishers"`
-	Viewers                        int       `json:"viewers"`
-	RTPPacketsSent                 uint64    `json:"rtp_packets_sent"`
-	RTPIngressPackets              uint64    `json:"sfu_rtp_ingress_packets"`
-	RTPPacketsRead                 uint64    `json:"rtp_packets_received_by_viewers"`
-	ForwardedPackets               uint64    `json:"sfu_rtp_forwarded_packets"`
-	IntentionalShedPackets         uint64    `json:"sfu_rtp_intentional_shed_packets"`
-	QueueDrops                     uint64    `json:"sfu_queue_drops"`
-	QueueDepth                     int       `json:"sfu_queue_depth"`
-	SlowConsumerQueueDrops         uint64    `json:"slow_consumer_queue_drops"`
-	SlowConsumerEnqueued           uint64    `json:"slow_consumer_queue_enqueued"`
-	SlowConsumerDequeued           uint64    `json:"slow_consumer_queue_dequeued"`
-	SlowConsumerSourceRead         uint64    `json:"slow_consumer_source_packets_read"`
-	SlowConsumerWrites             uint64    `json:"slow_consumer_write_succeeded"`
-	SlowConsumerWriteErrors        uint64    `json:"slow_consumer_write_errors"`
-	SlowConsumerActive             bool      `json:"slow_consumer_subscription_active"`
-	TopologyVerified               bool      `json:"two_room_topology_verified"`
-	RoomIsolationVerified          bool      `json:"room_token_isolation_verified"`
-	ForwardWriteMean               int64     `json:"sfu_forward_write_mean_ns"`
-	QueueWaitMean                  int64     `json:"sfu_queue_wait_mean_ns"`
-	ProcessCPUPerPacket            float64   `json:"managed_process_cpu_seconds_per_delivered_packet"`
-	MediaP50                       int64     `json:"publisher_to_viewer_rtp_p50_ns"`
-	MediaP95                       int64     `json:"publisher_to_viewer_rtp_p95_ns"`
-	MediaP99                       int64     `json:"publisher_to_viewer_rtp_p99_ns"`
-	FrameDecode                    string    `json:"frame_decode"`
-	ProcessCPU                     float64   `json:"managed_process_cpu_seconds"`
-	HeapAllocBytes                 uint64    `json:"managed_process_heap_alloc_bytes"`
-	Goroutines                     int       `json:"managed_process_goroutines"`
-	Connected                      bool      `json:"all_pion_peers_connected"`
-	CleanupVerified                bool      `json:"cleanup_verified"`
-	Failure                        string    `json:"failure,omitempty"`
+	Trial                          int                         `json:"trial"`
+	GOMAXPROCS                     int                         `json:"gomaxprocs"`
+	QueueLimit                     int                         `json:"managed_queue_limit"`
+	QueueCapacity                  int                         `json:"managed_queue_capacity"`
+	RTPSourceMode                  operatorRTPSourceMode       `json:"rtp_source_mode"`
+	SlowConsumerDelayMS            int                         `json:"slow_consumer_delay_ms"`
+	StartedAt                      time.Time                   `json:"started_at_utc"`
+	Elapsed                        int64                       `json:"elapsed_ns"`
+	SourceSHA256                   string                      `json:"source_sha256"`
+	BinarySHA256                   string                      `json:"binary_sha256"`
+	ServicePID                     int                         `json:"managed_service_pid"`
+	ServiceStartedAt               time.Time                   `json:"managed_service_started_at_utc"`
+	ServiceExecutable              string                      `json:"managed_service_executable"`
+	ServiceListener                string                      `json:"managed_service_listener"`
+	ServiceRSSBytes                uint64                      `json:"managed_service_rss_bytes"`
+	ServiceRSSStatus               string                      `json:"managed_service_rss_status"`
+	ServicePhysicalFootprintBytes  uint64                      `json:"managed_service_physical_footprint_bytes"`
+	ServicePhysicalFootprintStatus string                      `json:"managed_service_physical_footprint_status"`
+	ServicePhysicalFootprintSource string                      `json:"managed_service_physical_footprint_source,omitempty"`
+	ServiceNice                    int                         `json:"managed_service_nice"`
+	ServiceNiceStatus              string                      `json:"managed_service_nice_status"`
+	Rooms                          int                         `json:"rooms"`
+	Publishers                     int                         `json:"publishers"`
+	Viewers                        int                         `json:"viewers"`
+	RTPPacketsSent                 uint64                      `json:"rtp_packets_sent"`
+	RTPIngressPackets              uint64                      `json:"sfu_rtp_ingress_packets"`
+	RTPPacketsRead                 uint64                      `json:"rtp_packets_received_by_viewers"`
+	RTPUniquePacketsRead           uint64                      `json:"rtp_unique_packets_received_by_viewers"`
+	ForwardedPackets               uint64                      `json:"sfu_rtp_forwarded_packets"`
+	IntentionalShedPackets         uint64                      `json:"sfu_rtp_intentional_shed_packets"`
+	QueueDrops                     uint64                      `json:"sfu_queue_drops"`
+	QueueDepth                     int                         `json:"sfu_queue_depth"`
+	SlowConsumerQueueDrops         uint64                      `json:"slow_consumer_queue_drops"`
+	SlowConsumerEnqueued           uint64                      `json:"slow_consumer_queue_enqueued"`
+	SlowConsumerDequeued           uint64                      `json:"slow_consumer_queue_dequeued"`
+	SlowConsumerTrackSourceRead    uint64                      `json:"slow_consumer_track_source_packets_read"`
+	SlowConsumerWrites             uint64                      `json:"slow_consumer_write_succeeded"`
+	SlowConsumerWriteErrors        uint64                      `json:"slow_consumer_write_errors"`
+	SlowConsumerActive             bool                        `json:"slow_consumer_subscription_active"`
+	SubscriberResults              []operatorSubscriberControl `json:"subscriber_results"`
+	TopologyVerified               bool                        `json:"two_room_topology_verified"`
+	RoomIsolationVerified          bool                        `json:"room_token_isolation_verified"`
+	ForwardWriteMean               int64                       `json:"sfu_forward_write_mean_ns"`
+	QueueWaitMean                  int64                       `json:"sfu_queue_wait_mean_ns"`
+	ProcessCPUPerPacket            float64                     `json:"managed_process_cpu_seconds_per_delivered_packet"`
+	MediaP50                       int64                       `json:"publisher_to_viewer_rtp_p50_ns"`
+	MediaP95                       int64                       `json:"publisher_to_viewer_rtp_p95_ns"`
+	MediaP99                       int64                       `json:"publisher_to_viewer_rtp_p99_ns"`
+	FrameDecode                    string                      `json:"frame_decode"`
+	ProcessCPU                     float64                     `json:"managed_process_cpu_seconds"`
+	HeapAllocBytes                 uint64                      `json:"managed_process_heap_alloc_bytes"`
+	Goroutines                     int                         `json:"managed_process_goroutines"`
+	Connected                      bool                        `json:"all_pion_peers_connected"`
+	CleanupVerified                bool                        `json:"cleanup_verified"`
+	Failure                        string                      `json:"failure,omitempty"`
 }
 
 type operatorDecision struct {
@@ -194,10 +214,18 @@ type managedProcessIdentity struct {
 }
 
 type operatorPionPeer struct {
-	peer      *webrtc.PeerConnection
-	packets   atomic.Uint64
-	latencyMu sync.Mutex
-	latencyNS []int64
+	peer                *webrtc.PeerConnection
+	packets             atomic.Uint64
+	uniquePackets       atomic.Uint64
+	sequenceMu          sync.Mutex
+	sequences           map[uint16]struct{}
+	frameHasIDR         bool
+	frameHasDelta       bool
+	receivedFrames      atomic.Uint64
+	receivedIDRFrames   atomic.Uint64
+	receivedDeltaFrames atomic.Uint64
+	latencyMu           sync.Mutex
+	latencyNS           []int64
 }
 
 type operatorRoomPeers struct {
@@ -212,46 +240,98 @@ type operatorRoomPeers struct {
 }
 
 type operatorMediaStats struct {
-	RTPIngressPackets      uint64  `json:"rtp_ingress_packets"`
-	RTPForwardedPackets    uint64  `json:"rtp_forwarded_packets"`
-	RTPIntentionalShed     uint64  `json:"rtp_intentional_shed"`
-	RTPQueueDrops          uint64  `json:"rtp_queue_drops"`
-	RTPQueueDepth          int     `json:"rtp_queue_depth"`
-	RTPForwardWriteMean    float64 `json:"rtp_forward_write_mean_ns"`
-	RTPQueueWaitMean       float64 `json:"rtp_queue_wait_mean_ns"`
-	ProcessHeapAlloc       uint64  `json:"process_heap_alloc_bytes"`
-	ProcessGoroutines      int     `json:"process_goroutines"`
-	ActiveRooms            int     `json:"active_rooms"`
-	Publishers             int     `json:"publishers"`
-	Subscribers            int     `json:"subscribers"`
-	Tracks                 int     `json:"tracks"`
-	Subscriptions          int     `json:"subscriptions"`
-	QueueLimit             int     `json:"managed_queue_limit"`
-	QueueCapacity          int     `json:"managed_queue_capacity"`
-	SlowConsumerDrops      uint64  `json:"slow_consumer_queue_drops"`
-	SlowConsumerWrites     uint64  `json:"slow_consumer_write_succeeded"`
-	SlowConsumerErrors     uint64  `json:"slow_consumer_write_errors"`
-	SlowConsumerEnqueued   uint64  `json:"slow_consumer_queue_enqueued"`
-	SlowConsumerDequeued   uint64  `json:"slow_consumer_queue_dequeued"`
-	SlowConsumerSourceRead uint64  `json:"slow_consumer_source_packets_read"`
-	SlowConsumerActive     bool    `json:"slow_consumer_subscription_active"`
-	Rooms                  []struct {
+	RTPIngressPackets           uint64                      `json:"rtp_ingress_packets"`
+	RTPUniquePacketsRead        uint64                      `json:"rtp_unique_packets_received_by_viewers"`
+	RTPForwardedPackets         uint64                      `json:"rtp_forwarded_packets"`
+	RTPIntentionalShed          uint64                      `json:"rtp_intentional_shed"`
+	RTPQueueDrops               uint64                      `json:"rtp_queue_drops"`
+	RTPQueueDepth               int                         `json:"rtp_queue_depth"`
+	RTPForwardWriteMean         float64                     `json:"rtp_forward_write_mean_ns"`
+	RTPQueueWaitMean            float64                     `json:"rtp_queue_wait_mean_ns"`
+	ProcessHeapAlloc            uint64                      `json:"process_heap_alloc_bytes"`
+	ProcessGoroutines           int                         `json:"process_goroutines"`
+	ActiveRooms                 int                         `json:"active_rooms"`
+	Publishers                  int                         `json:"publishers"`
+	Subscribers                 int                         `json:"subscribers"`
+	Tracks                      int                         `json:"tracks"`
+	Subscriptions               int                         `json:"subscriptions"`
+	QueueLimit                  int                         `json:"managed_queue_limit"`
+	QueueCapacity               int                         `json:"managed_queue_capacity"`
+	SlowConsumerDrops           uint64                      `json:"slow_consumer_queue_drops"`
+	SlowConsumerWrites          uint64                      `json:"slow_consumer_write_succeeded"`
+	SlowConsumerErrors          uint64                      `json:"slow_consumer_write_errors"`
+	SlowConsumerEnqueued        uint64                      `json:"slow_consumer_queue_enqueued"`
+	SlowConsumerDequeued        uint64                      `json:"slow_consumer_queue_dequeued"`
+	SlowConsumerTrackSourceRead uint64                      `json:"slow_consumer_track_source_packets_read"`
+	SlowConsumerActive          bool                        `json:"slow_consumer_subscription_active"`
+	SubscriberResults           []operatorSubscriberControl `json:"subscriber_results"`
+	Rooms                       []struct {
 		RoomID string `json:"room_id"`
 	} `json:"rooms"`
 }
 
 type operatorSubscriberControl struct {
-	Active            bool   `json:"active"`
-	SourcePacketsRead uint64 `json:"source_packets_read"`
-	QueueEnqueued     uint64 `json:"queue_enqueued"`
-	QueueDequeued     uint64 `json:"queue_dequeued"`
-	QueueDropped      uint64 `json:"queue_dropped"`
-	QueueDepth        int    `json:"queue_depth"`
-	QueueCapacity     int    `json:"queue_capacity"`
-	QueueLimit        int    `json:"queue_limit"`
-	WriteSucceeded    uint64 `json:"write_succeeded"`
-	WriteErrors       uint64 `json:"write_errors"`
-	WriteDelayNS      uint64 `json:"write_delay_ns"`
+	RoomID                      string                          `json:"room_id"`
+	SubscriberID                string                          `json:"subscriber_id"`
+	ClientReceivedPackets       uint64                          `json:"client_received_packets"`
+	ClientUniqueReceivedPackets uint64                          `json:"client_unique_received_packets"`
+	ClientLatencySamples        uint64                          `json:"client_latency_samples"`
+	Active                      bool                            `json:"active"`
+	TrackSourcePacketsRead      uint64                          `json:"track_source_packets_read"`
+	FanoutConsidered            uint64                          `json:"fanout_considered"`
+	EligibleOriginalPackets     uint64                          `json:"eligible_original_packets"`
+	LayerFiltered               uint64                          `json:"layer_filtered"`
+	InactiveFiltered            uint64                          `json:"inactive_filtered"`
+	SourceSelectionFiltered     uint64                          `json:"source_selection_filtered"`
+	KeyframeRecoveryFiltered    uint64                          `json:"keyframe_recovery_filtered"`
+	KeyframeRecoveryStarts      uint64                          `json:"keyframe_recovery_starts"`
+	KeyframeRecoveryCompletions uint64                          `json:"keyframe_recovery_completions"`
+	KeyframeRecoveryDurationNS  uint64                          `json:"keyframe_recovery_duration_ns"`
+	KeyframeRecoveryMaxNS       uint64                          `json:"keyframe_recovery_max_duration_ns"`
+	LastRecoveredKeyframeSeq    uint16                          `json:"last_recovered_keyframe_sequence"`
+	KeyframeRecoveryEvents      []operatorKeyframeRecoveryEvent `json:"keyframe_recovery_events"`
+	AdaptiveSourceFiltered      uint64                          `json:"adaptive_source_filtered"`
+	ClientDuplicatePackets      uint64                          `json:"client_duplicate_packets"`
+	ClientReceivedFrames        uint64                          `json:"client_received_frames"`
+	ClientReceivedIDRFrames     uint64                          `json:"client_received_idr_frames"`
+	ClientReceivedDeltaFrames   uint64                          `json:"client_received_delta_frames"`
+	ClientReceivedSequences     []uint16                        `json:"client_received_sequences"`
+	ClientRecoveryKeyframes     uint64                          `json:"client_received_recovery_keyframes"`
+	ClientRecoveredDeltaPackets uint64                          `json:"client_recovered_delta_packets"`
+	QueueEnqueued               uint64                          `json:"queue_enqueued"`
+	QueueDequeued               uint64                          `json:"queue_dequeued"`
+	QueueDropped                uint64                          `json:"queue_dropped"`
+	QueueFullRejected           uint64                          `json:"queue_full_rejected"`
+	QueueEvicted                uint64                          `json:"queue_evicted"`
+	StaleDisposed               uint64                          `json:"stale_disposed"`
+	LifecycleCancelled          uint64                          `json:"lifecycle_cancelled"`
+	QueueDepth                  int                             `json:"queue_depth"`
+	SharedFanoutQueueDepth      int                             `json:"shared_fanout_queue_depth"`
+	QueueCapacity               int                             `json:"queue_capacity"`
+	QueueLimit                  int                             `json:"queue_limit"`
+	OriginalWriteAttempts       uint64                          `json:"original_write_attempts"`
+	OriginalWriteSucceeded      uint64                          `json:"original_write_succeeded"`
+	OriginalWriteFailed         uint64                          `json:"original_write_failed"`
+	OriginalFaultInjected       uint64                          `json:"original_fault_injected_drops"`
+	RetransmitWriteAttempts     uint64                          `json:"retransmit_write_attempts"`
+	RetransmitWriteSucceeded    uint64                          `json:"retransmit_write_succeeded"`
+	RetransmitWriteFailed       uint64                          `json:"retransmit_write_failed"`
+	RetransmitFaultInjected     uint64                          `json:"retransmit_fault_injected_drops"`
+	LayerStepdowns              uint64                          `json:"layer_stepdowns"`
+	SlowViewerTerminations      uint64                          `json:"slow_viewer_terminations"`
+	WriteSucceeded              uint64                          `json:"write_succeeded"`
+	WriteErrors                 uint64                          `json:"write_errors"`
+	WriteDelayNS                uint64                          `json:"write_delay_ns"`
+	Reconciliation              operatorRTPReconciliation       `json:"reconciliation"`
+}
+
+type operatorRTPReconciliation struct {
+	Considered           uint64   `json:"considered"`
+	TerminalDispositions uint64   `json:"terminal_dispositions"`
+	Unresolved           uint64   `json:"unresolved"`
+	Overaccounted        uint64   `json:"overaccounted"`
+	Complete             bool     `json:"complete"`
+	MissingStages        []string `json:"missing_stages,omitempty"`
 }
 
 func runCoreOperatorCommand(args []string) (returnErr error) {
@@ -1166,11 +1246,53 @@ func buildManagedMediaBinary(repoRoot string) (string, string, error) {
 }
 
 func runManagedMediaTrial(repoRoot, binary, binaryHash, sourceHash string, gomaxprocs, queueLimit, slowConsumerDelayMS, trial int, duration time.Duration, authorization operatorAuthorization) (operatorRTPTrial, error) {
+	return runManagedMediaTrialWithSource(
+		repoRoot, binary, binaryHash, sourceHash, gomaxprocs, queueLimit,
+		slowConsumerDelayMS, trial, duration, authorization,
+		operatorRTPSourceDeltaOnly, nil,
+	)
+}
+
+func runManagedMediaTrialWithSource(
+	repoRoot, binary, binaryHash, sourceHash string,
+	gomaxprocs, queueLimit, slowConsumerDelayMS, trial int,
+	duration time.Duration,
+	authorization operatorAuthorization,
+	sourceMode operatorRTPSourceMode,
+	observer operatorRTPPacketObserver,
+) (operatorRTPTrial, error) {
+	frameSource := func(roomIndex, frameIndex int, now time.Time) ([]*rtp.Packet, error) {
+		packet, err := operatorSyntheticRTPPacket(sourceMode, now, uint16(frameIndex+1), roomIndex)
+		if err != nil {
+			return nil, err
+		}
+		return []*rtp.Packet{packet}, nil
+	}
+	return runManagedMediaTrialWithRTPSource(
+		repoRoot, binary, binaryHash, sourceHash,
+		gomaxprocs, queueLimit, slowConsumerDelayMS, trial,
+		duration, authorization, sourceMode, operatorPacketsPerRoom,
+		20*time.Millisecond, frameSource, observer,
+	)
+}
+
+func runManagedMediaTrialWithRTPSource(
+	repoRoot, binary, binaryHash, sourceHash string,
+	gomaxprocs, queueLimit, slowConsumerDelayMS, trial int,
+	duration time.Duration,
+	authorization operatorAuthorization,
+	sourceMode operatorRTPSourceMode,
+	frameCount int,
+	frameInterval time.Duration,
+	frameSource operatorRTPFrameSource,
+	observer operatorRTPPacketObserver,
+) (operatorRTPTrial, error) {
 	result := operatorRTPTrial{
 		Trial: trial, GOMAXPROCS: gomaxprocs, StartedAt: time.Now().UTC(),
 		SourceSHA256: sourceHash, BinarySHA256: binaryHash, Rooms: operatorRooms,
 		QueueLimit: queueLimit, SlowConsumerDelayMS: slowConsumerDelayMS,
-		Publishers: operatorRooms, Viewers: operatorRooms, FrameDecode: "not_measured: RTP forwarding path does not decode video",
+		RTPSourceMode: sourceMode,
+		Publishers:    operatorRooms, Viewers: operatorRooms, FrameDecode: "not_measured: RTP forwarding path does not decode video",
 	}
 	if err := validateOperatorAuthorization(authorization, time.Now()); err != nil {
 		result.Failure = err.Error()
@@ -1187,15 +1309,19 @@ func runManagedMediaTrial(repoRoot, binary, binaryHash, sourceHash string, gomax
 	result.ServiceListener = strings.TrimPrefix(service.baseURL, "http://")
 	started := time.Now()
 	defer func() {
-		if service.command.ProcessState == nil {
+		if !service.exited() {
 			_ = service.stop()
 		}
 		result.Elapsed = time.Since(started).Nanoseconds()
 	}()
-	stats, packets, latencies, sent, connected, cleanupErr := runManagedPionTraffic(service, duration, queueLimit, slowConsumerDelayMS)
+	stats, packets, latencies, sent, connected, cleanupErr := runManagedPionTrafficWithRTPSource(
+		service, duration, queueLimit, slowConsumerDelayMS, sourceMode, frameCount,
+		frameInterval, frameSource, observer,
+	)
 	result.RTPPacketsSent = sent
 	result.RTPIngressPackets = stats.RTPIngressPackets
 	result.RTPPacketsRead = packets
+	result.RTPUniquePacketsRead = stats.RTPUniquePacketsRead
 	result.ForwardedPackets = stats.RTPForwardedPackets
 	result.IntentionalShedPackets = stats.RTPIntentionalShed
 	result.QueueDrops = stats.RTPQueueDrops
@@ -1205,10 +1331,11 @@ func runManagedMediaTrial(repoRoot, binary, binaryHash, sourceHash string, gomax
 	result.SlowConsumerQueueDrops = stats.SlowConsumerDrops
 	result.SlowConsumerEnqueued = stats.SlowConsumerEnqueued
 	result.SlowConsumerDequeued = stats.SlowConsumerDequeued
-	result.SlowConsumerSourceRead = stats.SlowConsumerSourceRead
+	result.SlowConsumerTrackSourceRead = stats.SlowConsumerTrackSourceRead
 	result.SlowConsumerWrites = stats.SlowConsumerWrites
 	result.SlowConsumerWriteErrors = stats.SlowConsumerErrors
 	result.SlowConsumerActive = stats.SlowConsumerActive
+	result.SubscriberResults = stats.SubscriberResults
 	result.HeapAllocBytes = stats.ProcessHeapAlloc
 	result.Goroutines = stats.ProcessGoroutines
 	result.TopologyVerified = stats.ActiveRooms == operatorRooms && stats.Publishers == operatorRooms &&
@@ -1250,13 +1377,14 @@ func runManagedMediaTrial(repoRoot, binary, binaryHash, sourceHash string, gomax
 		result.ServiceNiceStatus = "available"
 	}
 	stopErr := service.stop()
-	if service.command.ProcessState != nil {
+	if service.exited() && service.command.ProcessState != nil {
 		result.ProcessCPU = service.command.ProcessState.UserTime().Seconds() + service.command.ProcessState.SystemTime().Seconds()
 	}
 	if result.RTPPacketsRead > 0 {
 		result.ProcessCPUPerPacket = result.ProcessCPU / float64(result.RTPPacketsRead)
 	}
-	result.CleanupVerified = cleanupErr == nil && stopErr == nil && service.command.ProcessState != nil && service.command.ProcessState.Exited()
+	result.CleanupVerified = cleanupErr == nil && stopErr == nil &&
+		service.exited() && service.command.ProcessState != nil && service.command.ProcessState.Exited()
 	result.Elapsed = time.Since(started).Nanoseconds()
 	if cleanupErr != nil {
 		result.Failure = cleanupErr.Error()
@@ -1444,7 +1572,7 @@ func hashManagedExecutable(path string) (string, error) {
 }
 
 func (service *managedMediaService) verifyOwnedChild() error {
-	if service.command == nil || service.command.Process == nil || service.command.ProcessState != nil {
+	if service.command == nil || service.command.Process == nil || service.exited() {
 		return errors.New("managed Hami-media child is no longer running")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -1466,6 +1594,18 @@ func (service *managedMediaService) verifyOwnedChild() error {
 		return errors.New("managed Hami-media executable hash no longer matches its launch metadata")
 	}
 	return nil
+}
+
+func (service *managedMediaService) exited() bool {
+	if service == nil || service.done == nil {
+		return false
+	}
+	select {
+	case <-service.done:
+		return true
+	default:
+		return false
+	}
 }
 
 func readManagedProcessPS(pid int, field string) (int64, error) {
@@ -1552,7 +1692,7 @@ func (service *managedMediaService) stopNewlyLaunchedChild() error {
 		return nil
 	}
 	var resultErr error
-	if service.command.ProcessState == nil {
+	if !service.exited() {
 		if err := service.command.Process.Signal(os.Interrupt); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			resultErr = errors.Join(resultErr, fmt.Errorf("signal newly launched managed child: %w", err))
 		}
@@ -1647,9 +1787,52 @@ func (service *managedMediaService) finalize() error {
 	return errors.Join(waitErr, closeErr, removeErr)
 }
 
-func runManagedPionTraffic(service *managedMediaService, duration time.Duration, queueLimit, slowConsumerDelayMS int) (stats operatorMediaStats, received uint64, latencies []int64, sentPackets uint64, connected bool, returnErr error) {
+func runManagedPionTraffic(
+	service *managedMediaService,
+	duration time.Duration,
+	queueLimit, slowConsumerDelayMS int,
+) (stats operatorMediaStats, received uint64, latencies []int64, sentPackets uint64, connected bool, returnErr error) {
+	return runManagedPionTrafficWithSource(
+		service, duration, queueLimit, slowConsumerDelayMS,
+		operatorRTPSourceDeltaOnly, nil,
+	)
+}
+
+func runManagedPionTrafficWithSource(
+	service *managedMediaService,
+	duration time.Duration,
+	queueLimit, slowConsumerDelayMS int,
+	sourceMode operatorRTPSourceMode,
+	observer operatorRTPPacketObserver,
+) (stats operatorMediaStats, received uint64, latencies []int64, sentPackets uint64, connected bool, returnErr error) {
+	frameSource := func(roomIndex, frameIndex int, now time.Time) ([]*rtp.Packet, error) {
+		packet, err := operatorSyntheticRTPPacket(sourceMode, now, uint16(frameIndex+1), roomIndex)
+		if err != nil {
+			return nil, err
+		}
+		return []*rtp.Packet{packet}, nil
+	}
+	return runManagedPionTrafficWithRTPSource(
+		service, duration, queueLimit, slowConsumerDelayMS, sourceMode,
+		operatorPacketsPerRoom, 20*time.Millisecond, frameSource, observer,
+	)
+}
+
+func runManagedPionTrafficWithRTPSource(
+	service *managedMediaService,
+	duration time.Duration,
+	queueLimit, slowConsumerDelayMS int,
+	sourceMode operatorRTPSourceMode,
+	frameCount int,
+	frameInterval time.Duration,
+	frameSource operatorRTPFrameSource,
+	observer operatorRTPPacketObserver,
+) (stats operatorMediaStats, received uint64, latencies []int64, sentPackets uint64, connected bool, returnErr error) {
 	if service == nil {
 		return stats, 0, nil, 0, false, errors.New("managed Hami-media service is unavailable")
+	}
+	if frameCount <= 0 || frameInterval <= 0 || frameSource == nil {
+		return stats, 0, nil, 0, false, errors.New("managed RTP source requires a positive frame count and interval")
 	}
 	if !service.operationActive.CompareAndSwap(false, true) {
 		return stats, 0, nil, 0, false, errors.New("managed Hami-media already has an active operation")
@@ -1731,6 +1914,11 @@ func runManagedPionTraffic(service *managedMediaService, duration time.Duration,
 			Header:  rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: 0, Timestamp: 1, SSRC: uint32(0x48414d00 + index + 1)},
 			Payload: []byte{0x61, 0, 0, 0, 0},
 		}
+		if observer != nil {
+			if err := observer("registration-seed", roomName, seed); err != nil {
+				return operatorMediaStats{}, 0, nil, 0, false, fmt.Errorf("record registration packet for %s: %w", publisherID, err)
+			}
+		}
 		if err := track.WriteRTP(seed); err != nil {
 			return operatorMediaStats{}, 0, nil, 0, false, fmt.Errorf("register source RTP for %s: %w", publisherID, err)
 		}
@@ -1774,10 +1962,9 @@ func runManagedPionTraffic(service *managedMediaService, duration time.Duration,
 		senders.Add(1)
 		go func() {
 			defer senders.Done()
-			ticker := time.NewTicker(20 * time.Millisecond)
+			ticker := time.NewTicker(frameInterval)
 			defer ticker.Stop()
-			var sequence uint16 = 1
-			for index := 0; index < operatorPacketsPerRoom; index++ {
+			for frameIndex := 0; frameIndex < frameCount; frameIndex++ {
 				select {
 				case <-ctx.Done():
 					return
@@ -1785,26 +1972,36 @@ func runManagedPionTraffic(service *managedMediaService, duration time.Duration,
 					return
 				case <-ticker.C:
 				}
-				now := time.Now()
-				payload := make([]byte, 17)
-				payload[0] = 0x61
-				binary.BigEndian.PutUint64(payload[1:9], uint64(now.UnixNano()))
-				binary.BigEndian.PutUint64(payload[9:17], uint64(sequence))
-				packet := &rtp.Packet{
-					Header:  rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: sequence, Timestamp: uint32(now.UnixNano() / int64(time.Second) * 90000), SSRC: uint32(0x48414d00 + roomIndex + 1)},
-					Payload: payload,
-				}
-				if err := room.track.WriteRTP(packet); err != nil {
-					writerErr <- err
+				packets, packetErr := frameSource(roomIndex, frameIndex, time.Now())
+				if packetErr != nil {
+					writerErr <- packetErr
 					return
 				}
-				sequence++
-				sent.Add(1)
+				for packetIndex, packet := range packets {
+					if packet == nil {
+						writerErr <- fmt.Errorf("RTP source returned nil packet for %s frame %d packet %d",
+							room.room, frameIndex, packetIndex)
+						return
+					}
+					packet = packet.Clone()
+					if observer != nil {
+						if err := observer("original", room.room, packet); err != nil {
+							writerErr <- fmt.Errorf("record input packet %s/%d: %w",
+								room.room, packet.SequenceNumber, err)
+							return
+						}
+					}
+					if err := room.track.WriteRTP(packet); err != nil {
+						writerErr <- err
+						return
+					}
+					sent.Add(1)
+				}
 			}
 		}()
 	}
 	waitDuration := duration
-	if minimum := time.Duration(operatorPacketsPerRoom)*20*time.Millisecond + 100*time.Millisecond; waitDuration < minimum {
+	if minimum := time.Duration(frameCount)*frameInterval + 100*time.Millisecond; waitDuration < minimum {
 		waitDuration = minimum
 	}
 	timer := time.NewTimer(waitDuration)
@@ -1830,21 +2027,52 @@ func runManagedPionTraffic(service *managedMediaService, duration time.Duration,
 	if err != nil {
 		return stats, 0, nil, sent.Load(), false, err
 	}
-	control, err := service.subscriberControl(ctx, client, http.MethodGet, rooms[1].room, subscriberID, nil, nil)
-	if err != nil {
-		return stats, 0, nil, sent.Load(), false, fmt.Errorf("read managed slow-consumer subscription: %w", err)
+	stats.SubscriberResults = make([]operatorSubscriberControl, 0, len(rooms))
+	var control operatorSubscriberControl
+	for index, room := range rooms {
+		subscriberID := room.viewerID + "-video-0"
+		roomControl, controlErr := service.subscriberControl(ctx, client, http.MethodGet, room.room, subscriberID, nil, nil)
+		if controlErr != nil {
+			return stats, 0, nil, sent.Load(), false, fmt.Errorf("read managed subscriber %s in %s: %w", subscriberID, room.room, controlErr)
+		}
+		roomControl.RoomID = room.room
+		roomControl.SubscriberID = subscriberID
+		roomControl.EligibleOriginalPackets = operatorEligibleOriginalPackets(roomControl)
+		roomControl.ClientReceivedPackets = room.viewer.packets.Load()
+		roomControl.ClientUniqueReceivedPackets = room.viewer.uniquePackets.Load()
+		if roomControl.ClientReceivedPackets >= roomControl.ClientUniqueReceivedPackets {
+			roomControl.ClientDuplicatePackets = roomControl.ClientReceivedPackets - roomControl.ClientUniqueReceivedPackets
+		}
+		roomControl.ClientReceivedFrames = room.viewer.receivedFrames.Load()
+		roomControl.ClientReceivedIDRFrames = room.viewer.receivedIDRFrames.Load()
+		roomControl.ClientReceivedDeltaFrames = room.viewer.receivedDeltaFrames.Load()
+		roomControl.ClientReceivedSequences = room.viewer.receivedSequenceSnapshot()
+		roomControl.ClientLatencySamples = uint64(len(room.viewer.latencies()))
+		roomControl.ClientRecoveryKeyframes = operatorCountReceivedRecoveryKeyframes(
+			roomControl.ClientReceivedSequences, roomControl.KeyframeRecoveryEvents,
+		)
+		if sourceMode == operatorRTPSourcePeriodicIDR {
+			roomControl.ClientRecoveredDeltaPackets = operatorCountRecoveredDeltas(
+				roomControl.ClientReceivedSequences, roomControl.KeyframeRecoveryEvents,
+			)
+		}
+		stats.SubscriberResults = append(stats.SubscriberResults, roomControl)
+		if index == 1 {
+			control = roomControl
+		}
 	}
 	stats.QueueLimit = control.QueueLimit
 	stats.QueueCapacity = control.QueueCapacity
 	stats.SlowConsumerDrops = control.QueueDropped
 	stats.SlowConsumerEnqueued = control.QueueEnqueued
 	stats.SlowConsumerDequeued = control.QueueDequeued
-	stats.SlowConsumerSourceRead = control.SourcePacketsRead
+	stats.SlowConsumerTrackSourceRead = control.TrackSourcePacketsRead
 	stats.SlowConsumerWrites = control.WriteSucceeded
 	stats.SlowConsumerErrors = control.WriteErrors
 	stats.SlowConsumerActive = control.Active
 	for _, room := range rooms {
 		received += room.viewer.packets.Load()
+		stats.RTPUniquePacketsRead += room.viewer.uniquePackets.Load()
 		latencies = append(latencies, room.viewer.latencies()...)
 	}
 	if err := cleanup(); err != nil {
@@ -1854,6 +2082,94 @@ func runManagedPionTraffic(service *managedMediaService, duration time.Duration,
 		return stats, received, latencies, sent.Load(), false, err
 	}
 	return stats, received, latencies, sent.Load(), true, nil
+}
+
+func operatorSyntheticRTPPacket(
+	sourceMode operatorRTPSourceMode,
+	now time.Time,
+	sequence uint16,
+	roomIndex int,
+) (*rtp.Packet, error) {
+	payload := make([]byte, 17)
+	header := rtp.Header{
+		Version:        2,
+		PayloadType:    96,
+		SequenceNumber: sequence,
+		SSRC:           uint32(0x48414d00 + roomIndex + 1),
+	}
+	switch sourceMode {
+	case operatorRTPSourceDeltaOnly:
+		payload[0] = 0x61
+		binary.BigEndian.PutUint64(payload[1:9], uint64(now.UnixNano()))
+		binary.BigEndian.PutUint64(payload[9:17], uint64(sequence))
+		header.Timestamp = uint32(now.UnixNano() / int64(time.Second) * 90000)
+	case operatorRTPSourcePeriodicIDR:
+		payload[0] = 0x61
+		if sequence > 0 && (sequence-1)%operatorPeriodicIDRInterval == 0 {
+			payload[0] = 0x65
+		}
+		binary.BigEndian.PutUint64(payload[1:9], uint64(now.UnixNano()))
+		binary.BigEndian.PutUint64(payload[9:17], uint64(sequence))
+		header.Timestamp = 1 + uint32(sequence)*1800
+		header.Marker = true
+	default:
+		return nil, fmt.Errorf("unsupported managed RTP source mode %q", sourceMode)
+	}
+	return &rtp.Packet{Header: header, Payload: payload}, nil
+}
+
+func operatorCountRecoveredDeltas(
+	sequences []uint16,
+	recoveryEvents []operatorKeyframeRecoveryEvent,
+) uint64 {
+	if len(recoveryEvents) == 0 {
+		return 0
+	}
+	recoveredDeltas := make(map[uint16]struct{})
+	for _, event := range recoveryEvents {
+		if event.Sequence == 0 {
+			continue
+		}
+		nextIDR := uint32(event.Sequence) + operatorPeriodicIDRInterval
+		for _, sequence := range sequences {
+			if sequence > event.Sequence &&
+				uint32(sequence) < nextIDR &&
+				(sequence-1)%operatorPeriodicIDRInterval != 0 {
+				recoveredDeltas[sequence] = struct{}{}
+			}
+		}
+	}
+	var count uint64
+	count = uint64(len(recoveredDeltas))
+	return count
+}
+
+func operatorCountReceivedRecoveryKeyframes(
+	sequences []uint16,
+	recoveryEvents []operatorKeyframeRecoveryEvent,
+) uint64 {
+	received := make(map[uint16]struct{}, len(sequences))
+	for _, sequence := range sequences {
+		received[sequence] = struct{}{}
+	}
+	var count uint64
+	for _, event := range recoveryEvents {
+		if _, ok := received[event.Sequence]; ok {
+			count++
+		}
+	}
+	return count
+}
+
+func operatorEligibleOriginalPackets(subscriber operatorSubscriberControl) uint64 {
+	filteredBeforeQueue := subscriber.LayerFiltered +
+		subscriber.InactiveFiltered +
+		subscriber.SourceSelectionFiltered +
+		subscriber.AdaptiveSourceFiltered
+	if filteredBeforeQueue > subscriber.FanoutConsidered {
+		return 0
+	}
+	return subscriber.FanoutConsidered - filteredBeforeQueue
 }
 
 func operatorReceivedPackets(rooms []operatorRoomPeers) uint64 {
@@ -2061,8 +2377,8 @@ func operatorStartViewer(ctx context.Context, client *http.Client, service *mana
 			if packet == nil {
 				continue
 			}
-			result.packets.Add(1)
-			if len(packet.Payload) >= 9 && packet.Payload[0] == 0x61 {
+			result.recordReceivedPacket(packet)
+			if len(packet.Payload) >= 9 && (packet.Payload[0] == 0x61 || packet.Payload[0] == 0x65) {
 				sentAt := int64(binary.BigEndian.Uint64(packet.Payload[1:9]))
 				latency := time.Since(time.Unix(0, sentAt)).Nanoseconds()
 				if latency >= 0 {
@@ -2150,6 +2466,79 @@ func (peer *operatorPionPeer) recordLatency(value int64) {
 	peer.latencyMu.Lock()
 	peer.latencyNS = append(peer.latencyNS, value)
 	peer.latencyMu.Unlock()
+}
+
+func (peer *operatorPionPeer) recordReceivedPacket(packet *rtp.Packet) {
+	if packet == nil {
+		return
+	}
+	peer.packets.Add(1)
+	peer.sequenceMu.Lock()
+	if peer.sequences == nil {
+		peer.sequences = make(map[uint16]struct{})
+	}
+	if _, exists := peer.sequences[packet.SequenceNumber]; !exists {
+		peer.sequences[packet.SequenceNumber] = struct{}{}
+		peer.uniquePackets.Add(1)
+	}
+	idr, delta := operatorH264NALFlags(packet.Payload)
+	peer.frameHasIDR = peer.frameHasIDR || idr
+	peer.frameHasDelta = peer.frameHasDelta || delta
+	if packet.Marker {
+		peer.receivedFrames.Add(1)
+		if peer.frameHasIDR {
+			peer.receivedIDRFrames.Add(1)
+		} else if peer.frameHasDelta {
+			peer.receivedDeltaFrames.Add(1)
+		}
+		peer.frameHasIDR = false
+		peer.frameHasDelta = false
+	}
+	peer.sequenceMu.Unlock()
+}
+
+func (peer *operatorPionPeer) receivedSequenceSnapshot() []uint16 {
+	peer.sequenceMu.Lock()
+	defer peer.sequenceMu.Unlock()
+	sequences := make([]uint16, 0, len(peer.sequences))
+	for sequence := range peer.sequences {
+		sequences = append(sequences, sequence)
+	}
+	sort.Slice(sequences, func(left, right int) bool {
+		return sequences[left] < sequences[right]
+	})
+	return sequences
+}
+
+func operatorH264NALFlags(payload []byte) (idr, delta bool) {
+	if len(payload) == 0 {
+		return false, false
+	}
+	switch payload[0] & 0x1f {
+	case 1:
+		return false, true
+	case 5:
+		return true, false
+	case 24:
+		for offset := 1; offset+2 <= len(payload); {
+			nalSize := int(binary.BigEndian.Uint16(payload[offset : offset+2]))
+			offset += 2
+			if nalSize == 0 || offset+nalSize > len(payload) {
+				break
+			}
+			nalType := payload[offset] & 0x1f
+			idr = idr || nalType == 5
+			delta = delta || nalType == 1
+			offset += nalSize
+		}
+	case 28, 29:
+		if len(payload) < 2 {
+			return false, false
+		}
+		nalType := payload[1] & 0x1f
+		return nalType == 5, nalType == 1
+	}
+	return idr, delta
 }
 
 func (peer *operatorPionPeer) latencies() []int64 {

@@ -38,6 +38,7 @@ import (
 type adminServer struct {
 	rooms    *roomManager
 	adminKey []byte // bearer secret, compared in constant time
+	auth     *sfuAuthVerifier
 	webhooks *webhookDispatcher
 	resumes  *resumeStore
 }
@@ -79,6 +80,8 @@ func (s *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleListRooms(w, r)
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/admin/rooms/"):
 		s.handleDeleteRoom(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/admin/tokens/revoke":
+		s.handleRevokeToken(w, r)
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/kick"):
 		s.handleKick(w, r)
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/mute"):
@@ -102,10 +105,39 @@ func (s *adminServer) roomManagementOnly() http.Handler {
 			s.handleListRooms(w, r)
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/admin/rooms/"):
 			s.handleDeleteRoom(w, r)
+		case r.Method == http.MethodPost && r.URL.Path == "/admin/tokens/revoke":
+			s.handleRevokeToken(w, r)
 		default:
 			writeM7HJSONError(w, http.StatusNotFound, errors.New("unknown room management route"))
 		}
 	})
+}
+
+func (s *adminServer) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		writeM7HJSONError(w, http.StatusServiceUnavailable, errors.New("token revocation is unavailable"))
+		return
+	}
+	var request struct {
+		Token string `json:"token"`
+	}
+	if err := decodeAdminJSON(r, &request); err != nil {
+		writeM7HJSONError(w, http.StatusBadRequest, errors.New("invalid token revocation request"))
+		return
+	}
+	if strings.TrimSpace(request.Token) == "" || len(request.Token) > sfuTokenMaxLength {
+		writeM7HJSONError(w, http.StatusBadRequest, errors.New("invalid token revocation request"))
+		return
+	}
+	if err := s.auth.revokeBrowserToken(request.Token); err != nil {
+		if errors.Is(err, errSFUTokenRevokeLimit) {
+			writeM7HJSONError(w, http.StatusServiceUnavailable, errors.New("token revocation capacity reached"))
+			return
+		}
+		writeM7HJSONError(w, http.StatusBadRequest, errors.New("token is invalid or expired"))
+		return
+	}
+	writeAdminJSON(w, http.StatusOK, map[string]bool{"revoked": true})
 }
 
 func decodeAdminJSON(r *http.Request, v any) error {

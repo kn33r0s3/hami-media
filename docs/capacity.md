@@ -1,10 +1,10 @@
 # Capacity
 
-This page uses only measured numbers. Nothing here is guessed. If a number has no run behind it, it says so.
+This page distinguishes raw-supported results from summary-only reports. When an original raw artifact is missing, the result is identified as reported rather than independently verifiable.
 
 ## Measured results
 
-All runs are one logical room, H.264 video, 20 publishers, strict scoring (every frame must arrive, delivered-frame p99 latency at most 150 ms). Machine: the reference machine.
+The results below are one logical room, H.264 video, strict scoring (every frame must arrive, delivered-frame p99 latency at most 150 ms). Machine: the reference machine.
 
 | Run | Result |
 |---|---|
@@ -13,8 +13,20 @@ All runs are one logical room, H.264 video, 20 publishers, strict scoring (every
 | 20 publishers x 7,000 viewers | PASS, strict |
 | 20 publishers x 7,200 viewers | PASS, strict |
 | 20 publishers x 7,500 viewers | PASS, strict, three times, plus a fourth pass in a fresh re-check (25 Nov ~02:50 NPT, p99 19.51 ms) |
-| 20 publishers x 8,000 viewers | PASS, strict, six runs (T0, T1, T4, FINAL, verify-s005, stall-capture; p99 24–28 ms) |
-| 20 publishers x 10,000 viewers | Systematic FAIL — at the macOS kernel loopback limit, not a code limit |
+| 20 publishers x 8,000 total viewers (400 per publisher) | REPORTED: 6 strict passes in 12 trials; p99 24–28 ms. Gate: 302 frames/viewer at about 5 fps. Raw JSON is missing for T0, T1 and T4. |
+| 20 publishers x 10,000 viewers | Systematic FAIL in the local loopback setup; the source report attributes it to the macOS kernel loopback path |
+
+Strict passes: 6 of 12 trials (T0, T1, T4, FINAL, verify-s005, stall-capture). Raw JSON exists for 3 of the 6 (FINAL, stall-capture, verify-s005); T0, T1 and T4 are RAW-MISSING (results/counts-table-20261125.txt).
+Stream shape: about 5 fps (302 frames per viewer in a roughly 60 s run). Loopback on one Mac. Not comparable to LiveKit's published 720p simulcast result.
+
+The 8,000-viewer anchor is a single-Mac loopback result, not a real-network
+or 720p30 capacity result. Its strict gate was 302 frames per viewer at the
+5 fps clip (about 60 seconds). The 12-trial reconciliation reports six
+passes, two publisher-side one-frame shortfalls (301/302; cause unknown),
+and four catastrophic failures. The counts table has raw-derived results for
+three passing runs; T0, T1 and T4 are claimed passes with raw JSON missing.
+No raw T0/T1/T4 files were found in the current repository results or the
+inspected Copilot session artifact copies.
 
 The 20 x 7,500 row had a scare: a re-check on 24 Nov failed on
 latency alone (p99 221.33 ms) while 7,000 passed, which briefly
@@ -26,7 +38,9 @@ Four 20 x 8,000 runs also failed catastrophically in that same
 unstable window and then passed again in the identical config.
 See REPORT.md §4.5 and §4.8.
 
-What "systematic fail at the loopback limit" means: the 20 x 10,000 run fails the same way every time, and the failure is in the macOS kernel's loopback path carrying 10,000 local viewers, not in this server's code. The code limit is higher than the machine's loopback path allows on one Mac. A real deployment with viewers on real networks does not hit this wall the same way.
+The 20 x 10,000 failure is attributed in the source report to the macOS
+loopback path. It does not establish a code capacity ceiling or show how a
+real-network deployment would perform.
 
 ## [PLACEHOLDER] 10 publishers x 6,000 viewers
 

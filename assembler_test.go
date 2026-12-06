@@ -86,6 +86,72 @@ func TestVideoFrameAssemblerSequenceWraparoundReordered(t *testing.T) {
 	}
 }
 
+func TestVideoFrameAssemblerCompletesMultiPacketFrameAfterMissingPacketArrives(t *testing.T) {
+	assembler := &videoFrameAssembler{
+		frameBoundaryKnown:     true,
+		nextFrameFirstSequence: 300,
+	}
+	push := func(sequence uint16, timestamp uint32, marker bool) []uint64 {
+		t.Helper()
+		return assembler.push(&rtp.Packet{Header: rtp.Header{
+			SequenceNumber: sequence,
+			Timestamp:      timestamp,
+			Marker:         marker,
+		}})
+	}
+
+	if got := push(300, 1000, false); len(got) != 0 {
+		t.Fatalf("single-slice frame completed before its marker: %v", got)
+	}
+	if got := push(301, 1000, true); len(got) != 1 || got[0] != 1000 {
+		t.Fatalf("single-slice frame completion = %v, want [1000]", got)
+	}
+
+	if got := push(302, 2000, false); len(got) != 0 {
+		t.Fatalf("multi-packet frame completed before its marker: %v", got)
+	}
+	if got := push(304, 2000, true); len(got) != 0 {
+		t.Fatalf("frame with missing sequence completed: %v", got)
+	}
+	if got := push(303, 2000, false); len(got) != 1 || got[0] != 2000 {
+		t.Fatalf("frame completion after missing packet arrived = %v, want [2000]", got)
+	}
+	if got := push(304, 2000, true); len(got) != 0 {
+		t.Fatalf("duplicate marker completed frame twice: %v", got)
+	}
+}
+
+func TestVideoFrameAssemblerKeepsSameTimestampSlicesInOnePicture(t *testing.T) {
+	assembler := &videoFrameAssembler{
+		frameBoundaryKnown:     true,
+		nextFrameFirstSequence: 10,
+	}
+	push := func(sequence uint16, timestamp uint32, marker bool, nal byte) []uint64 {
+		t.Helper()
+		return assembler.push(&rtp.Packet{
+			Header: rtp.Header{
+				SequenceNumber: sequence,
+				Timestamp:      timestamp,
+				Marker:         marker,
+			},
+			Payload: []byte{nal},
+		})
+	}
+
+	if got := push(10, 90000, false, 0x65); len(got) != 0 {
+		t.Fatalf("first IDR slice completed picture early: %v", got)
+	}
+	if got := push(11, 90000, true, 0x65); len(got) != 1 || got[0] != 90000 {
+		t.Fatalf("two-slice IDR picture = %v, want [90000]", got)
+	}
+	if got := push(12, 93000, false, 0x41); len(got) != 0 {
+		t.Fatalf("first delta slice completed picture early: %v", got)
+	}
+	if got := push(13, 93000, true, 0x41); len(got) != 1 || got[0] != 93000 {
+		t.Fatalf("two-slice delta picture = %v, want [93000]", got)
+	}
+}
+
 // --- Job 3.5: randomized reorder / duplicate property tests ------------
 
 type assemblerPacket struct {

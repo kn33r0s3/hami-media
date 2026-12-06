@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pion/webrtc/v4"
 )
 
 // 14.1: metrics per room/participant/track.
@@ -177,7 +179,7 @@ func TestClusterDConfigValidationNamesField(t *testing.T) {
 // 14.4 HTTP-level check: the real /health handler on the remote
 // SFU server must return 503 when a dependency fails.
 func TestClusterDHealthHandlerReportsNotReady(t *testing.T) {
-	server := &m7hRemoteSFUServer{}
+	server := newReadyHealthTestServer(t)
 	call := func() (int, string) {
 		req := httptest.NewRequest(http.MethodGet, "/health", nil)
 		req.Header.Set("Authorization", "Bearer test-token")
@@ -199,6 +201,56 @@ func TestClusterDHealthHandlerReportsNotReady(t *testing.T) {
 		t.Fatalf("failing dep: /health body %s, want not_ready naming turn", body)
 	}
 	clusterDResetReadiness()
+}
+
+func TestBrowserServeHealthChecksRuntimeReadiness(t *testing.T) {
+	clusterDResetReadiness()
+	server := newReadyHealthTestServer(t)
+	mux := newBrowserServeMux(server, newServeState(), server.auth, false)
+	call := func(method string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		mux.ServeHTTP(recorder, httptest.NewRequest(method, "/health", nil))
+		return recorder
+	}
+	if recorder := call(http.MethodGet); recorder.Code != http.StatusOK ||
+		!strings.Contains(recorder.Body.String(), `"status":"ready"`) {
+		t.Fatalf("healthy serve endpoint: HTTP %d %s", recorder.Code, recorder.Body.String())
+	}
+	if recorder := call(http.MethodPost); recorder.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /health = HTTP %d, want 405", recorder.Code)
+	}
+
+	unavailable := &m7hRemoteSFUServer{
+		auth:        server.auth,
+		apis:        server.apis,
+		rooms:       newRoomManager(),
+		defaultRoom: "missing-room",
+	}
+	unavailableMux := newBrowserServeMux(unavailable, newServeState(), unavailable.auth, false)
+	recorder := httptest.NewRecorder()
+	unavailableMux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if recorder.Code != http.StatusServiceUnavailable ||
+		!strings.Contains(recorder.Body.String(), `"room_runtime"`) {
+		t.Fatalf("unavailable serve endpoint: HTTP %d %s, want 503 naming room_runtime", recorder.Code, recorder.Body.String())
+	}
+	clusterDResetReadiness()
+}
+
+func newReadyHealthTestServer(t *testing.T) *m7hRemoteSFUServer {
+	t.Helper()
+	verifier, err := newSFUAuthVerifier([]byte(testSFUAuthKey), "health-room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &m7hRemoteSFUServer{auth: verifier, router: &sfuRouter{}}
+	rooms := newRoomManager()
+	rooms.rooms["health-room"] = &room{Name: "health-room", runtime: runtime}
+	return &m7hRemoteSFUServer{
+		auth:        verifier,
+		apis:        []*webrtc.API{webrtc.NewAPI()},
+		rooms:       rooms,
+		defaultRoom: "health-room",
+	}
 }
 
 func TestClusterDHealthStatusShape(t *testing.T) {

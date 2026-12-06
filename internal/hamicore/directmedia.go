@@ -249,10 +249,11 @@ type directMediaSFUViewer struct {
 		RTPDatagramBytesReceived uint64 `json:"rtp_datagram_bytes_received"`
 	} `json:"rtp_received"`
 	RTPForwarding struct {
-		SourcePacketsRead uint64 `json:"source_packets_read"`
-		WriteSucceeded    uint64 `json:"write_succeeded"`
-		WriteErrors       uint64 `json:"write_errors"`
-		QueueDropped      uint64 `json:"queue_dropped"`
+		TrackSourcePacketsRead uint64 `json:"track_source_packets_read"`
+		FanoutConsidered       uint64 `json:"fanout_considered"`
+		WriteSucceeded         uint64 `json:"write_succeeded"`
+		WriteErrors            uint64 `json:"write_errors"`
+		QueueDropped           uint64 `json:"queue_dropped"`
 	} `json:"rtp_forwarding"`
 	PeerConnection             string `json:"peer_connection_state"`
 	OnlyRequestedTrackReceived bool   `json:"only_requested_track_received"`
@@ -292,7 +293,7 @@ type directMediaSFUTrial struct {
 	SourcePacketsExpected    uint64                       `json:"source_packets_expected"`
 	ApplicationPayloadBytes  uint64                       `json:"application_payload_bytes"`
 	ApplicationRTPBytes      uint64                       `json:"application_rtp_bytes"`
-	SourcePacketsRead        uint64                       `json:"source_packets_read"`
+	TrackSourcePacketsRead   uint64                       `json:"track_source_packets_read"`
 	SourcePacketCountMatches bool                         `json:"source_packet_count_matches"`
 	ViewerPackets            uint64                       `json:"viewer_packets"`
 	ViewerDecodedFrames      string                       `json:"viewer_decoded_frames_status"`
@@ -2285,11 +2286,11 @@ sfuDone:
 		result.ApplicationPayloadBytes += viewer.Received.BytesReceived
 		result.ApplicationRTPBytes += viewer.Received.RTPDatagramBytesReceived
 		result.ViewerPackets += viewer.Received.PacketsReceived
-		if result.SourcePacketsRead == 0 {
-			result.SourcePacketsRead = viewer.RTPForwarding.SourcePacketsRead
+		if result.TrackSourcePacketsRead == 0 {
+			result.TrackSourcePacketsRead = viewer.RTPForwarding.TrackSourcePacketsRead
 		}
 	}
-	result.SourcePacketCountMatches = result.SourcePacketsRead == publisher.Packets
+	result.SourcePacketCountMatches = result.TrackSourcePacketsRead == publisher.Packets
 	if result.Status == "" {
 		result.Status = "completed"
 	}
@@ -2320,13 +2321,14 @@ func directMediaBoundedSFUQualityPass(
 		expectedFrames == 0 || result.VideoFramesSent != expectedFrames ||
 		result.MediaDurationMS <= 0 || len(result.Viewers) != trial.ReceiverCount ||
 		!trial.SourcePacketCountMatches || trial.SourcePacketsExpected != expectedPackets ||
-		trial.SourcePacketsRead != expectedPackets {
+		trial.TrackSourcePacketsRead != expectedPackets {
 		return false
 	}
 	for _, viewer := range result.Viewers {
 		if !viewer.OnlyRequestedTrackReceived || viewer.PeerConnection != "connected" ||
 			viewer.Received.PacketsReceived != expectedPackets ||
-			viewer.RTPForwarding.SourcePacketsRead != expectedPackets ||
+			viewer.RTPForwarding.TrackSourcePacketsRead != expectedPackets ||
+			viewer.RTPForwarding.FanoutConsidered != expectedPackets ||
 			viewer.RTPForwarding.WriteSucceeded != expectedPackets ||
 			viewer.RTPForwarding.WriteErrors != 0 || viewer.RTPForwarding.QueueDropped != 0 ||
 			viewer.Latency == nil || viewer.Latency.Frames != expectedFrames ||
@@ -2624,7 +2626,7 @@ func addCoreDirectMediaPathway(model *coreMachineModel, cycle directMediaCycle, 
 			coreEntity{ID: sfuArmID, Kind: "matched_sfu_experiment", Status: sfuStatus, Attributes: map[string]string{
 				"receiver_count":               strconv.Itoa(trial.SFU.ReceiverCount),
 				"source_packets_expected":      strconv.FormatUint(trial.SFU.SourcePacketsExpected, 10),
-				"source_packets_read":          strconv.FormatUint(trial.SFU.SourcePacketsRead, 10),
+				"track_source_packets_read":    strconv.FormatUint(trial.SFU.TrackSourcePacketsRead, 10),
 				"source_packet_count_matches":  strconv.FormatBool(trial.SFU.SourcePacketCountMatches),
 				"interface_output_delta_bytes": strconv.FormatUint(trial.SFU.InterfaceOutputDelta, 10),
 				"endpoint":                     "not captured by this pathway model",
@@ -2671,7 +2673,7 @@ func addCoreDirectMediaPathway(model *coreMachineModel, cycle directMediaCycle, 
 			"Do not infer Wi-Fi or physical-radio behavior from loopback or interface byte counters.")
 		if trial.SFU.Status != "" {
 			addRelation("hami-media", "runs_matched_sfu_arm", sfuArmID, "application", "Core-managed matched SFU trial",
-				fmt.Sprintf("Matched SFU arm status was %s; source packets read=%d/%d.", trial.SFU.Status, trial.SFU.SourcePacketsRead, trial.SFU.SourcePacketsExpected), "DIRECTLY_OBSERVED", 1,
+				fmt.Sprintf("Matched SFU arm status was %s; track source packets read=%d/%d.", trial.SFU.Status, trial.SFU.TrackSourcePacketsRead, trial.SFU.SourcePacketsExpected), "DIRECTLY_OBSERVED", 1,
 				"SFU network endpoint and per-flow physical-layer path were not captured.")
 		}
 		if trial.SFU.ProcessUsage != nil {

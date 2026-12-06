@@ -6,9 +6,8 @@
 // the generic fail-closed gate used at startup for ANY required
 // secret, with the fail-closed path tested.
 //
-// 8.9: TLS settings for signaling. The SFU's signaling server is
-// plain HTTP in main.go and must sit behind TLS (auth.go header). This
-// file implements TLS for the signaling server itself:
+// 8.9: TLS settings for signaling. The serve mode supports direct TLS
+// for remote listeners; plaintext is restricted to loopback.
 // signalingTLSConfig loads cert/key and forces TLS 1.2 minimum with
 // no weak ciphersuites, and startSignalingTLSListener is the wiring
 // point. A TLS scan is NOT claimed: no scan was run (there is no
@@ -134,6 +133,27 @@ func startSignalingTLSListener(addr string, cfg *tls.Config) (net.Listener, erro
 		return nil, fmt.Errorf("listen signaling TLS %s: %w", addr, err)
 	}
 	return listener, nil
+}
+
+// configureSignalingListener applies TLS when configured and refuses
+// plaintext listeners bound beyond loopback.
+func configureSignalingListener(listener net.Listener, cfg *tls.Config) (net.Listener, error) {
+	if listener == nil {
+		return nil, errors.New("signaling listener is required")
+	}
+	if cfg == nil {
+		if !isLoopbackListener(listener.Addr()) {
+			return nil, errors.New("remote serve listeners require TLS; configure -serve-tls-cert and -serve-tls-key or bind to loopback")
+		}
+		return listener, nil
+	}
+	if cfg.MinVersion < tls.VersionTLS12 {
+		return nil, errors.New("signaling TLS minimum version must be TLS 1.2 or higher")
+	}
+	if len(cfg.Certificates) == 0 && cfg.GetCertificate == nil && cfg.GetConfigForClient == nil {
+		return nil, errors.New("signaling TLS config must provide a certificate")
+	}
+	return tls.NewListener(listener, cfg.Clone()), nil
 }
 
 // serveSignalingOverTLS serves handler on a TLS listener (test helper;

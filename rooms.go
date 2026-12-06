@@ -219,6 +219,30 @@ func (m *roomManager) getRoom(name string) (*room, bool) {
 	return r, ok
 }
 
+func (m *roomManager) readinessError(defaultRoom string) error {
+	if m == nil {
+		return errors.New("room manager is unavailable")
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.closing {
+		return errors.New("room manager is closing")
+	}
+	r, ok := m.rooms[defaultRoom]
+	if !ok {
+		return fmt.Errorf("default room %q is unavailable", defaultRoom)
+	}
+	r.lifecycleMu.Lock()
+	defer r.lifecycleMu.Unlock()
+	if r.closing {
+		return fmt.Errorf("default room %q is closing", defaultRoom)
+	}
+	if r.runtime == nil || r.runtime.router == nil || r.runtime.auth == nil {
+		return fmt.Errorf("default room %q media runtime is unavailable", defaultRoom)
+	}
+	return nil
+}
+
 // listRooms returns room names in creation order (map order is not
 // stable; callers sort if they need determinism).
 func (m *roomManager) listRooms() []string {

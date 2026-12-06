@@ -1,9 +1,10 @@
 # Architecture
 
-Status: written 25 Nov 2026 for job 17.3. Reviewed against the
-current tree (`main.go` sha
-`9b253fafc2a73a251101fd4435c98ec2c6e17b0f07d94594b6d918b2294fd19a`).
-Independent review (by someone who did not write it) is still owed.
+Status: written 25 Nov 2026 for job 17.3 against the then-current source
+snapshot. The job 2.1 row was re-checked against the current worktree on
+5 Dec 2026; the remaining component descriptions and line counts have not
+been comprehensively re-audited. A full independent architecture review is
+still owed.
 
 ## What hami-media is
 
@@ -18,14 +19,15 @@ cloud service is needed. H.264 only; Opus audio on the audio rung.
 |---|---|---|
 | Proof harness / CLI | `main.go` (15,604 lines) | All run modes (`pair`, `sfu`, `sfu-single`, `sfu-cascade`, `m7h`, `m9h`, `audio-rung1`, `m7h-sfu`, `turn-server`, `mint-token`, `capacity`); flag parsing; host preflight + watchdog; heap budget |
 | Router | `main.go` (`sfuRouter`, track registry) | Holds publishers/tracks; fans publisher packets into bounded subscriber queues. Track keys include publisher, track, and RID/layer. |
-| Publisher / viewer clients | `main.go` (Pion peer connections) | WebRTC peer connections to the router; SRTP replay protection is currently OFF in three places (job 2.1, open) |
+| Publisher / viewer clients | `main.go` (Pion peer connections) | WebRTC peer connections to the router; Pion's default SRTP replay protection is enabled. The current regression test accepts a late in-window packet and rejects a duplicate (job 2.1). |
 | Frame assembler | `main.go` (`videoFrameAssembler`) | Reassembles RTP packets into frames; completes late frames on retransmit arrival (FIX 31); requires a known start boundary |
 | Retransmit / NACK | `main.go` (`rememberPacket`, packet cache, NACK workers) | Caches every layer incl. delta packets in the retransmit window (FIX 31); per-viewer NACK work is bounded and fairly scheduled, with upstream claims committed only after successful RTCP writes |
 | Subscriber queues | `main.go` (`sfuSubscription`, `enqueueRTP`) | Each viewer has bounded RTP and NACK work queues and an independent writer worker. Queues share immutable headerless source packets; packets with mutable CSRC/extension state receive pooled header-isolated copies. |
 | Adaptive simulcast | `main.go` + `adaptation.go` | For recognized H.264 RIDs, viewer REMB feedback selects among registered source layers. A per-viewer controller applies hysteresis, switches at an IDR boundary, and translates sequence/timestamp spaces and NACK routes. |
 | Audio mixer | `main.go` (`startAudioRTPMixer`) | In-process Opus mixing for the audio rung |
-| Auth | `auth.go` | HMAC-SHA256 join tokens (room, identity, roles, expiry); key >= 32 bytes from file (0600) or env; never logged. DONE (job 8.2) |
+| Auth | `auth.go`, `admin.go` | HMAC-SHA256 join tokens (room, identity, roles, expiry); key >= 32 bytes from file (0600) or env; bounded process-local hashed revocations for future requests. No revocation persistence or active-peer disconnect. |
 | Room manager | `rooms.go`, `room_runtime.go` | Concurrent room registry, per-room media runtimes, lifecycle leases, and process-wide publisher/subscriber admission. |
+| Browser signaling / events | `serve.go`, `sfu_mux.go` | Browser-facing signaling, authenticated room APIs, and per-room SSE events; SSE connections are capped at 128 per room and 1,024 per process. |
 | TURN | `turn.go` | Built-in TURN server with time-limited credentials; password file 0600-checked |
 | Capacity detector | `capacity.go` + `platform_*.go` | Reads the device (cores, RAM, swap, disk, NICs) and recommends max publishers/viewers from measured anchors, scaled down for weaker machines |
 | Metrics | `main.go` (`/metrics`) | Prometheus `hami_sfu_rtp_*` metrics; loopback-only endpoint |
@@ -82,12 +84,17 @@ advantage. Those experiments remain gated by the host admission rule.
 - **Serve mode** (`m7h-sfu`): the long-lived server. Adopts an
   inherited TCP listener on fd 3 (systemd socket activation) and
   reads its bearer token on fd 4. See `docs/systemd-install-17.2.md`.
+- **Browser `serve` mode**: accepts SIGINT/SIGTERM, attempts a five-second
+  HTTP drain, force-closes connections if the deadline expires, then closes
+  room runtimes and ICE muxes. Shutdown and cleanup errors are returned.
 - **Helpers**: `capacity` (print detected limits),
   `mint-token` (mint a join token), `turn-server` (standalone TURN).
 
 ## What is NOT in this architecture (open jobs)
 
-- No multi-node (§11), no packager (§13.1), no supported SDKs (§10), no public
-  signaling API or wired request-rate middleware (8.5), no fuzz
-  targets (8.6). The M7-H signaling routes are internal loopback
-  endpoints only. See `docs/known-limitations.md`.
+- No multi-node (§11), no packager (§13.1), and no stable supported SDK
+  commitment (§10). Early Go/Node backend packages and an experimental
+  browser package now exist; the browser signaling API is available through
+  `serve`, while M7-H harness routes remain internal. Per-endpoint request
+  throttles exist, but there is no general request-rate middleware (8.5) or
+  fuzz-target suite (8.6). See `docs/known-limitations.md`.

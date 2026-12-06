@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -257,6 +258,16 @@ func clusterDHealthStatus() (status string, code int) {
 		return "ready", 200
 	}
 	return "not_ready", 503
+}
+
+func clusterDServerHealthStatus(server *m7hRemoteSFUServer) (status string, code int, failing []string) {
+	failing = append(failing, clusterDHealthFailing()...)
+	failing = append(failing, server.readinessFailures()...)
+	sort.Strings(failing)
+	if len(failing) == 0 {
+		return "ready", http.StatusOK, nil
+	}
+	return "not_ready", http.StatusServiceUnavailable, failing
 }
 
 // clusterDHealthFailing lists the failing dependency names for the

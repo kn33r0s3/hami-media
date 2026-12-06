@@ -142,21 +142,18 @@ They do not describe the browser `serve` defaults. See
 
 ## Use it in your own code
 
-Today hami-media is a program you run, not a library you import. The
-server-facing browser pages are examples, not a supported client SDK. You can:
+The initial Go backend client is importable as
+`github.com/kn33r0s3/hami-media/sdk/go/hami`. It creates and deletes rooms,
+issues Hami-compatible room/role/subject tokens, supports token revocation,
+and reads health and aggregate statistics. Run the
+[Go SDK quickstart](examples/go-sdk-quickstart/) to provision a room and open
+the built-in browser publisher and viewer.
 
-1. **Run the browser `serve` mode** for the built-in loopback demo. See the
-   [browser quickstart](docs/setup.md#first-browser-stream-loopback).
-2. **Use the internal M7-H signaling API only for its proof harness.** It is
-   not a supported public SDK or integration gateway; the browser `serve` mode
-   has a separate HMAC-token contract. See [API and auth](docs/api-auth.md).
-3. **Run the optional TURN relay.** Its real-NAT browser path remains
-   unverified; see [TURN](docs/turn.md).
-
-JavaScript/TypeScript, Kotlin/Java, Swift, Dart, and React Native
-client SDKs are not supported or implemented.
-
-Splitting the server core into an importable Go package is planned work. It is listed under [Known limits](#known-limits).
+An initial Node.js backend package is in [`sdk/node/`](sdk/node/README.md).
+The browser ESM client in [`sdk/web/`](sdk/web/README.md) remains experimental;
+the example pages are not yet a production browser SDK commitment. These
+backend clients call the existing `serve` API and do not embed the SFU.
+There are no iOS, Android, Kotlin, Swift, Dart, or React Native SDKs.
 
 ## What it is built on
 
@@ -184,7 +181,7 @@ Splitting the server core into an importable Go package is planned work. It is l
 
 ## Known limits
 
-- **No library package yet.** The server core is one `package main`. A split into an importable package with a thin command is the next structural job. It was left out of this release on purpose: a second change to the same files is landing now, and the split must be done against the finished files, not a snapshot.
+- **No in-process server library.** The Go backend client is importable, but it manages a running `serve` process over HTTP; it does not embed Hami's SFU. Splitting the server core out of `package main` remains separate structural work.
 - **The detector only knows what was measured.** Its recommendation comes from the anchor table (20 x 5,000, 20 x 6,000, 20 x 7,000, 20 x 7,200, 20 x 7,500 and 20 x 8,000 passed; 20 x 10,000 failed at the Mac loopback wall). A pending 10 x 6,000 row is not used until its measurement lands. See [docs/capacity.md](docs/capacity.md).
 - **Production multi-room capacity is unknown.** Room isolation has
   synthetic-browser coverage and one bounded local Pion overload test, but
