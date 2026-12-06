@@ -28,6 +28,9 @@
         if (self.onError) self.onError(error);
       });
     };
+    // A receiving participant may never call offer(); subscribe to room
+    // signaling immediately so incoming offers can be answered.
+    this._ensureEvents();
   }
 
   HamiDirectPeer.prototype._ensureEvents = function () {
