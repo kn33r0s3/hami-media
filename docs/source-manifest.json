@@ -220,7 +220,7 @@
     "outputs/packager.go": "386a57deca46a210367cc5bf6e9cef45ba494db644306c1f70dd638f68ce6fb8",
     "outputs/packager_test.go": "163f2640f4a88cf08a213843f9b88cf958be60ac05f7326baf0089512dd17496",
     "peer_signal.go": "4848fbdf613f6be2eb5214f848eb49313bc88504f67cabbcc0e9a63016dbb8c0",
-    "peer_signal_test.go": "6605130795d5a5f32d5a78d15331335c047ad11e5d278bfdd0eb06e04e33d76a",
+    "peer_signal_test.go": "9de5e3f9c89299b361801a2823a3d71bac0792a64b83e69aa0a9646168cfe99e",
     "perpacketlocks_test.go": "1448bc12e34c3d0b47798ebc4748170073bdcf518f7dfe64190054211980e6a6",
     "pion_config_ab_test.go": "c975ad04585f45f3b6c46268bc76e094b5ea0e59f96e1386c1fe4000c6a04cc2",
     "platform_darwin.go": "25a03e7602959adca2b3f4a303311510d751031efb71c71a893bdab7fb3c3187",

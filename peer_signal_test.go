@@ -268,3 +268,34 @@ func TestPeerSignalDeliverySafeDuringSSEUnsubscribe(t *testing.T) {
 		t.Fatal("unsubscribed viewer remained present")
 	}
 }
+
+func TestPeerSignalDeliverySafeDuringRoomClose(t *testing.T) {
+	state := newServeState()
+	broker := state.broker("room")
+	channel := broker.subscribe()
+	state.addPeerPresence("room", "viewer", channel)
+	event := sseEvent{
+		Type: "peer-signal",
+		Data: servePeerSignalEvent{
+			From: "publisher", To: "viewer", SignalID: "close-race", Kind: "offer", SDP: "v=0",
+		},
+	}
+
+	var group sync.WaitGroup
+	group.Add(2)
+	go func() {
+		defer group.Done()
+		for i := 0; i < 32; i++ {
+			state.deliverPeerSignal("room", "viewer", event)
+		}
+	}()
+	go func() {
+		defer group.Done()
+		state.closeRoom("room")
+	}()
+	group.Wait()
+
+	if state.hasPeerPresence("room", "viewer") {
+		t.Fatal("room shutdown left peer presence registered")
+	}
+}
