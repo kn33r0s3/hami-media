@@ -48,8 +48,6 @@ jobs:
           if [ -n "$(gofmt -l .)" ]; then
             echo "unformatted Go files:"
             gofmt -l .
-            echo "gofmt diff:"
-            gofmt -d .
             exit 1
           fi
       - name: go vet

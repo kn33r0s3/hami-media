@@ -132,11 +132,11 @@ type serveMemberKey struct {
 	id   string
 }
 
-type servePeerPresence struct { canRelay bool }
+type servePeerPresence struct{ canRelay bool }
 
 type servePeerSummary struct {
-	ID string `json:"id"`
-	CanRelay bool `json:"can_relay"`
+	ID       string `json:"id"`
+	CanRelay bool   `json:"can_relay"`
 }
 
 type serveMember struct {
@@ -265,9 +265,16 @@ func (s *serveState) closeRoom(room string) {
 }
 
 func (s *serveState) addPeerPresence(room, identity string, channel chan sseEvent, roles []string) {
-	if identity == "" || channel == nil { return }
+	if identity == "" || channel == nil {
+		return
+	}
 	canRelay := false
-	for _, role := range roles { if role == sfuTokenRoleRelay { canRelay = true; break } }
+	for _, role := range roles {
+		if role == sfuTokenRoleRelay {
+			canRelay = true
+			break
+		}
+	}
 	s.mu.Lock()
 	key := serveMemberKey{room: room, id: identity}
 	channels := s.peerPresence[key]
@@ -305,9 +312,16 @@ func (s *serveState) listPeerPresence(room string) []servePeerSummary {
 	defer s.mu.Unlock()
 	peers := make([]servePeerSummary, 0)
 	for key, connections := range s.peerPresence {
-		if key.room != room || len(connections) == 0 { continue }
+		if key.room != room || len(connections) == 0 {
+			continue
+		}
 		peer := servePeerSummary{ID: key.id}
-		for _, connection := range connections { if connection.canRelay { peer.CanRelay = true; break } }
+		for _, connection := range connections {
+			if connection.canRelay {
+				peer.CanRelay = true
+				break
+			}
+		}
 		peers = append(peers, peer)
 	}
 	sort.Slice(peers, func(i, j int) bool { return peers[i].ID < peers[j].ID })

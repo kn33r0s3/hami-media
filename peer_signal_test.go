@@ -319,22 +319,30 @@ func TestServeHandlePeerListRequiresSubscribeAndReturnsRelayMetadata(t *testing.
 	state.addPeerPresence(verifier.room, "relay-1", make(chan sseEvent, 1), []string{sfuTokenRoleRelay, sfuTokenRoleSubscribe})
 	state.addPeerPresence(verifier.room, "viewer-1", make(chan sseEvent, 1), []string{sfuTokenRoleSubscribe})
 	token, err := mintBrowserSFUTokenForRoom(verifier, verifier.room, "viewer-1", sfuTokenRoleSubscribe, browserTokenDefaultTTL)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	request := httptest.NewRequest(http.MethodGet, "/rooms/"+verifier.room+"/peers?token="+token, nil)
 	response := httptest.NewRecorder()
 	serveHandlePeerList(response, request, server, state, verifier.room)
-	if response.Code != http.StatusOK { t.Fatalf("status = %d: %s", response.Code, response.Body.String()) }
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+	}
 	var payload struct {
-		Self string `json:"self"`
+		Self  string             `json:"self"`
 		Peers []servePeerSummary `json:"peers"`
 	}
-	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil { t.Fatal(err) }
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
 	if payload.Self != "viewer-1" || len(payload.Peers) != 2 || !payload.Peers[0].CanRelay {
 		t.Fatalf("unexpected peer response: %+v", payload)
 	}
 	bad := httptest.NewRecorder()
 	serveHandlePeerList(bad, httptest.NewRequest(http.MethodGet, "/rooms/"+verifier.room+"/peers?token=bad", nil), server, state, verifier.room)
-	if bad.Code != http.StatusUnauthorized { t.Fatalf("bad token status = %d", bad.Code) }
+	if bad.Code != http.StatusUnauthorized {
+		t.Fatalf("bad token status = %d", bad.Code)
+	}
 }
 
 func TestServePeerSignalAcceptsRelayRoleButRejectsSubscribeOnlyOffer(t *testing.T) {
@@ -346,17 +354,25 @@ func TestServePeerSignalAcceptsRelayRoleButRejectsSubscribeOnlyOffer(t *testing.
 	defer broker.unsubscribe(target)
 	state.addPeerPresence(verifier.room, "viewer-1", target, []string{sfuTokenRoleSubscribe})
 	relayToken, err := mintBrowserSFUTokenForRoom(verifier, verifier.room, "relay-1", sfuTokenRoleRelay, browserTokenDefaultTTL)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	body, _ := json.Marshal(servePeerSignalRequest{Token: relayToken, To: "viewer-1", SignalID: "relay-offer", Kind: "offer", SDP: "v=0\\r\\n"})
 	request := httptest.NewRequest(http.MethodPost, "/rooms/"+verifier.room+"/peer-signal", strings.NewReader(string(body)))
 	response := httptest.NewRecorder()
 	serveHandlePeerSignal(response, request, server, state, verifier.room)
-	if response.Code != http.StatusAccepted { t.Fatalf("relay offer status = %d: %s", response.Code, response.Body.String()) }
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("relay offer status = %d: %s", response.Code, response.Body.String())
+	}
 	subscribeToken, err := mintBrowserSFUTokenForRoom(verifier, verifier.room, "viewer-2", sfuTokenRoleSubscribe, browserTokenDefaultTTL)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	body, _ = json.Marshal(servePeerSignalRequest{Token: subscribeToken, To: "viewer-1", SignalID: "viewer-offer", Kind: "offer", SDP: "v=0\\r\\n"})
 	request = httptest.NewRequest(http.MethodPost, "/rooms/"+verifier.room+"/peer-signal", strings.NewReader(string(body)))
 	response = httptest.NewRecorder()
 	serveHandlePeerSignal(response, request, server, state, verifier.room)
-	if response.Code != http.StatusUnauthorized { t.Fatalf("subscribe-only offer status = %d", response.Code) }
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("subscribe-only offer status = %d", response.Code)
+	}
 }
