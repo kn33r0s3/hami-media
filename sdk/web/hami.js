@@ -374,6 +374,10 @@
     if (kind !== 'offer' && kind !== 'answer') {
       throw HamiError('INVALID_SIGNAL', 'kind must be offer or answer');
     }
+    var requiredRole = kind === 'offer' ? 'publish' : 'subscribe';
+    if (!this.hasRole(requiredRole)) {
+      throw HamiError('AUTH_ERROR', 'token does not grant ' + requiredRole + ' permission for peer signaling');
+    }
     if (typeof sdp !== 'string' || !sdp || sdp.length > 48 * 1024) {
       throw HamiError('INVALID_SIGNAL', 'SDP is empty or exceeds 48 KiB');
     }
@@ -384,6 +388,14 @@
       kind: kind,
       sdp: sdp
     });
+  };
+
+  // hasRole checks the signed token's declared role claims. The server
+  // independently verifies these permissions; this is an early client guard.
+  HamiClient.prototype.hasRole = function (role) {
+    if (typeof role !== 'string' || !role) return false;
+    var claims = decodeTokenClaims(this.token);
+    return Boolean(claims && Array.isArray(claims.roles) && claims.roles.indexOf(role) >= 0);
   };
 
   // Return the validated ICE configuration derived from this participant's token.
