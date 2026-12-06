@@ -2,7 +2,7 @@
   "files": {
     ".devcontainer/devcontainer.json": "61e9d418d100ed6bdd12612146d62335d3a625712b4b14f821b0bf8e1a3c58bb",
     ".githooks/pre-commit": "64b152b8d6a0f500d11b60fee8492181eb807ec440a9d4891affe0279296773a",
-    ".github/workflows/ci.yml": "f17064a2a51581b4b1bbf39ad658adf0ae0bc951affe07a977af5a223cf765a1",
+    ".github/workflows/ci.yml": "7bacacc13b8c55ae16cdcf0df4041998504f9821a70f6ed98b347f1ab38d2d7e",
     ".gitignore": "836f16cf34631eab45a8bb3239e209aa428cf4e759064cf19f6e26c58f5573e4",
     "CHANGELOG.md": "57270fb23fea5a25573d4c539e5dfcb13a33b9fe5b80be1f08d00d0a7c0b588d",
     "CONTRIBUTING.md": "596189c0672bdf9fe101b17fc018c1420b8eb75a8da9a242722f4807225b4fa0",
@@ -316,6 +316,5 @@
     "turn.go": "0e143bce521aadb978577a27bdfef418517355347595f9a112ad021ca30dbd4d",
     "turn_test.go": "966e3b7adf4c4241433b176602f2756ef6fd2381a2d2aa97e4bad50b2faf1e1f",
     "whip.go": "5a27708390c6271ca4f7458dec58400858c0f760e52714f3b4cc9cdfa0d88c61"
-  },
-  "schema": "hami-media-source-manifest/v1"
+  }
 }
