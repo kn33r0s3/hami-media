@@ -165,22 +165,29 @@ func TestServeStatePeerPresenceIsReferenceCounted(t *testing.T) {
 
 func TestServeStatePeerSignalFailsWhenAllTargetQueuesAreFull(t *testing.T) {
 	state := newServeState()
-	channel := make(chan sseEvent, 1)
-	channel <- sseEvent{Type: "occupied"}
+	broker := state.broker("room")
+	channel := broker.subscribe()
+	defer broker.unsubscribe(channel)
+	for i := 0; i < cap(channel); i++ {
+		channel <- sseEvent{Type: "occupied"}
+	}
 	state.addPeerPresence("room", "peer", channel)
 	event := sseEvent{Type: "peer-signal", Data: servePeerSignalEvent{From: "sender", To: "peer", SignalID: "s1", Kind: "offer", SDP: "v=0"}}
 	if state.deliverPeerSignal("room", "peer", event) {
 		t.Fatal("delivery should fail when the only target queue is full")
 	}
-	if len(channel) != 1 {
-		t.Fatalf("queue length = %d, want 1", len(channel))
+	if len(channel) != cap(channel) {
+		t.Fatalf("queue length = %d, want full capacity %d", len(channel), cap(channel))
 	}
 }
 
 func TestServeStatePeerSignalTargetsOnlyIntendedIdentity(t *testing.T) {
 	state := newServeState()
-	target := make(chan sseEvent, 1)
-	other := make(chan sseEvent, 1)
+	broker := state.broker("room")
+	target := broker.subscribe()
+	other := broker.subscribe()
+	defer broker.unsubscribe(target)
+	defer broker.unsubscribe(other)
 	state.addPeerPresence("room", "target", target)
 	state.addPeerPresence("room", "other", other)
 	event := sseEvent{Type: "peer-signal", Data: servePeerSignalEvent{From: "sender", To: "target", SignalID: "s1", Kind: "offer", SDP: "v=0"}}
