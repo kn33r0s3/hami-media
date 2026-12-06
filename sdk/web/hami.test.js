@@ -113,3 +113,50 @@ test('switchLayer leaves the old subscription and renegotiates the selected RID'
   assert.equal(posts[2].body.switching, true);
   assert.equal(result.layer, 'middle');
 });
+
+test('sendPeerSignal uses authenticated room-scoped rendezvous', async () => {
+  const posts = [];
+  const { client } = newClient();
+  client._post = async (path, body) => {
+    posts.push({ path, body });
+    return { accepted: body.signal_id };
+  };
+
+  const result = await client.sendPeerSignal('viewer-1', 'signal-123', 'offer', 'v=0\\r\\n');
+
+  assert.equal(result.accepted, 'signal-123');
+  assert.equal(posts[0].path, '/rooms/test-room/peer-signal');
+  assert.deepEqual(posts[0].body, {
+    token: 'test-token',
+    to: 'viewer-1',
+    signal_id: 'signal-123',
+    kind: 'offer',
+    sdp: 'v=0\\r\\n'
+  });
+});
+
+test('sendPeerSignal rejects invalid targets and oversized SDP', async () => {
+  const client = newClient().client;
+  await assert.rejects(client.sendPeerSignal('', 'signal-1', 'offer', 'v=0'), error => error.code === 'INVALID_SIGNAL');
+  await assert.rejects(client.sendPeerSignal('viewer-1', 'signal-1', 'candidate', 'candidate'), error => error.code === 'INVALID_SIGNAL');
+  await assert.rejects(client.sendPeerSignal('viewer-1', 'signal-1', 'offer', 'x'.repeat(48 * 1024 + 1)), error => error.code === 'INVALID_SIGNAL');
+});
+
+test('getRTCConfiguration uses token-provided TURN credentials when present', () => {
+  const tokenPayload = Buffer.from(JSON.stringify({
+    room: 'test-room', roles: ['subscribe'], sub: 'viewer-1', exp: 9999999999,
+    turn_url: 'turn:turn.example:3478', turn_username: 'user', turn_credential: 'credential'
+  })).toString('base64url');
+  const client = new HamiClient({
+    serverUrl: 'http://127.0.0.1:8080',
+    token: tokenPayload + '.signature',
+    room: 'test-room'
+  });
+  const config = client.getRTCConfiguration();
+  assert.equal(config.iceTransportPolicy, 'relay');
+  assert.deepEqual(config.iceServers, [{
+    urls: 'turn:turn.example:3478',
+    username: 'user',
+    credential: 'credential'
+  }]);
+});
