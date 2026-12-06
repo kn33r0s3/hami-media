@@ -54,15 +54,19 @@ func serveHandlePeerSignal(w http.ResponseWriter, r *http.Request, server *m7hRe
 		return
 	}
 
+	requiredRole := sfuTokenRoleSubscribe
+	if request.Kind == "offer" {
+		requiredRole = sfuTokenRolePublish
+	}
 	runtime, roomID, release, err := server.acquireRoomForBrowserToken(
-		request.Token, sfuTokenRoleSubscribe, "", room,
+		request.Token, requiredRole, "", room,
 	)
 	if err != nil {
-		writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired room token"))
+		writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired room token or missing %s permission", requiredRole))
 		return
 	}
 	defer release()
-	claims, err := verifyBrowserSFUToken(runtime.auth, request.Token, sfuTokenRoleSubscribe, "")
+	claims, err := verifyBrowserSFUToken(runtime.auth, request.Token, requiredRole, "")
 	if err != nil {
 		writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired room token"))
 		return
