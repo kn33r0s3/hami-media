@@ -117,6 +117,7 @@ test('switchLayer leaves the old subscription and renegotiates the selected RID'
 test('sendPeerSignal uses authenticated room-scoped rendezvous', async () => {
   const posts = [];
   const { client } = newClient();
+  client.hasRole = () => true;
   client._post = async (path, body) => {
     posts.push({ path, body });
     return { accepted: body.signal_id };
@@ -159,4 +160,35 @@ test('getRTCConfiguration uses token-provided TURN credentials when present', ()
     username: 'user',
     credential: 'credential'
   }]);
+});
+
+test('hasRole reads token roles without trusting caller-supplied flags', () => {
+  const payload = Buffer.from(JSON.stringify({
+    room: 'test-room', roles: ['subscribe'], sub: 'viewer-1', exp: 9999999999
+  })).toString('base64url');
+  const client = new HamiClient({
+    serverUrl: 'http://127.0.0.1:8080',
+    token: payload + '.signature',
+    room: 'test-room'
+  });
+  assert.equal(client.hasRole('subscribe'), true);
+  assert.equal(client.hasRole('publish'), false);
+  assert.equal(client.hasRole('admin'), false);
+});
+
+test('sendPeerSignal requires publish for offers and subscribe for answers', async () => {
+  const payload = Buffer.from(JSON.stringify({
+    room: 'test-room', roles: ['subscribe'], sub: 'viewer-1', exp: 9999999999
+  })).toString('base64url');
+  const client = new HamiClient({
+    serverUrl: 'http://127.0.0.1:8080',
+    token: payload + '.signature',
+    room: 'test-room'
+  });
+  await assert.rejects(
+    client.sendPeerSignal('publisher-1', 'offer-1', 'offer', 'v=0'),
+    error => error.code === 'AUTH_ERROR'
+  );
+  const accepted = await client.sendPeerSignal('publisher-1', 'answer-1', 'answer', 'v=0');
+  assert.equal(accepted, undefined);
 });
