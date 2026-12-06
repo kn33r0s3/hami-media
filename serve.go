@@ -98,6 +98,24 @@ func (b *sseBroker) publish(ev sseEvent) {
 	}
 }
 
+// publishTo sends only to one currently subscribed SSE client. Holding the
+// broker read lock prevents unsubscribe/close from closing the channel while
+// an event is being enqueued.
+func (b *sseBroker) publishTo(target chan sseEvent, ev sseEvent) bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if _, exists := b.clients[target]; !exists {
+		return false
+	}
+	select {
+	case target <- ev:
+		return true
+	default:
+		return false
+	}
+}
+
+
 // serveState holds per-room state for the browser-facing server.
 type serveState struct {
 	mu                sync.Mutex
@@ -282,15 +300,21 @@ func (s *serveState) hasPeerPresence(room, identity string) bool {
 // queue is full; callers must not report acceptance in that case.
 func (s *serveState) deliverPeerSignal(room, identity string, event sseEvent) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	broker := s.brokers[room]
 	channels := s.peerPresence[serveMemberKey{room: room, id: identity}]
-	delivered := false
+	clients := make([]chan sseEvent, 0, len(channels))
 	for channel := range channels {
-		select {
-		case channel <- event:
+		clients = append(clients, channel)
+	}
+	s.mu.Unlock()
+
+	if broker == nil {
+		return false
+	}
+	delivered := false
+	for _, channel := range clients {
+		if broker.publishTo(channel, event) {
 			delivered = true
-		default:
-			// This connection's bounded queue is full. Try other active tabs.
 		}
 	}
 	return delivered
