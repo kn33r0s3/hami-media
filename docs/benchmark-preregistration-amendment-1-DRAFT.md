@@ -31,3 +31,12 @@ Recommended: A first, then B (LiveKit's published numbers use 720p simulcast).
 - Each subscriber subscribes to exactly one publisher, with subscribers split
   evenly across the 20 publishers.
 - Optional owner decision: name one primary metric.
+
+## Provisional decision record
+
+Decision: A, 2026-12-06
+
+Autopilot selected A as the pragmatic default because the owner was unavailable
+to answer the choice prompt. This is not an owner-supplied approval. Keep the
+comparison blocked until the owner confirms the stream shape and the required
+hardware and load-generator gates are satisfied.
