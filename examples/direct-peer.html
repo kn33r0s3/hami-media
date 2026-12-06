@@ -251,6 +251,7 @@
         onError: error => log('Hami client: ' + error.message)
       });
       installDirectPeer();
+      await direct.waitForSignalingReady();
       $('connect').disabled = true;
       $('leave').disabled = false;
       $('start').disabled = !client.hasRole('publish');
