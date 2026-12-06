@@ -167,6 +167,7 @@
       throw new Error('publishing permission is required to initiate a direct peer offer');
     }
     this._ensureEvents();
+    await this.waitForSignalingReady(this.options.signalingTimeoutMs);
 
     var signalID = this._newSignalID();
     var pc = this._newPeerConnection();
