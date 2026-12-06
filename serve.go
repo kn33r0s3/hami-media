@@ -105,7 +105,7 @@ type serveState struct {
 	brokers           map[string]*sseBroker         // room -> broker
 	chat              map[string][]serveChatMessage // room -> last 50 messages
 	closedRooms       map[string]bool
-	peerPresence      map[serveMemberKey]int
+	peerPresence      map[serveMemberKey]map[chan sseEvent]struct{}
 	chatLimiter       *rateLimiter
 	peerSignalLimiter *rateLimiter
 }
@@ -167,7 +167,7 @@ func newServeState() *serveState {
 		brokers:           make(map[string]*sseBroker),
 		chat:              make(map[string][]serveChatMessage),
 		closedRooms:       make(map[string]bool),
-		peerPresence:      make(map[serveMemberKey]int),
+		peerPresence:      make(map[serveMemberKey]map[chan sseEvent]struct{}),
 		chatLimiter:       newRateLimiter(joinLimitPerIPPerMin, time.Minute),
 		peerSignalLimiter: newRateLimiter(joinLimitPerIPPerMin, time.Minute),
 	}
@@ -241,25 +241,32 @@ func (s *serveState) closeRoom(room string) {
 }
 
 
-func (s *serveState) addPeerPresence(room, identity string) {
-	if identity == "" {
-		return
-	}
-	s.mu.Lock()
-	s.peerPresence[serveMemberKey{room: room, id: identity}]++
-	s.mu.Unlock()
-}
-
-func (s *serveState) removePeerPresence(room, identity string) {
-	if identity == "" {
+func (s *serveState) addPeerPresence(room, identity string, channel chan sseEvent) {
+	if identity == "" || channel == nil {
 		return
 	}
 	s.mu.Lock()
 	key := serveMemberKey{room: room, id: identity}
-	if count := s.peerPresence[key]; count <= 1 {
-		delete(s.peerPresence, key)
-	} else {
-		s.peerPresence[key] = count - 1
+	channels := s.peerPresence[key]
+	if channels == nil {
+		channels = make(map[chan sseEvent]struct{})
+		s.peerPresence[key] = channels
+	}
+	channels[channel] = struct{}{}
+	s.mu.Unlock()
+}
+
+func (s *serveState) removePeerPresence(room, identity string, channel chan sseEvent) {
+	if identity == "" || channel == nil {
+		return
+	}
+	s.mu.Lock()
+	key := serveMemberKey{room: room, id: identity}
+	if channels := s.peerPresence[key]; channels != nil {
+		delete(channels, channel)
+		if len(channels) == 0 {
+			delete(s.peerPresence, key)
+		}
 	}
 	s.mu.Unlock()
 }
@@ -267,7 +274,26 @@ func (s *serveState) removePeerPresence(room, identity string) {
 func (s *serveState) hasPeerPresence(room, identity string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.peerPresence[serveMemberKey{room: room, id: identity}] > 0
+	return len(s.peerPresence[serveMemberKey{room: room, id: identity}]) > 0
+}
+
+// deliverPeerSignal enqueues a signal only on the intended participant's live
+// SSE streams. It returns false when the target is offline or every target
+// queue is full; callers must not report acceptance in that case.
+func (s *serveState) deliverPeerSignal(room, identity string, event sseEvent) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	channels := s.peerPresence[serveMemberKey{room: room, id: identity}]
+	delivered := false
+	for channel := range channels {
+		select {
+		case channel <- event:
+			delivered = true
+		default:
+			// This connection's bounded queue is full. Try other active tabs.
+		}
+	}
+	return delivered
 }
 
 func (s *serveState) addMember(m *serveMember) {
@@ -1202,8 +1228,8 @@ func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room, s
 		return
 	}
 	defer broker.unsubscribe(ch)
-	state.addPeerPresence(room, subject)
-	defer state.removePeerPresence(room, subject)
+	state.addPeerPresence(room, subject, ch)
+	defer state.removePeerPresence(room, subject, ch)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
