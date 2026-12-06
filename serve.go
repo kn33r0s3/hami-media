@@ -311,13 +311,12 @@ func (s *serveState) deliverPeerSignal(room, identity string, event sseEvent) bo
 	if broker == nil {
 		return false
 	}
-	delivered := false
 	for _, channel := range clients {
 		if broker.publishTo(channel, event) {
-			delivered = true
+			return true
 		}
 	}
-	return delivered
+	return false
 }
 
 func (s *serveState) addMember(m *serveMember) {
