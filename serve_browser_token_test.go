@@ -177,6 +177,7 @@ func TestBrowserServeStaticAssetsAreIndependentOfWorkingDirectory(t *testing.T) 
 	}{
 		{path: "/examples/streamer.html", want: "Hami Browser Streamer"},
 		{path: "/examples/viewer.html", want: "Hami Browser Viewer"},
+		{path: "/examples/direct-peer.html", want: "Hami Direct Peer Playground"},
 		{path: "/examples/browser-token.js", want: "requestBrowserToken"},
 		{path: "/sdk/web/hami.js", want: "HamiClient"},
 		{path: "/sdk/web/livestate.js", want: "HamiLiveState"},
