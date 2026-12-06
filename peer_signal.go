@@ -83,18 +83,17 @@ func serveHandlePeerSignal(w http.ResponseWriter, r *http.Request, server *m7hRe
 		writeM7HJSONError(w, http.StatusTooManyRequests, fmt.Errorf("peer signaling rate limit exceeded"))
 		return
 	}
-	broker := state.broker(roomID)
-	if broker == nil {
-		writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("room is closed"))
-		return
-	}
-	broker.publish(sseEvent{
+	event := sseEvent{
 		Type: "peer-signal",
 		Data: servePeerSignalEvent{
 			From: claims.Subject, To: request.To, SignalID: request.SignalID,
 			Kind: request.Kind, SDP: request.SDP,
 		},
-	})
+	}
+	if !state.deliverPeerSignal(roomID, request.To, event) {
+		writeM7HJSONError(w, http.StatusServiceUnavailable, fmt.Errorf("target signaling queue is unavailable or full"))
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeM7HJSON(w, http.StatusAccepted, map[string]string{"accepted": request.SignalID})
 }
