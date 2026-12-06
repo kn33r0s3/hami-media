@@ -40,6 +40,38 @@
     }
   };
 
+
+  HamiDirectPeer.prototype.waitForSignalingReady = function (timeoutMs) {
+    var source = this.client._eventSource;
+    if (!source) return Promise.reject(new Error('room signaling event stream is not started'));
+    if (source.readyState === 1) return Promise.resolve();
+    return new Promise(function (resolve, reject) {
+      var timeout = timeoutMs || 10000;
+      var timer = root.setTimeout(function () {
+        cleanup();
+        reject(new Error('timed out waiting for the room signaling stream'));
+      }, timeout);
+      function cleanup() {
+        root.clearTimeout(timer);
+        if (source.removeEventListener) source.removeEventListener('open', onOpen);
+        else if (source.onopen === onOpen) source.onopen = null;
+      }
+      function onOpen() {
+        cleanup();
+        resolve();
+      }
+      if (source.addEventListener) source.addEventListener('open', onOpen, { once: true });
+      else {
+        var previous = source.onopen;
+        source.onopen = function (event) {
+          if (typeof previous === 'function') previous.call(source, event);
+          onOpen();
+        };
+      }
+      if (source.readyState === 1) onOpen();
+    });
+  };
+
   HamiDirectPeer.prototype._newPeerConnection = function () {
     var configuration = typeof this.options.rtcConfiguration === 'function'
       ? this.options.rtcConfiguration()
