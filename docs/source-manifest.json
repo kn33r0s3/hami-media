@@ -270,7 +270,7 @@
     "sdk/web/hami.js": "f3d3d7a2f347be8d872fec935946d6c494e6ab64621ec6df9bc128b5ddce0da8",
     "sdk/web/hami.test.js": "4c927393420ecbbe2b6c8f223681a476f0dba33801e6c101c80c8d63e8f322e2",
     "sdk/web/livestate.js": "e5b6e32ebf9f27540773698bdaf7ac37911f51c9da4250c7058295d4157cf202",
-    "sdk/web/livestate.test.js": "9e3ad89836f7336000e5ee3cb347ea58d06a4fc297ec58e2fb05a0895f81a08d",
+    "sdk/web/livestate.test.js": "a248e6081bc4187f42c1b46e7fcb40d7ebac04d90ba2f61f12a4d513059c2304",
     "security.go": "013cba72e479d48de81d83c05868179b75a4b2682260f57bca56fa9c907d2feb",
     "serve.go": "80770616c60e0f82a81c1553b25b1eed608a2fb2516e655f9bac250a2bf1d000",
     "serve_browser_token_test.go": "831584336d5e0baba8de91959e1bde7d373304134d0abee6899079774144e7ac",
