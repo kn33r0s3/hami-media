@@ -100,11 +100,11 @@ func (b *sseBroker) publish(ev sseEvent) {
 
 // serveState holds per-room state for the browser-facing server.
 type serveState struct {
-	mu          sync.Mutex
-	members     map[serveMemberKey]*serveMember
-	brokers     map[string]*sseBroker         // room -> broker
-	chat        map[string][]serveChatMessage // room -> last 50 messages
-	closedRooms map[string]bool
+	mu                sync.Mutex
+	members           map[serveMemberKey]*serveMember
+	brokers           map[string]*sseBroker         // room -> broker
+	chat              map[string][]serveChatMessage // room -> last 50 messages
+	closedRooms       map[string]bool
 	chatLimiter       *rateLimiter
 	peerSignalLimiter *rateLimiter
 }
@@ -162,10 +162,10 @@ type serveChatMessage struct {
 
 func newServeState() *serveState {
 	return &serveState{
-		members:     make(map[serveMemberKey]*serveMember),
-		brokers:     make(map[string]*sseBroker),
-		chat:        make(map[string][]serveChatMessage),
-		closedRooms: make(map[string]bool),
+		members:           make(map[serveMemberKey]*serveMember),
+		brokers:           make(map[string]*sseBroker),
+		chat:              make(map[string][]serveChatMessage),
+		closedRooms:       make(map[string]bool),
 		chatLimiter:       newRateLimiter(joinLimitPerIPPerMin, time.Minute),
 		peerSignalLimiter: newRateLimiter(joinLimitPerIPPerMin, time.Minute),
 	}
