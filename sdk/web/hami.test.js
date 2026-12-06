@@ -192,5 +192,5 @@ test('sendPeerSignal requires publish for offers and subscribe for answers', asy
     error => error.code === 'AUTH_ERROR'
   );
   const accepted = await client.sendPeerSignal('publisher-1', 'answer-1', 'answer', 'v=0');
-  assert.equal(accepted, undefined);
+  assert.deepEqual(accepted, { accepted: 'answer-1' });
 });
