@@ -100,3 +100,24 @@ func TestPeerSignalSSEVisibilityIsRecipientOnly(t *testing.T) {
 		t.Fatal("ordinary room events should remain visible")
 	}
 }
+
+func TestServePeerSignalRequiresPublishForOffers(t *testing.T) {
+	verifier := testSFUAuthVerifier(t)
+	server := &m7hRemoteSFUServer{auth: verifier, requireAuth: true}
+	state := newServeState()
+	viewerToken, err := mintBrowserSFUTokenForRoom(verifier, verifier.room, "viewer-1", sfuTokenRoleSubscribe, browserTokenDefaultTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body, _ := json.Marshal(servePeerSignalRequest{
+		Token: viewerToken, To: "publisher-1", SignalID: "offer-from-viewer",
+		Kind: "offer", SDP: "v=0\\r\\n",
+	})
+	request := httptest.NewRequest(http.MethodPost, "/rooms/"+verifier.room+"/peer-signal", strings.NewReader(string(body)))
+	response := httptest.NewRecorder()
+	serveHandlePeerSignal(response, request, server, state, verifier.room)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("subscribe-only offer status = %d, want %d", response.Code, http.StatusUnauthorized)
+	}
+}
