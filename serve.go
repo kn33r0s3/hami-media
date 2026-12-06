@@ -105,7 +105,8 @@ type serveState struct {
 	brokers     map[string]*sseBroker         // room -> broker
 	chat        map[string][]serveChatMessage // room -> last 50 messages
 	closedRooms map[string]bool
-	chatLimiter *rateLimiter
+	chatLimiter       *rateLimiter
+	peerSignalLimiter *rateLimiter
 }
 
 type serveMemberKey struct {
@@ -165,7 +166,8 @@ func newServeState() *serveState {
 		brokers:     make(map[string]*sseBroker),
 		chat:        make(map[string][]serveChatMessage),
 		closedRooms: make(map[string]bool),
-		chatLimiter: newRateLimiter(joinLimitPerIPPerMin, time.Minute),
+		chatLimiter:       newRateLimiter(joinLimitPerIPPerMin, time.Minute),
+		peerSignalLimiter: newRateLimiter(joinLimitPerIPPerMin, time.Minute),
 	}
 }
 
@@ -543,13 +545,20 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 					writeM7HJSON(w, http.StatusOK, map[string]any{"members": members})
 				case action == "events" && r.Method == http.MethodGet:
 					token := r.URL.Query().Get("token")
-					_, _, release, err := server.acquireRoomForBrowserToken(token, sfuTokenRoleSubscribe, "", room)
+					runtime, _, release, err := server.acquireRoomForBrowserToken(token, sfuTokenRoleSubscribe, "", room)
 					if err != nil {
 						writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired token"))
 						return
 					}
+					claims, claimsErr := verifyBrowserSFUToken(runtime.auth, token, sfuTokenRoleSubscribe, "")
 					release()
-					serveSSE(w, r, state, room)
+					if claimsErr != nil {
+						writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired token"))
+						return
+					}
+					serveSSE(w, r, state, room, claims.Subject)
+				case action == "peer-signal" && r.Method == http.MethodPost:
+					serveHandlePeerSignal(w, r, server, state, room)
 				case action == "chat" && r.Method == http.MethodPost:
 					serveHandleChat(w, r, server, state, room)
 				default:
@@ -1139,7 +1148,7 @@ func serveHandleViewerLeave(server *m7hRemoteSFUServer) http.HandlerFunc {
 }
 
 // serveSSE streams Server-Sent Events for a room.
-func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room string) {
+func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room, subject string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeM7HJSONError(w, http.StatusInternalServerError, fmt.Errorf("streaming unsupported"))
@@ -1169,6 +1178,9 @@ func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room st
 		case ev, ok := <-ch:
 			if !ok {
 				return
+			}
+			if !sseEventVisibleToSubject(ev, subject) {
+				continue
 			}
 			data, _ := json.Marshal(ev.Data)
 			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, data)
