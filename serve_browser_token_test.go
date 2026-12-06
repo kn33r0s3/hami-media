@@ -179,6 +179,8 @@ func TestBrowserServeStaticAssetsAreIndependentOfWorkingDirectory(t *testing.T) 
 		{path: "/examples/viewer.html", want: "Hami Browser Viewer"},
 		{path: "/examples/browser-token.js", want: "requestBrowserToken"},
 		{path: "/sdk/web/hami.js", want: "HamiClient"},
+		{path: "/sdk/web/livestate.js", want: "HamiLiveState"},
+		{path: "/sdk/web/hami-direct.js", want: "HamiDirectPeer"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
