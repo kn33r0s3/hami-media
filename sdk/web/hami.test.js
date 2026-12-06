@@ -138,6 +138,7 @@ test('sendPeerSignal uses authenticated room-scoped rendezvous', async () => {
 
 test('sendPeerSignal rejects invalid targets and oversized SDP', async () => {
   const client = newClient().client;
+  client.hasRole = () => true;
   await assert.rejects(client.sendPeerSignal('', 'signal-1', 'offer', 'v=0'), error => error.code === 'INVALID_SIGNAL');
   await assert.rejects(client.sendPeerSignal('viewer-1', 'signal-1', 'candidate', 'candidate'), error => error.code === 'INVALID_SIGNAL');
   await assert.rejects(client.sendPeerSignal('viewer-1', 'signal-1', 'offer', 'x'.repeat(48 * 1024 + 1)), error => error.code === 'INVALID_SIGNAL');
@@ -185,6 +186,7 @@ test('sendPeerSignal requires publish for offers and subscribe for answers', asy
     token: payload + '.signature',
     room: 'test-room'
   });
+  client._post = async (path, body) => ({ accepted: body.signal_id });
   await assert.rejects(
     client.sendPeerSignal('publisher-1', 'offer-1', 'offer', 'v=0'),
     error => error.code === 'AUTH_ERROR'
