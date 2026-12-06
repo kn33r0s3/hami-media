@@ -115,7 +115,6 @@ func (b *sseBroker) publishTo(target chan sseEvent, ev sseEvent) bool {
 	}
 }
 
-
 // serveState holds per-room state for the browser-facing server.
 type serveState struct {
 	mu                sync.Mutex
@@ -257,7 +256,6 @@ func (s *serveState) closeRoom(room string) {
 		broker.close()
 	}
 }
-
 
 func (s *serveState) addPeerPresence(room, identity string, channel chan sseEvent) {
 	if identity == "" || channel == nil {
