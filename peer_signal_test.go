@@ -14,8 +14,8 @@ func TestServeHandlePeerSignalUsesSignedSenderAndTargetsRecipient(t *testing.T) 
 	verifier := testSFUAuthVerifier(t)
 	server := &m7hRemoteSFUServer{auth: verifier, requireAuth: true}
 	state := newServeState()
-	state.addPeerPresence(verifier.room, "viewer-1")
 	broker, events, ok := state.subscribeRoom(verifier.room)
+	state.addPeerPresence(verifier.room, "viewer-1", events)
 	if !ok {
 		t.Fatal("room broker unavailable")
 	}
@@ -146,18 +146,49 @@ func TestServePeerSignalRejectsOfflineRecipient(t *testing.T) {
 
 func TestServeStatePeerPresenceIsReferenceCounted(t *testing.T) {
 	state := newServeState()
-	state.addPeerPresence("room", "peer")
-	state.addPeerPresence("room", "peer")
+	first := make(chan sseEvent, 1)
+	second := make(chan sseEvent, 1)
+	state.addPeerPresence("room", "peer", first)
+	state.addPeerPresence("room", "peer", second)
 	if !state.hasPeerPresence("room", "peer") {
 		t.Fatal("peer should be present after two connections")
 	}
-	state.removePeerPresence("room", "peer")
+	state.removePeerPresence("room", "peer", first)
 	if !state.hasPeerPresence("room", "peer") {
 		t.Fatal("peer should remain present while one connection is open")
 	}
-	state.removePeerPresence("room", "peer")
+	state.removePeerPresence("room", "peer", second)
 	if state.hasPeerPresence("room", "peer") {
 		t.Fatal("peer should be absent after all connections close")
+	}
+}
+
+func TestServeStatePeerSignalFailsWhenAllTargetQueuesAreFull(t *testing.T) {
+	state := newServeState()
+	channel := make(chan sseEvent, 1)
+	channel <- sseEvent{Type: "occupied"}
+	state.addPeerPresence("room", "peer", channel)
+	event := sseEvent{Type: "peer-signal", Data: servePeerSignalEvent{From: "sender", To: "peer", SignalID: "s1", Kind: "offer", SDP: "v=0"}}
+	if state.deliverPeerSignal("room", "peer", event) {
+		t.Fatal("delivery should fail when the only target queue is full")
+	}
+	if len(channel) != 1 {
+		t.Fatalf("queue length = %d, want 1", len(channel))
+	}
+}
+
+func TestServeStatePeerSignalTargetsOnlyIntendedIdentity(t *testing.T) {
+	state := newServeState()
+	target := make(chan sseEvent, 1)
+	other := make(chan sseEvent, 1)
+	state.addPeerPresence("room", "target", target)
+	state.addPeerPresence("room", "other", other)
+	event := sseEvent{Type: "peer-signal", Data: servePeerSignalEvent{From: "sender", To: "target", SignalID: "s1", Kind: "offer", SDP: "v=0"}}
+	if !state.deliverPeerSignal("room", "target", event) {
+		t.Fatal("target delivery failed")
+	}
+	if len(target) != 1 || len(other) != 0 {
+		t.Fatalf("target queue=%d, other queue=%d; want 1 and 0", len(target), len(other))
 	}
 }
 
