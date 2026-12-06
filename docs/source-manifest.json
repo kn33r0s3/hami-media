@@ -316,5 +316,6 @@
     "turn.go": "0e143bce521aadb978577a27bdfef418517355347595f9a112ad021ca30dbd4d",
     "turn_test.go": "966e3b7adf4c4241433b176602f2756ef6fd2381a2d2aa97e4bad50b2faf1e1f",
     "whip.go": "5a27708390c6271ca4f7458dec58400858c0f760e52714f3b4cc9cdfa0d88c61"
-  }
+  },
+  "schema": "hami-media-source-manifest/v1"
 }
