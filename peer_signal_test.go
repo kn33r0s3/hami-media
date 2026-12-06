@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestServeHandlePeerSignalUsesSignedSenderAndTargetsRecipient(t *testing.T) {
@@ -156,5 +158,39 @@ func TestServeStatePeerPresenceIsReferenceCounted(t *testing.T) {
 	state.removePeerPresence("room", "peer")
 	if state.hasPeerPresence("room", "peer") {
 		t.Fatal("peer should be absent after all connections close")
+	}
+}
+
+func TestServeSSERegistersAndRemovesPeerPresence(t *testing.T) {
+	state := newServeState()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	request := httptest.NewRequest(http.MethodGet, "/rooms/room/events", nil).WithContext(ctx)
+	response := httptest.NewRecorder()
+	done := make(chan struct{})
+
+	go func() {
+		serveSSE(response, request, state, "room", "peer-1")
+		close(done)
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for !state.hasPeerPresence("room", "peer-1") && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !state.hasPeerPresence("room", "peer-1") {
+		cancel()
+		<-done
+		t.Fatal("SSE connection did not register peer presence")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("SSE handler did not stop after request cancellation")
+	}
+	if state.hasPeerPresence("room", "peer-1") {
+		t.Fatal("SSE disconnect left stale peer presence")
 	}
 }
