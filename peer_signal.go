@@ -67,7 +67,7 @@ func serveHandlePeerSignal(w http.ResponseWriter, r *http.Request, server *m7hRe
 		claims, err = verifyBrowserSFUToken(runtime.auth, request.Token, sfuTokenRolePublish, "")
 		if err != nil {
 			claims, err = verifyBrowserSFUToken(runtime.auth, request.Token, sfuTokenRoleRelay, "")
-	}
+		}
 	} else {
 		claims, err = verifyBrowserSFUToken(runtime.auth, request.Token, sfuTokenRoleSubscribe, "")
 	}

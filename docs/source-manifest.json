@@ -219,7 +219,7 @@
     "observability_test.go": "90d574b514e08ba3f281a6ceee3d01803c30c311ae4d39de21bee000d9cb04c7",
     "outputs/packager.go": "386a57deca46a210367cc5bf6e9cef45ba494db644306c1f70dd638f68ce6fb8",
     "outputs/packager_test.go": "163f2640f4a88cf08a213843f9b88cf958be60ac05f7326baf0089512dd17496",
-    "peer_signal.go": "4361fd0315315184a4388e99b720a2c8e0c8c5f161bb3bc22fc8419fb8869ae6",
+    "peer_signal.go": "3c077796f866bbff91ae71c3b980d36dfe37348584857c200c8534616562fbf7",
     "peer_signal_test.go": "4d6ec868bb672ead1b7c034b05d424bc1d87957954f1fea2bbe2090bba52a873",
     "perpacketlocks_test.go": "1448bc12e34c3d0b47798ebc4748170073bdcf518f7dfe64190054211980e6a6",
     "pion_config_ab_test.go": "c975ad04585f45f3b6c46268bc76e094b5ea0e59f96e1386c1fe4000c6a04cc2",
