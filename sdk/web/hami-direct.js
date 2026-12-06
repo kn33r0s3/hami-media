@@ -18,6 +18,7 @@
     this.onDataChannel = options.onDataChannel || null;
     this.onConnectionState = options.onConnectionState || null;
     this.onError = options.onError || null;
+    this.authorizeIncomingOffer = options.authorizeIncomingOffer || null;
     this.previousSignalHandler = client.onPeerSignal;
     var self = this;
     client.onPeerSignal = function (signal) {
@@ -168,6 +169,15 @@
 
   HamiDirectPeer.prototype._acceptOffer = async function (signal) {
     if (this.sessions.has(signal.signal_id)) return this.sessions.get(signal.signal_id);
+    // Fail closed: a participant must explicitly approve an incoming peer
+    // offer before Hami creates a connection or accepts remote media tracks.
+    if (typeof this.authorizeIncomingOffer !== 'function') return null;
+    var approved = await this.authorizeIncomingOffer({
+      peerID: signal.from,
+      signalID: signal.signal_id,
+      kind: signal.kind
+    });
+    if (!approved) return null;
     var pc = this._newPeerConnection();
     var session = {
       id: signal.signal_id,
