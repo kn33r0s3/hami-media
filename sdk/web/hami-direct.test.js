@@ -42,7 +42,7 @@ class FakePeerConnection {
 
 function fakeClient() {
   const client = {
-    _eventSource: {},
+    _eventSource: { readyState: 1 },
     onPeerSignal: null,
     signals: [],
     configurations: [],
@@ -179,7 +179,7 @@ test('offer waits for the sender signaling stream before sending SDP', async () 
   const client = fakeClient();
   let ready = false;
   client._eventSource = null;
-  client.connectEvents = () => { client._eventSource = {}; };
+  client.connectEvents = () => { ready = true; client._eventSource = { readyState: 1 }; };
   const direct = new HamiDirectPeer(client, {
     async signalingWaiter() { ready = true; }
   });
