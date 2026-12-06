@@ -100,6 +100,7 @@
     this.onMemberJoined = opts.onMemberJoined || null;
     this.onMemberLeft = opts.onMemberLeft || null;
     this.onChat = opts.onChat || null;
+    this.onPeerSignal = opts.onPeerSignal || null;
     this._pcFactory = opts.pcFactory || function (config) { return new RTCPeerConnection(config); };
     this._fetch = opts.fetchImpl || fetch.bind(global);
     this._getUserMedia = opts.getUserMedia || (navigator.mediaDevices && navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices));
@@ -347,9 +348,47 @@
       var data = JSON.parse(ev.data);
       if (self.onChat) self.onChat(data);
     });
+    this._eventSource.addEventListener('peer-signal', function (ev) {
+      var data;
+      try { data = JSON.parse(ev.data); }
+      catch (_) {
+        if (self.onError) self.onError(HamiError('SIGNAL_ERROR', 'invalid peer signal event'));
+        return;
+      }
+      if (self.onPeerSignal) self.onPeerSignal(data);
+    });
     this._eventSource.onerror = function () {
       if (self.onError) self.onError(HamiError('SSE_ERROR', 'event stream disconnected'));
     };
+  };
+
+  // sendPeerSignal() exchanges bounded SDP offer/answer messages through
+  // the room control plane. Media and DataChannels stay peer-to-peer.
+  HamiClient.prototype.sendPeerSignal = async function (to, signalID, kind, sdp) {
+    if (typeof to !== 'string' || !to || to.length > 128) {
+      throw HamiError('INVALID_SIGNAL', 'to must be a participant identity');
+    }
+    if (typeof signalID !== 'string' || !signalID || signalID.length > 128) {
+      throw HamiError('INVALID_SIGNAL', 'signalID must be a bounded non-empty string');
+    }
+    if (kind !== 'offer' && kind !== 'answer') {
+      throw HamiError('INVALID_SIGNAL', 'kind must be offer or answer');
+    }
+    if (typeof sdp !== 'string' || !sdp || sdp.length > 48 * 1024) {
+      throw HamiError('INVALID_SIGNAL', 'SDP is empty or exceeds 48 KiB');
+    }
+    return this._post('/rooms/' + encodeURIComponent(this.room) + '/peer-signal', {
+      token: this.token,
+      to: to,
+      signal_id: signalID,
+      kind: kind,
+      sdp: sdp
+    });
+  };
+
+  // Return the validated ICE configuration derived from this participant's token.
+  HamiClient.prototype.getRTCConfiguration = function () {
+    return iceConfigFromToken(this.token);
   };
 
   // S10: send a chat message.
