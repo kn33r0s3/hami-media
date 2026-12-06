@@ -149,6 +149,7 @@
     "docs/receiver-isolation.md": "5b1f98fdd580a21803d3be02f55f810952efe77b5253b9688a2ee4b994eeb004",
     "docs/sdk.md": "4de694279950b1397f1beaf90c2a425f54ddd656f588e6621fe0eecdd1184469",
     "docs/setup.md": "05921983f5b13a949f4cc16b9fbf52f2d831813a4786a3154420d9e8c91e8095",
+    "docs/sfu-scaling-research-2026-12-06.md": "d02e7c8f442c333e5991a666f217b0e7a49a300b2722a7de76832b7afc2be501",
     "docs/share-demo.md": "edbe85665de42fbf48fb378852455c7cdfb5d69a1f325f7675686f6e73353637",
     "docs/soak-test-15.8.md": "d7c8f2c508bb75e3912335867e3681e33fb27e37b83e610cd7dd44db91ba6cb2",
     "docs/stop-rules.md": "713f3d9dd7912cd5758a5990ce0ac342e466e3ec75fa8c0d09caa88dcd7e0445",
