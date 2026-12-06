@@ -113,3 +113,120 @@ test('switchLayer leaves the old subscription and renegotiates the selected RID'
   assert.equal(posts[2].body.switching, true);
   assert.equal(result.layer, 'middle');
 });
+
+test('sendPeerSignal uses authenticated room-scoped rendezvous', async () => {
+  const posts = [];
+  const { client } = newClient();
+  client.hasRole = () => true;
+  client._post = async (path, body) => {
+    posts.push({ path, body });
+    return { accepted: body.signal_id };
+  };
+
+  const result = await client.sendPeerSignal('viewer-1', 'signal-123', 'offer', 'v=0\\r\\n');
+
+  assert.equal(result.accepted, 'signal-123');
+  assert.equal(posts[0].path, '/rooms/test-room/peer-signal');
+  assert.deepEqual(posts[0].body, {
+    token: 'test-token',
+    to: 'viewer-1',
+    signal_id: 'signal-123',
+    kind: 'offer',
+    sdp: 'v=0\\r\\n'
+  });
+});
+
+test('sendPeerSignal rejects invalid targets and oversized SDP', async () => {
+  const client = newClient().client;
+  client.hasRole = () => true;
+  await assert.rejects(client.sendPeerSignal('', 'signal-1', 'offer', 'v=0'), error => error.code === 'INVALID_SIGNAL');
+  await assert.rejects(client.sendPeerSignal('viewer-1', 'signal-1', 'candidate', 'candidate'), error => error.code === 'INVALID_SIGNAL');
+  await assert.rejects(client.sendPeerSignal('viewer-1', 'signal-1', 'offer', 'x'.repeat(48 * 1024 + 1)), error => error.code === 'INVALID_SIGNAL');
+});
+
+test('getRTCConfiguration uses token-provided TURN credentials when present', () => {
+  const tokenPayload = Buffer.from(JSON.stringify({
+    room: 'test-room', roles: ['subscribe'], sub: 'viewer-1', exp: 9999999999,
+    turn_url: 'turn:turn.example:3478', turn_username: 'user', turn_credential: 'credential'
+  })).toString('base64url');
+  const client = new HamiClient({
+    serverUrl: 'http://127.0.0.1:8080',
+    token: tokenPayload + '.signature',
+    room: 'test-room'
+  });
+  const config = client.getRTCConfiguration();
+  assert.equal(config.iceTransportPolicy, 'relay');
+  assert.deepEqual(config.iceServers, [{
+    urls: 'turn:turn.example:3478',
+    username: 'user',
+    credential: 'credential'
+  }]);
+});
+
+test('hasRole reads token roles without trusting caller-supplied flags', () => {
+  const payload = Buffer.from(JSON.stringify({
+    room: 'test-room', roles: ['subscribe'], sub: 'viewer-1', exp: 9999999999
+  })).toString('base64url');
+  const client = new HamiClient({
+    serverUrl: 'http://127.0.0.1:8080',
+    token: payload + '.signature',
+    room: 'test-room'
+  });
+  assert.equal(client.hasRole('subscribe'), true);
+  assert.equal(client.hasRole('publish'), false);
+  assert.equal(client.hasRole('admin'), false);
+});
+
+test('sendPeerSignal requires publish for offers and subscribe for answers', async () => {
+  const payload = Buffer.from(JSON.stringify({
+    room: 'test-room', roles: ['subscribe'], sub: 'viewer-1', exp: 9999999999
+  })).toString('base64url');
+  const client = new HamiClient({
+    serverUrl: 'http://127.0.0.1:8080',
+    token: payload + '.signature',
+    room: 'test-room'
+  });
+  client._post = async (path, body) => ({ accepted: body.signal_id });
+  await assert.rejects(
+    client.sendPeerSignal('publisher-1', 'offer-1', 'offer', 'v=0'),
+    error => error.code === 'AUTH_ERROR'
+  );
+  const accepted = await client.sendPeerSignal('publisher-1', 'answer-1', 'answer', 'v=0');
+  assert.deepEqual(accepted, { accepted: 'answer-1' });
+});
+
+test('relay role can offer directly without granting SFU publishing', async () => {
+  const payload = Buffer.from(JSON.stringify({
+    room: 'test-room', roles: ['relay', 'subscribe'], sub: 'relay-1', exp: 9999999999
+  })).toString('base64url');
+  const client = new HamiClient({
+    serverUrl: 'http://127.0.0.1:8080',
+    token: payload + '.signature',
+    room: 'test-room'
+  });
+  client._post = async (path, body) => ({ accepted: body.signal_id });
+  assert.equal(client.hasRole('publish'), false);
+  assert.equal(client.hasRole('relay'), true);
+  assert.deepEqual(await client.sendPeerSignal('viewer-1', 'relay-offer', 'offer', 'v=0'), { accepted: 'relay-offer' });
+});
+
+test('getPeers returns authenticated live peers and relay flags', async () => {
+  let requestedURL = '';
+  const payload = {
+    self: 'viewer-1',
+    peers: [{ id: 'relay-1', can_relay: true }, { id: 'viewer-1', can_relay: false }]
+  };
+  const { client } = newClient({
+    fetchImpl: async url => {
+      requestedURL = url;
+      return { ok: true, status: 200, json: async () => payload };
+    }
+  });
+  assert.deepEqual(await client.getPeers(), payload);
+  assert.equal(requestedURL, 'http://127.0.0.1:8080/rooms/test-room/peers?token=test-token');
+});
+
+test('getPeers rejects invalid subscribe token', async () => {
+  const { client } = newClient({ fetchImpl: async () => ({ ok: false, status: 401 }) });
+  await assert.rejects(client.getPeers(), error => error.code === 'AUTH_ERROR');
+});

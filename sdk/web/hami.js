@@ -100,6 +100,7 @@
     this.onMemberJoined = opts.onMemberJoined || null;
     this.onMemberLeft = opts.onMemberLeft || null;
     this.onChat = opts.onChat || null;
+    this.onPeerSignal = opts.onPeerSignal || null;
     this._pcFactory = opts.pcFactory || function (config) { return new RTCPeerConnection(config); };
     this._fetch = opts.fetchImpl || fetch.bind(global);
     this._getUserMedia = opts.getUserMedia || (navigator.mediaDevices && navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices));
@@ -347,9 +348,59 @@
       var data = JSON.parse(ev.data);
       if (self.onChat) self.onChat(data);
     });
+    this._eventSource.addEventListener('peer-signal', function (ev) {
+      var data;
+      try { data = JSON.parse(ev.data); }
+      catch (_) {
+        if (self.onError) self.onError(HamiError('SIGNAL_ERROR', 'invalid peer signal event'));
+        return;
+      }
+      if (self.onPeerSignal) self.onPeerSignal(data);
+    });
     this._eventSource.onerror = function () {
       if (self.onError) self.onError(HamiError('SSE_ERROR', 'event stream disconnected'));
     };
+  };
+
+  // sendPeerSignal() exchanges bounded SDP offer/answer messages through
+  // the room control plane. Media and DataChannels stay peer-to-peer.
+  HamiClient.prototype.sendPeerSignal = async function (to, signalID, kind, sdp) {
+    if (typeof to !== 'string' || !to || to.length > 128) {
+      throw HamiError('INVALID_SIGNAL', 'to must be a participant identity');
+    }
+    if (typeof signalID !== 'string' || !signalID || signalID.length > 128) {
+      throw HamiError('INVALID_SIGNAL', 'signalID must be a bounded non-empty string');
+    }
+    if (kind !== 'offer' && kind !== 'answer') {
+      throw HamiError('INVALID_SIGNAL', 'kind must be offer or answer');
+    }
+    var canOffer = this.hasRole('publish') || this.hasRole('relay');
+    if ((kind === 'offer' && !canOffer) || (kind === 'answer' && !this.hasRole('subscribe'))) {
+      throw HamiError('AUTH_ERROR', 'token does not grant the required role for peer signaling');
+    }
+    if (typeof sdp !== 'string' || !sdp || sdp.length > 48 * 1024) {
+      throw HamiError('INVALID_SIGNAL', 'SDP is empty or exceeds 48 KiB');
+    }
+    return this._post('/rooms/' + encodeURIComponent(this.room) + '/peer-signal', {
+      token: this.token,
+      to: to,
+      signal_id: signalID,
+      kind: kind,
+      sdp: sdp
+    });
+  };
+
+  // hasRole checks the signed token's declared role claims. The server
+  // independently verifies these permissions; this is an early client guard.
+  HamiClient.prototype.hasRole = function (role) {
+    if (typeof role !== 'string' || !role) return false;
+    var claims = decodeTokenClaims(this.token);
+    return Boolean(claims && Array.isArray(claims.roles) && claims.roles.indexOf(role) >= 0);
+  };
+
+  // Return the validated ICE configuration derived from this participant's token.
+  HamiClient.prototype.getRTCConfiguration = function () {
+    return iceConfigFromToken(this.token);
   };
 
   // S10: send a chat message.
@@ -379,6 +430,19 @@
   };
 
   // switchLayer() replaces this subscriber with one bound to the requested RID.
+
+  // getPeers returns the authenticated live peer roster and explicit relay capability.
+  HamiClient.prototype.getPeers = async function (room) {
+    var url = this.serverUrl + '/rooms/' + encodeURIComponent(room || this.room) +
+              '/peers?token=' + encodeURIComponent(this.token);
+    var res;
+    try { res = await this._fetch(url); }
+    catch (e) { throw HamiError('NETWORK_ERROR', scrubDetail(e.message)); }
+    if (res.status === 401) throw HamiError('AUTH_ERROR', 'peer roster requires a valid subscribe token');
+    if (!res.ok) throw HamiError('SERVER_ERROR', 'GET peers failed: ' + res.status);
+    return res.json();
+  };
+
   HamiClient.prototype.switchLayer = async function (layer) {
     if (LAYERS.indexOf(layer) === -1) throw HamiError('INVALID_LAYER', 'layer must be one of ' + LAYERS.join(', '));
     if (!this.pc || !this._publisherID || !this._trackID) throw HamiError('NOT_JOINED', 'subscribe() first');

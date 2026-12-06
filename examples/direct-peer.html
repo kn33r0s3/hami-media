@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hami Direct Peer Playground</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, -apple-system, sans-serif; }
+  body { max-width: 1080px; margin: 28px auto; padding: 0 18px; }
+  h1 { margin-bottom: 6px; }
+  .muted { opacity: .72; }
+  .panel { border: 1px solid color-mix(in srgb, currentColor 22%, transparent); border-radius: 12px; padding: 16px; margin: 14px 0; }
+  .row { display:flex; flex-wrap:wrap; gap:10px; align-items:end; }
+  label { display:grid; gap:5px; font-size:.88rem; min-width:150px; }
+  input,select,button { font:inherit; padding:9px 11px; border-radius:8px; border:1px solid color-mix(in srgb, currentColor 28%, transparent); }
+  input,select { width:100%; box-sizing:border-box; }
+  button { cursor:pointer; font-weight:600; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .grow { flex:1 1 210px; }
+  .videos { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:12px; }
+  video { width:100%; aspect-ratio:16/9; background:#111; border-radius:10px; object-fit:contain; }
+  #status { white-space:pre-wrap; font-family:ui-monospace,monospace; font-size:.88rem; }
+  #log { max-height:210px; overflow:auto; white-space:pre-wrap; font:12px ui-monospace,monospace; }
+  .warning { border-left:4px solid #d89b27; padding-left:12px; }
+  .good { color:#21864b; }
+  @media (max-width:600px){ body{margin:16px auto} }
+</style>
+</head>
+<body>
+<h1>Hami Direct Peer Playground</h1>
+<p class="muted">Two browser participants. The room server handles authentication and SDP rendezvous only. Audio, video and Hami state travel over the peer connection; no SFU media forwarding is used in this playground.</p>
+
+<section class="panel">
+  <div class="row">
+    <label class="grow">Server URL
+      <input id="server" value="" autocomplete="url">
+    </label>
+    <label>Room
+      <input id="room" value="direct-lab">
+    </label>
+    <label>My identity
+      <input id="identity" value="peer-a">
+    </label>
+    <label>Role
+      <select id="role"><option value="publish">Publisher (publish + subscribe)</option><option value="subscribe">Viewer (subscribe only)</option><option value="relay">Relay (relay + subscribe)</option></select>
+    </label>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <label class="grow">Token (optional on local loopback)
+      <input id="token" type="password" autocomplete="off" placeholder="Paste a short-lived room token">
+    </label>
+    <label class="grow">Target identity (publisher only)
+      <input id="target" value="peer-b">
+    </label>
+    <label class="grow">Optional STUN URL
+      <input id="stun" value="" placeholder="stun:stun.example:3478">
+    </label>
+    <label style="min-width:180px;display:flex;align-items:center;gap:8px;padding:9px 0">
+      <input id="relayOnly" type="checkbox" style="width:auto"> Relay-only privacy
+    </label>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <button id="connect">Connect signaling</button>
+    <button id="start" disabled>Start camera + direct offer</button>
+    <button id="sendState" disabled>Send state update</button>
+    <button id="leave" disabled>Disconnect</button>
+  </div>
+  <p class="muted" style="font-size:.86rem;margin-bottom:0">Local loopback servers can mint short-lived browser tokens. Remote servers require a pre-minted token. Use HTTPS for remote browser camera access. A receiver must approve each incoming direct offer.</p>
+</section>
+
+<section class="panel">
+  <div class="videos">
+    <div><strong>Local camera</strong><video id="local" autoplay muted playsinline></video></div>
+    <div><strong>Remote peer</strong><video id="remote" autoplay playsinline></video></div>
+  </div>
+</section>
+
+<section class="panel">
+  <strong>Connection evidence</strong>
+  <pre id="status">Not connected.</pre>
+  <strong>Latest shared state</strong>
+  <pre id="state">No state received yet.</pre>
+</section>
+<section class="panel">
+  <strong>Event log</strong>
+  <pre id="log"></pre>
+</section>
+
+<script src="/examples/browser-token.js"></script>
+<script src="/sdk/web/hami.js"></script>
+<script src="/sdk/web/livestate.js"></script>
+<script src="/sdk/web/hami-direct.js"></script>
+<script>
+(function () {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  if (!$('server').value) $('server').value = window.location.origin;
+
+  let client = null;
+  let direct = null;
+  let localStream = null;
+  let activeSession = null;
+  let statsTimer = null;
+  let stateSequence = 0;
+  let stateEpoch = 1;
+
+  function log(message) {
+    const line = new Date().toLocaleTimeString() + '  ' + message;
+    $('log').textContent = (line + '\n' + $('log').textContent).slice(0, 12000);
+  }
+
+  function setStatus(message) { $('status').textContent = message; }
+
+  function waitForOpen(channel, timeoutMs) {
+    if (!channel) return Promise.reject(new Error('state DataChannel was not created'));
+    if (channel.readyState === 'open') return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error('DataChannel did not open before timeout'));
+      }, timeoutMs || 12000);
+      const opened = () => { cleanup(); resolve(); };
+      const closed = () => { cleanup(); reject(new Error('DataChannel closed before opening')); };
+      function cleanup() {
+        clearTimeout(timer);
+        channel.removeEventListener('open', opened);
+        channel.removeEventListener('close', closed);
+      }
+      channel.addEventListener('open', opened, { once:true });
+      channel.addEventListener('close', closed, { once:true });
+      if (channel.readyState === 'open') opened();
+    });
+  }
+
+  function makeRTCConfiguration() {
+    const configuration = client.getRTCConfiguration();
+    const stunURL = $('stun').value.trim();
+    if (stunURL) {
+      const servers = Array.isArray(configuration.iceServers) ? configuration.iceServers.slice() : [];
+      servers.unshift({ urls: stunURL });
+      configuration.iceServers = servers;
+    }
+    return configuration;
+  }
+
+  function installDirectPeer() {
+    direct = new HamiDirectPeer(client, {
+      relayOnly: $('relayOnly').checked,
+      rtcConfiguration: makeRTCConfiguration,
+      authorizeIncomingOffer: async request => {
+        return window.confirm('Accept a direct peer session from "' + request.peerID + '"? This peer can send you live audio/video.');
+      },
+      onTrack: (session, track, streams) => {
+        if (!activeSession) activeSession = session;
+        let stream = streams && streams[0];
+        if (!stream) stream = new MediaStream([track]);
+        $('remote').srcObject = stream;
+        log('Remote ' + track.kind + ' track received from ' + session.peerID);
+      },
+      onDataChannel: (session, channel) => {
+        if (!activeSession) {
+          activeSession = session;
+          stateSequence = 0;
+        }
+        waitForOpen(channel).then(() => {
+          if (activeSession === session) $('sendState').disabled = false;
+          log('Hami state DataChannel open with ' + session.peerID);
+        }).catch(error => log('DataChannel: ' + error.message));
+      },
+      onState: (session, state) => {
+        try {
+          const value = JSON.parse(new TextDecoder().decode(state.payload));
+          $('state').textContent = JSON.stringify({
+            peer: session.peerID,
+            epoch: state.epoch.toString(),
+            sequence: state.sequence.toString(),
+            value
+          }, null, 2);
+        } catch (_) {
+          $('state').textContent = 'Received ' + state.payload.byteLength + ' bytes from ' + session.peerID;
+        }
+      },
+      onConnectionState: (session, state) => {
+        if (!activeSession) activeSession = session;
+        log('Peer connection ' + session.peerID + ': ' + state);
+        setStatus('Peer: ' + state + '\nSignal ID: ' + session.id + '\nTransport: awaiting selected candidate pair');
+        if (state === 'connected') {
+          if (statsTimer) clearInterval(statsTimer);
+          refreshStats();
+          statsTimer = setInterval(refreshStats, 2000);
+        }
+      },
+      onError: error => log('Direct peer error: ' + error.message)
+    });
+  }
+
+  async function refreshStats() {
+    if (!activeSession || !activeSession.pc || activeSession.closed) return;
+    try {
+      const stats = await activeSession.pc.getStats();
+      let pair = null;
+      stats.forEach(report => {
+        if (report.type === 'candidate-pair' &&
+            (report.selected === true || (report.nominated === true && report.state === 'succeeded'))) {
+          pair = report;
+        }
+      });
+      if (!pair) {
+        setStatus('Peer: ' + activeSession.pc.connectionState + '\nSelected ICE candidate pair: not selected yet');
+        return;
+      }
+      const local = stats.get(pair.localCandidateId);
+      const remote = stats.get(pair.remoteCandidateId);
+      const localType = local && local.candidateType || 'unknown';
+      const remoteType = remote && remote.candidateType || 'unknown';
+      const route = localType === 'relay' || remoteType === 'relay' ? 'TURN relay path' : 'direct ICE candidate path';
+      setStatus(
+        'Peer: ' + activeSession.pc.connectionState +
+        '\nRoute: ' + route +
+        '\nLocal candidate: ' + localType +
+        '\nRemote candidate: ' + remoteType +
+        '\nRTT: ' + (pair.currentRoundTripTime == null ? 'n/a' : Math.round(pair.currentRoundTripTime * 1000) + ' ms') +
+        '\nBytes sent: ' + (pair.bytesSent || 0) +
+        '\nBytes received: ' + (pair.bytesReceived || 0) +
+        '\nSignal ID: ' + activeSession.id
+      );
+    } catch (error) {
+      log('Stats unavailable: ' + error.message);
+    }
+  }
+
+  $('connect').addEventListener('click', async () => {
+    $('connect').disabled = true;
+    try {
+      const server = parseHamiServerURI($('server').value);
+      const room = $('room').value.trim();
+      const identity = $('identity').value.trim();
+      const role = $('role').value;
+      if (!room || !identity) throw new Error('Room and identity are required.');
+      let token = $('token').value.trim();
+      if (!token) {
+        token = await requestBrowserToken(role, identity, server, room);
+        $('token').value = token;
+      }
+      client = new HamiClient({
+        serverUrl: server,
+        token,
+        room,
+        publisherID: identity,
+        viewerID: identity,
+        onError: error => log('Hami client: ' + error.message)
+      });
+      installDirectPeer();
+      await direct.waitForSignalingReady();
+      $('connect').disabled = true;
+      $('leave').disabled = false;
+      $('start').disabled = !(client.hasRole('publish') || client.hasRole('relay'));
+      log('Signaling connected as ' + identity + ' in room ' + room + ' (' + role + ')');
+      setStatus('Signaling connected.\nWaiting for direct peer offer or start camera.');
+    } catch (error) {
+      $('connect').disabled = false;
+      log('Connect failed: ' + error.message);
+      setStatus('Connect failed: ' + error.message);
+    }
+  });
+
+  $('start').addEventListener('click', async () => {
+    $('start').disabled = true;
+    try {
+      const target = $('target').value.trim();
+      if (!target) throw new Error('Target identity is required.');
+      localStream = await navigator.mediaDevices.getUserMedia({ video:true, audio:true });
+      $('local').srcObject = localStream;
+      activeSession = await direct.offer(target, localStream);
+      await waitForOpen(activeSession.dataChannel);
+      stateSequence = 0;
+      $('sendState').disabled = false;
+      log('Direct offer sent to ' + target + '. Media does not pass through the SFU.');
+      await refreshStats();
+    } catch (error) {
+      $('start').disabled = !client || !(client.hasRole('publish') || client.hasRole('relay'));
+      log('Start failed: ' + error.message);
+      setStatus('Start failed: ' + error.message);
+    }
+  });
+
+  $('sendState').addEventListener('click', () => {
+    if (!activeSession) return;
+    stateSequence++;
+    const payload = new TextEncoder().encode(JSON.stringify({
+      counter: stateSequence,
+      label: 'Hami shared state',
+      capturedAt: Date.now()
+    }));
+    try {
+      direct.sendState(activeSession.id, {
+        epoch: stateEpoch,
+        sequence: stateSequence,
+        kind: stateSequence === 1 ? HamiLiveState.KIND_SNAPSHOT : HamiLiveState.KIND_REPLACE,
+        payload
+      });
+      log('Sent replaceable state #' + stateSequence + ' (' + payload.byteLength + ' payload bytes)');
+    } catch (error) {
+      log('State send failed: ' + error.message);
+    }
+  });
+
+  $('leave').addEventListener('click', async () => {
+    if (statsTimer) clearInterval(statsTimer);
+    statsTimer = null;
+    if (direct) direct.closeAll();
+    direct = null;
+    if (client) {
+      try { await client.leave(); } catch (_) {}
+    }
+    client = null;
+    activeSession = null;
+    if (localStream) localStream.getTracks().forEach(track => track.stop());
+    localStream = null;
+    $('local').srcObject = null;
+    $('remote').srcObject = null;
+    $('connect').disabled = false;
+    $('start').disabled = true;
+    $('sendState').disabled = true;
+    $('leave').disabled = true;
+    setStatus('Disconnected.');
+    log('Disconnected.');
+  });
+})();
+</script>
+</body>
+</html>

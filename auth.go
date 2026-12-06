@@ -63,6 +63,7 @@ import (
 const (
 	sfuTokenRolePublish   = "publish"
 	sfuTokenRoleSubscribe = "subscribe"
+	sfuTokenRoleRelay     = "relay"
 
 	// sfuTokenMaxTTL is the longest lifetime a minted token may carry.
 	sfuTokenMaxTTL = 24 * time.Hour
@@ -121,7 +122,7 @@ func mintBrowserSFUTokenWithRoles(verifier *sfuAuthVerifier, subject string, rol
 
 func mintBrowserSFUTokenForRoom(verifier *sfuAuthVerifier, room, subject, role string, ttl time.Duration) (string, error) {
 	roles := []string{role}
-	if role == sfuTokenRolePublish {
+	if role == sfuTokenRolePublish || role == sfuTokenRoleRelay {
 		roles = append(roles, sfuTokenRoleSubscribe)
 	}
 	return mintBrowserSFUTokenWithRolesForRoom(verifier, room, subject, roles, ttl)
@@ -247,7 +248,7 @@ type sfuAuthVerifier struct {
 
 // validSFURole reports whether role is one the SFU grants.
 func validSFURole(role string) bool {
-	return role == sfuTokenRolePublish || role == sfuTokenRoleSubscribe
+	return role == sfuTokenRolePublish || role == sfuTokenRoleSubscribe || role == sfuTokenRoleRelay
 }
 
 // newSFUAuthVerifier builds a verifier for one room. The key is copied so the
@@ -497,9 +498,17 @@ func runMintToken(room, rolesFlag, subject string, ttl time.Duration) error {
 			continue
 		}
 		if !validSFURole(role) {
-			return fmt.Errorf("unknown token role %q (want %q or %q)", role, sfuTokenRolePublish, sfuTokenRoleSubscribe)
+			return fmt.Errorf("unknown token role %q (want %q, %q, or %q)", role, sfuTokenRolePublish, sfuTokenRoleSubscribe, sfuTokenRoleRelay)
 		}
 		roles = append(roles, role)
+	}
+	hasRelay, hasSubscribe := false, false
+	for _, role := range roles {
+		hasRelay = hasRelay || role == sfuTokenRoleRelay
+		hasSubscribe = hasSubscribe || role == sfuTokenRoleSubscribe
+	}
+	if hasRelay && !hasSubscribe {
+		roles = append(roles, sfuTokenRoleSubscribe)
 	}
 	token, err := verifier.mintSFUToken(room, subject, roles, ttl)
 	if err != nil {
