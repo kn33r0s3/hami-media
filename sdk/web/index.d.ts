@@ -51,12 +51,15 @@ export interface HamiClientOptions {
   onMemberJoined?: (member: HamiMember) => void;
   onMemberLeft?: (member: { id: string }) => void;
   onChat?: (message: { from: string; text: string; at: string }) => void;
-  onPeerSignal?: (signal: {
-    from: string;
-    signal_id: string;
-    kind: 'offer' | 'answer';
-    sdp: string;
-  }) => void;
+  onPeerSignal?: (signal: HamiPeerSignal) => void;
+}
+
+export interface HamiPeerSignal {
+  from: string;
+  to?: string;
+  signal_id: string;
+  kind: 'offer' | 'answer';
+  sdp: string;
 }
 
 export interface HamiError extends Error {
@@ -107,4 +110,106 @@ export declare class HamiClient {
   getState(): string;
   leave(): Promise<void>;
 }
+
+export interface HamiLiveStateFrame {
+  epoch: number | bigint;
+  sequence: number | bigint;
+  capturedAtUnixNano?: number | bigint;
+  kind: 1 | 2;
+  payload: Uint8Array | ArrayBuffer | ArrayBufferView;
+}
+export interface HamiLiveStateValue {
+  epoch: bigint;
+  sequence: bigint;
+  capturedAtUnixNano: bigint;
+  kind: 1 | 2;
+  payload: Uint8Array;
+}
+export type HamiLiveStateApplyResult = 'accepted' | 'ignored-stale' | 'need-snapshot';
+export declare class HamiLiveStateReceiver {
+  apply(frame: HamiLiveStateFrame): HamiLiveStateApplyResult;
+  getState(): HamiLiveStateValue | null;
+}
+export interface HamiLiveStateAPI {
+  readonly VERSION: number;
+  readonly HEADER_SIZE: number;
+  readonly MAX_PAYLOAD_BYTES: number;
+  readonly KIND_SNAPSHOT: 1;
+  readonly KIND_REPLACE: 2;
+  encode(frame: HamiLiveStateFrame): ArrayBuffer;
+  decode(input: Uint8Array | ArrayBuffer | ArrayBufferView): HamiLiveStateValue;
+  Receiver: new () => HamiLiveStateReceiver;
+  createReplaceableStateChannel(pc: RTCPeerConnection, label?: string): RTCDataChannel;
+  sendState(channel: RTCDataChannel, frame: HamiLiveStateFrame): void;
+  bindStateReceiver(channel: RTCDataChannel, receiver: HamiLiveStateReceiver, handlers?: {
+    onState?: (state: HamiLiveStateValue) => void;
+    onSnapshotRequest?: (epoch: bigint, sequence: bigint) => void;
+    onError?: (error: Error) => void;
+  }): void;
+}
+export declare const HamiLiveState: HamiLiveStateAPI;
+
+export interface HamiPeerRosterEntry {
+  id: string;
+  can_relay: boolean;
+}
+export interface HamiPeerTreePlan {
+  rootID: string;
+  maxChildren: number;
+  children: Record<string, string[]>;
+  parentByPeer: Record<string, string>;
+  fallback: string[];
+}
+export interface HamiPeerTreeAPI {
+  planFanout(peers: HamiPeerRosterEntry[], rootID: string, maxChildren: number): HamiPeerTreePlan;
+}
+export declare const HamiPeerTree: HamiPeerTreeAPI;
+
+export interface HamiDirectSession {
+  id: string;
+  peerID: string;
+  pc: RTCPeerConnection;
+  dataChannel: RTCDataChannel | null;
+  receiver: HamiLiveStateReceiver;
+  closed: boolean;
+  initiated: boolean;
+}
+export interface HamiDirectSignal {
+  from: string;
+  to?: string;
+  signal_id: string;
+  kind: 'offer' | 'answer';
+  sdp: string;
+}
+export interface HamiDirectPeerOptions {
+  rtcConfiguration?: RTCConfiguration | (() => RTCConfiguration);
+  relayOnly?: boolean;
+  pcFactory?: (configuration: RTCConfiguration) => RTCPeerConnection;
+  signalingTimeoutMs?: number;
+  iceGatheringTimeoutMs?: number;
+  onTrack?: (session: HamiDirectSession, track: MediaStreamTrack, streams: MediaStream[]) => void;
+  onState?: (session: HamiDirectSession, state: HamiLiveStateValue) => void;
+  onSnapshotRequest?: (session: HamiDirectSession, epoch: bigint, sequence: bigint) => void;
+  onDataChannel?: (session: HamiDirectSession, channel: RTCDataChannel) => void;
+  onConnectionState?: (session: HamiDirectSession, state: RTCPeerConnectionState) => void;
+  onICEConnectionState?: (session: HamiDirectSession, state: RTCIceConnectionState) => void;
+  onError?: (error: Error) => void;
+  authorizeIncomingOffer?: (request: {
+    peerID: string;
+    signalID: string;
+    kind: 'offer';
+  }) => boolean | Promise<boolean>;
+}
+export declare class HamiDirectPeer {
+  constructor(client: HamiClient, options?: HamiDirectPeerOptions);
+  readonly sessions: Map<string, HamiDirectSession>;
+  waitForSignalingReady(timeoutMs?: number): Promise<void>;
+  offer(targetIdentity: string, stream: MediaStream): Promise<HamiDirectSession>;
+  handleSignal(signal: HamiDirectSignal): Promise<HamiDirectSession | null>;
+  sendState(signalID: string, frame: HamiLiveStateFrame): void;
+  close(signalID: string): boolean;
+  closeAll(): void;
+}
+
+export { HamiClient, HamiDirectPeer };
 export default HamiClient;
