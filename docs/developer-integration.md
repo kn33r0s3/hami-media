@@ -1,0 +1,212 @@
+# Developer integration: self-hosted live video
+
+This guide connects an application to a self-hosted Hami-media SFU. Hami
+handles WebRTC publish/subscribe forwarding. Your application still owns user
+accounts, authorization policy, feed ranking, likes, comments, moderation,
+recording policy, and product UI.
+
+## 1. Build and run the SFU
+
+Use a Linux host with a publicly routable address and UDP ingress. Build the
+server from the repository:
+
+```sh
+git clone https://github.com/kn33r0s3/hami-media.git
+cd hami-media
+go build -trimpath -o hami-media .
+```
+
+Create a private HMAC key file and a dedicated room:
+
+```sh
+sudo install -d -m 0750 /etc/hami-media
+openssl rand -hex 32 | sudo tee /etc/hami-media/hmac.key >/dev/null
+sudo chmod 0600 /etc/hami-media/hmac.key
+```
+
+Run the server with the actual public IPv4/IPv6 address and an assigned UDP
+range. The values below are examples; replace the public address before use:
+
+```sh
+export HAMI_SFU_HMAC_KEY_FILE=/etc/hami-media/hmac.key
+export HAMI_SFU_ROOM=live
+export HAMI_SFU_ICE_PUBLIC_IP=YOUR_PUBLIC_IP
+export HAMI_SFU_ICE_PORT_MIN=40000
+export HAMI_SFU_ICE_PORT_MAX=41000
+./hami-media -mode serve -serve-listen 127.0.0.1:8080
+```
+
+The server's HTTP listener should remain private behind a trusted HTTPS
+reverse proxy. The complete UDP range must be routed to the Hami host and
+allowed by both the cloud firewall and the host firewall. An HTTPS reverse
+proxy only carries HTTP signaling and SSE; it does not carry WebRTC media.
+
+For a starter systemd unit and Caddy reverse-proxy example, see
+[deploy/](../deploy/README.md).
+
+## 2. Issue tokens from your backend
+
+Your backend authenticates a user first, chooses their room and role, and then
+mints a short-lived Hami token on a trusted host. The same HMAC key file must
+be available to the token issuer and the SFU. The key and the optional admin
+key are never returned to the client.
+
+Example Node.js helper (use fixed binary path and argument arrays; do not use
+a shell command string):
+
+```js
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+const HAMI_BINARY = '/usr/local/bin/hami-media';
+
+export async function mintHamiToken({ room, userId, role }) {
+  if (!['publish', 'subscribe'].includes(role)) throw new Error('invalid role');
+
+  const { stdout } = await execFileAsync(HAMI_BINARY, [
+    '-mode', 'mint-browser-token',
+    '-browser-token-room', room,
+    '-browser-token-subject', userId,
+    '-browser-token-role', role,
+    '-browser-token-ttl', '10m'
+  ], {
+    env: {
+      ...process.env,
+      HAMI_SFU_HMAC_KEY_FILE: '/etc/hami-media/hmac.key'
+    },
+    timeout: 5000,
+    maxBuffer: 16 * 1024
+  });
+
+  return stdout.trim();
+}
+```
+
+The `publish` token includes both `publish` and `subscribe` roles;
+the `subscribe` token grants viewer access only. Do not accept `room`,
+`role`, or `userId` blindly from the browser—derive them from the
+authenticated server-side session and your own authorization rules.
+
+## 3. Install the browser SDK in your app
+
+```sh
+npm install github:kn33r0s3/hami-media#main
+```
+
+```ts
+import HamiClient from 'hami-media-client';
+```
+
+The package supports CommonJS, ESM and TypeScript declarations. It is
+currently a browser SDK; native iOS, Android, React Native and Flutter clients
+are not part of this release.
+
+## 4. Publish a live session
+
+```ts
+const token = await fetch('/api/live/token', { method: 'POST' })
+  .then(response => {
+    if (!response.ok) throw new Error('token request failed');
+    return response.text();
+  });
+
+const stream = await navigator.mediaDevices.getUserMedia({
+  audio: true,
+  video: { width: { ideal: 720 }, height: { ideal: 1280 }, frameRate: { ideal: 30 } }
+});
+
+const publisher = new HamiClient({
+  serverUrl: 'https://media.example.com',
+  token,
+  room: 'live',
+  publisherID: currentUser.id,
+  viewerID: currentUser.id,
+  displayName: currentUser.displayName
+});
+
+await publisher.publish(stream);
+```
+
+Keep the publisher client and local tracks alive while the live session is
+active. On stop or unmount, call `await publisher.leave()`, then stop the
+camera/microphone tracks.
+
+## 5. Render a scrolling live feed
+
+The SDK returns a room member list with the tracks registered by each live
+publisher. Select the video's track ID dynamically; track IDs are assigned by
+WebRTC and must not be hard-coded.
+
+```ts
+const viewerToken = await fetch('/api/live/viewer-token', { method: 'POST' })
+  .then(response => response.text());
+
+async function watchPublisher(publisherID: string, video: HTMLVideoElement) {
+  const directory = new HamiClient({
+    serverUrl: 'https://media.example.com',
+    token: viewerToken,
+    room: 'live',
+    viewerID: currentUser.id
+  });
+
+  const { members } = await directory.getMembers();
+  const member = members.find(item => item.id === publisherID);
+  const track = member?.tracks.find(item => item.kind === 'video');
+  if (!track) throw new Error('live video track not found');
+
+  const client = new HamiClient({
+    serverUrl: 'https://media.example.com',
+    token: viewerToken,
+    room: 'live',
+    viewerID: currentUser.id,
+    subscriberID: currentUser.id + ':' + publisherID,
+    onTrack: (remoteTrack, streams) => {
+      video.srcObject = streams[0] ?? new MediaStream([remoteTrack]);
+      video.play().catch(() => showPlayButton());
+    }
+  });
+
+  await client.subscribe(member.id, track.id);
+  return () => client.leave();
+}
+```
+
+For a TikTok-style one-at-a-time feed, keep only the visible item's client
+active: call its cleanup function before subscribing to the next visible
+publisher. For a grid or multi-view layout, use a distinct `subscriberID`
+for every active publisher subscription and respect the server's subscriber
+admission limit. The bundled [feed example](../examples/feed.html) implements
+the one-active-stream pattern.
+
+## 6. Room lifecycle
+
+The configured `HAMI_SFU_ROOM` is created at startup. If
+`HAMI_ADMIN_KEY` is set to a secret of at least 32 bytes, your backend can
+create, list and delete rooms through the authenticated `/admin/rooms` API.
+The admin key must remain server-side. Set process-wide and per-room
+publisher/subscriber limits explicitly for the deployment. These are admission
+ceilings, not measured safe-capacity guarantees.
+
+## 7. Health and monitoring
+
+- `GET /health`: process readiness response.
+- `GET /stats`: aggregate room/publisher/subscriber and media counters.
+- `GET /metrics`: enable a loopback-only Prometheus listener as described
+  in the configuration guide; do not expose the metrics listener publicly.
+- Keep server logs and deployment alerts. A successful HTTP health request
+  does not prove that UDP media is reachable.
+
+## 8. Release gate before public traffic
+
+A developer can integrate the browser SDK and run a local or private-network
+test from the procedures above. Do not call the public deployment production
+certified until an independent remote device has published and another remote
+network has received decoded media through the advertised public ICE address.
+If using TURN, separately verify a real NAT-restricted client through relay.
+Run the app's security, abuse, resource, and capacity testing before opening
+public registration.
+
+Hami-media's current test evidence and remaining gaps are listed in
+[docs/known-limitations.md](known-limitations.md). This guide does not turn
+unverified remote networking or unmeasured capacity into a pass.

@@ -1,0 +1,34 @@
+{
+  "name": "hami-media-client",
+  "version": "0.4.0",
+  "description": "Browser WebRTC client for a self-hosted Hami-media SFU",
+  "license": "Apache-2.0",
+  "main": "./sdk/web/hami.js",
+  "module": "./sdk/web/index.mjs",
+  "types": "./sdk/web/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./sdk/web/index.d.ts",
+      "import": "./sdk/web/index.mjs",
+      "require": "./sdk/web/hami.js"
+    }
+  },
+  "files": [
+    "LICENSE",
+    "README.md",
+    "sdk/web/hami.js",
+    "sdk/web/index.mjs",
+    "sdk/web/index.d.ts",
+    "sdk/web/README.md",
+    "examples/feed.html",
+    "docs/developer-integration.md",
+    "docs/api.md",
+    "docs/api-auth.md",
+    "docs/configuration.md",
+    "docs/known-limitations.md",
+    "deploy/README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

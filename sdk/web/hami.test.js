@@ -4,16 +4,38 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const HamiClient = require('./hami.js');
 
-function fakePeerConnection(calls) {
+function fakePeerConnection(calls, options = {}) {
+  const listeners = new Map();
   const peer = {
+    iceGatheringState: options.gathering ? 'gathering' : 'complete',
+    localDescription: null,
     addTransceiver(track, init) {
       calls.push({ track, init });
       return {};
     },
-    async createOffer() {
-      return { type: 'offer', sdp: 'offer-sdp' };
+    addEventListener(name, handler) {
+      const handlers = listeners.get(name) || new Set();
+      handlers.add(handler);
+      listeners.set(name, handlers);
     },
-    async setLocalDescription() {},
+    removeEventListener(name, handler) {
+      const handlers = listeners.get(name);
+      if (handlers) handlers.delete(handler);
+    },
+    completeICEGathering() {
+      peer.iceGatheringState = 'complete';
+      for (const handler of listeners.get('icegatheringstatechange') || []) handler();
+    },
+    async createOffer() {
+      return { type: 'offer', sdp: 'offer-sdp-without-candidates' };
+    },
+    async setLocalDescription(description) {
+      peer.localDescription = {
+        type: description.type,
+        sdp: options.localSDP || 'offer-sdp-with-a=candidate:1 1 udp 1 127.0.0.1 40000 typ host'
+      };
+      if (options.gathering) setTimeout(() => peer.completeICEGathering(), 5);
+    },
     async setRemoteDescription() {},
     close() {
       peer.closed = true;
@@ -40,8 +62,12 @@ function newClient(options = {}) {
     },
     ...options
   });
-  client._post = async () => ({ answer: 'answer-sdp' });
-  return { client, calls, peers };
+  const posts = [];
+  client._post = async (path, body) => {
+    posts.push({ path, body });
+    return { answer: 'answer-sdp' };
+  };
+  return { client, calls, peers, posts };
 }
 
 test('publish negotiates three distinct RIDs only when simulcast is enabled', async () => {
@@ -229,4 +255,84 @@ test('getPeers returns authenticated live peers and relay flags', async () => {
 test('getPeers rejects invalid subscribe token', async () => {
   const { client } = newClient({ fetchImpl: async () => ({ ok: false, status: 401 }) });
   await assert.rejects(client.getPeers(), error => error.code === 'AUTH_ERROR');
+});
+
+
+test('publish waits for ICE gathering and sends the gathered local SDP', async () => {
+  const peer = fakePeerConnection([], { gathering: true });
+  const posts = [];
+  const client = new HamiClient({
+    serverUrl: 'http://127.0.0.1:8080',
+    token: 'test-token',
+    room: 'test-room',
+    publisherID: 'publisher-1',
+    pcFactory: () => peer
+  });
+  client._post = async (path, body) => {
+    assert.equal(peer.iceGatheringState, 'complete');
+    posts.push({ path, body });
+    return { answer: 'answer-sdp' };
+  };
+
+  await client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+
+  assert.equal(posts[0].path, '/publisher');
+  assert.match(posts[0].body.offer, /a=candidate:/);
+  assert.doesNotMatch(posts[0].body.offer, /without-candidates/);
+});
+
+test('subscribe waits for ICE gathering and sends the gathered local SDP', async () => {
+  const peer = fakePeerConnection([], { gathering: true });
+  const posts = [];
+  const client = new HamiClient({
+    serverUrl: 'http://127.0.0.1:8080',
+    token: 'test-token',
+    room: 'test-room',
+    viewerID: 'viewer-1',
+    pcFactory: () => peer
+  });
+  client._post = async (path, body) => {
+    assert.equal(peer.iceGatheringState, 'complete');
+    posts.push({ path, body });
+    return { answer: 'answer-sdp' };
+  };
+
+  await client.subscribe('publisher-1', 'video-1');
+
+  assert.equal(posts[0].path, '/viewer');
+  assert.match(posts[0].body.offer, /a=candidate:/);
+});
+
+test('leave removes the server-side viewer subscription by default', async () => {
+  const { client, peers, posts } = newClient();
+  await client.subscribe('publisher-1', 'video-1');
+  await client.leave();
+
+  assert.deepEqual(posts.map(call => call.path), ['/viewer', '/viewer/leave']);
+  assert.equal(posts[1].body.viewer_id, 'viewer-1');
+  assert.equal(posts[1].body.subscriber_id, 'viewer-1');
+  assert.equal(peers[0].closed, true);
+  assert.equal(client.getState(), 'left');
+});
+
+test('publish and subscribe reject missing signed-token identities before negotiation', async () => {
+  const noPublisher = newClient({ publisherID: '' }).client;
+  await assert.rejects(
+    noPublisher.publish({ getTracks: () => [{ kind: 'video' }] }),
+    error => error.code === 'INVALID_CONFIG'
+  );
+
+  const noViewer = newClient({ viewerID: '' }).client;
+  await assert.rejects(
+    noViewer.subscribe('publisher-1', 'video-1'),
+    error => error.code === 'INVALID_CONFIG'
+  );
+});
+
+test('package exposes the browser client through CommonJS and ESM imports', async () => {
+  assert.equal(require('../..'), HamiClient);
+  const esm = await import('./index.mjs');
+  assert.equal(esm.default, HamiClient);
+  assert.equal(esm.HamiClient, HamiClient);
+  assert.equal(HamiClient.VERSION, '0.4.0');
 });

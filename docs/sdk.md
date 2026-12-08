@@ -1,25 +1,131 @@
-# SDK status
+# SDK status and reference
 
-There is no supported client SDK. `sdk/web/hami.js` is an experimental browser
-client for the standalone `-mode=serve` signaling API. It uses separate
-publisher and viewer PeerConnections and browser HMAC tokens; never pass the
-internal SFU process Bearer token to a browser.
+Status: **browser SDK package added 8 Dec 2026 (v0.4.0)**.
 
-Video publishing remains single-encoding by default. The streamer page offers
-an opt-in three-encoding H.264 simulcast mode using `base`, `middle`, and
-`top` RIDs. A viewer can request a rendition; the router binds that
-subscription to one registered RID, and Hami Core reports an exact selection
-or a bounded fallback when a requested RID is absent. Switching renegotiates
-the viewer connection, requests a keyframe, and exposes the selected RID and
-decision inputs to the client.
+The supported client integration surface is the browser WebRTC SDK in
+`sdk/web/hami.js`, exported as the `hami-media-client` package. It can be
+installed directly from this GitHub repository:
 
-This path has request-level and selection-policy tests, but it has not yet been
-verified in a real browser-to-server media session. Browser encoder support,
-actual encoded dimensions/bitrates, keyframe recovery, sustained switching,
-and per-viewer network adaptation remain unverified. The current Core decision
-uses the viewer's requested RID and registered publisher RIDs only; it does not
-yet use viewport dimensions or measured receive bandwidth, and its observations
-are not persisted as ledger events. Do not treat this experimental path as a
-production SDK or as measured information/CPU savings.
+```sh
+npm install github:kn33r0s3/hami-media#main
+```
 
-iOS/Android SDKs and physical-device testing are not implemented.
+It exposes CommonJS, ESM, and TypeScript declarations. The standalone server
+is still a Go executable started with `-mode serve`; this is not an importable
+Go SFU library.
+
+## Platform scope
+
+- **Supported SDK surface:** browser JavaScript WebRTC clients.
+- **Not implemented:** React Native, iOS/Swift, Android/Kotlin, Flutter, or
+  other native SDKs.
+- **Not claimed:** a public-network, NAT/TURN, mobile-device or capacity
+  certification. Those require separate real-device tests.
+
+## Core API
+
+`new HamiClient(options)`
+
+Required constructor fields:
+
+| Field | Meaning |
+|---|---|
+| `serverUrl` | HTTPS URL of the self-hosted Hami signaling API (HTTP is suitable only for local development). |
+| `token` | Short-lived signed Hami token issued by a trusted backend. |
+| `room` | Room claim in the token. |
+| `publisherID` | Required when calling `publish()`; must match the token subject. |
+| `viewerID` | Required when calling `subscribe()`; must match the token subject. |
+| `subscriberID` | Unique subscription connection ID. Defaults to `viewerID`; set a distinct ID for multiple simultaneous subscriptions. |
+
+Other options: `displayName`, `simulcast`, `rtcConfiguration`,
+`iceGatheringTimeoutMs`, `pcFactory`, `fetchImpl`,
+`eventSourceFactory`, and media/event callbacks.
+
+## Publishing
+
+```ts
+import HamiClient from 'hami-media-client';
+
+const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+const publisher = new HamiClient({
+  serverUrl: 'https://media.example.com',
+  token: publishToken,
+  room: 'live',
+  publisherID: currentUser.id,
+  viewerID: currentUser.id
+});
+
+await publisher.publish(stream);
+// stop:
+await publisher.leave();
+stream.getTracks().forEach(track => track.stop());
+```
+
+Publishing performs a non-trickle SDP exchange. The SDK waits for ICE gathering
+to complete and sends the gathered `localDescription.sdp`; it fails with
+`ICE_GATHERING_TIMEOUT` rather than silently sending an incomplete offer.
+
+## Subscribing
+
+```ts
+const viewer = new HamiClient({
+  serverUrl: 'https://media.example.com',
+  token: viewerToken,
+  room: 'live',
+  viewerID: currentUser.id,
+  subscriberID: currentUser.id + ':' + publisherID,
+  onTrack: (track, streams) => {
+    video.srcObject = streams[0] ?? new MediaStream([track]);
+    video.play().catch(() => showPlayButton());
+  }
+});
+
+const { members } = await viewer.getMembers();
+const member = members.find(item => item.id === publisherID);
+const videoTrack = member?.tracks.find(track => track.kind === 'video');
+if (!videoTrack) throw new Error('video track not found');
+await viewer.subscribe(member.id, videoTrack.id);
+
+// Important: this posts /viewer/leave and closes the local PeerConnection.
+await viewer.leave();
+```
+
+Each `HamiClient` owns one publishing or viewing PeerConnection. Use one
+client per active viewer subscription. Before changing feed items, call
+`leave()` on the prior client. `leave()` releases the server-side viewer
+subscription by default; pass `viewerLeavePath: false` only when a custom
+lifecycle owns server cleanup.
+
+## Other methods
+
+| Method | Purpose |
+|---|---|
+| `publish(stream)` | Publish the tracks in a MediaStream. |
+| `subscribe(publisherID, trackID, options?)` | Subscribe to a published track. |
+| `getMembers(room?)` | List publishers and registered media tracks. |
+| `getPeers(room?)` | List authenticated peer identities and relay capability. |
+| `connectEvents(room?)` | Listen for publisher, chat and peer-signaling events via SSE. |
+| `sendChat(text)` | Send a room chat message. |
+| `switchLayer(layer)` | Leave and re-create a subscription for a selected RID. |
+| `replaceVideoTrack(track)` | Replace the publisher's outgoing video track. |
+| `muteAudio(muted)`, `muteVideo(muted)` | Toggle outgoing track enabled state. |
+| `shareScreen()`, `stopScreenShare()` | Replace the outgoing video track with/from display capture. |
+| `stopPublishing()` | Stop the outgoing publisher session but retain other client state. |
+| `leave()` | Release server subscriptions, stop publishing and close local connections/events. |
+| `getRTCConfiguration()` | Return the configured or token-derived WebRTC configuration. |
+
+## Token issuance and trust boundary
+
+Tokens are HMAC-SHA256 signed and bound to room, identity, role and expiry.
+The HMAC key must remain on a trusted host. Use the server-side
+`-mode mint-browser-token` command to issue per-user credentials; never
+embed `HAMI_SFU_HMAC_KEY`, `HAMI_SFU_HMAC_KEY_FILE`, or `HAMI_ADMIN_KEY`
+in frontend code. See [API and auth](api-auth.md) and the
+[developer integration guide](developer-integration.md).
+
+## Verification boundary
+
+The browser client is covered by the SDK unit tests in CI. The ICE-gathering
+wait and default viewer cleanup path have explicit regression tests. That
+does not establish external-device connectivity, public TURN relay success,
+or production capacity. See [Known limitations](known-limitations.md).

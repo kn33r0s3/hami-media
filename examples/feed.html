@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hami live feed example</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #090b10; color: #f4f5f7; }
+    header { position: sticky; top: 0; z-index: 2; padding: 14px; background: #11151dcc; backdrop-filter: blur(12px); }
+    h1 { margin: 0 0 8px; font-size: 18px; }
+    .config { display: grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); gap: 8px; }
+    input,button { min-width: 0; border: 1px solid #384050; border-radius: 8px; padding: 10px; background: #171d28; color: inherit; }
+    button { cursor: pointer; font-weight: 650; }
+    #status { margin-top: 8px; color: #abb6c8; font-size: 13px; }
+    #feed { height: calc(100vh - 185px); overflow-y: auto; scroll-snap-type: y mandatory; }
+    .item { min-height: 100%; padding: 18px; display: grid; place-items: center; scroll-snap-align: start; }
+    .card { width: min(100%, 460px); aspect-ratio: 9 / 16; max-height: 100%; background: #151a23; border-radius: 18px; overflow: hidden; position: relative; }
+    video { width: 100%; height: 100%; object-fit: cover; background: #000; }
+    .overlay { position: absolute; inset: auto 0 0; padding: 20px 16px; background: linear-gradient(transparent,#000b); display: flex; align-items: end; justify-content: space-between; gap: 12px; }
+    .overlay strong { display: block; margin-bottom: 4px; }
+    .overlay small { color: #c4ccda; }
+    .overlay button { background: #f4f5f7; color: #10131a; border: 0; }
+    .empty { padding: 40px 20px; text-align: center; color: #aab4c4; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Hami live feed · developer example</h1>
+    <div class="config">
+      <input id="server" value="http://127.0.0.1:8080" aria-label="Hami server URL" placeholder="Hami server URL">
+      <input id="room" value="live" aria-label="Room" placeholder="Room">
+      <input id="viewer" aria-label="Viewer identity" placeholder="Viewer identity">
+      <input id="token" aria-label="Subscribe token" placeholder="Short-lived subscribe token">
+      <button id="load">Load live feed</button>
+    </div>
+    <div id="status">Enter a server URL, viewer identity, and backend-issued subscribe token.</div>
+  </header>
+  <main id="feed"><div class="empty">No feed loaded.</div></main>
+
+  <script src="/sdk/web/hami.js"></script>
+  <script>
+    (function () {
+      const $ = id => document.getElementById(id);
+      const feed = $('feed');
+      let members = [];
+      let observer = null;
+      let active = null;
+      let directory = null;
+      let selectionSerial = 0;
+      let selectionQueue = Promise.resolve();
+
+      function config() {
+        return {
+          serverUrl: $('server').value.trim().replace(/\/$/, ''),
+          room: $('room').value.trim(),
+          viewerID: $('viewer').value.trim(),
+          token: $('token').value.trim()
+        };
+      }
+      function status(message) { $('status').textContent = message; }
+
+      async function releaseActive() {
+        if (!active) return;
+        const previous = active;
+        active = null;
+        try { await previous.client.leave(); }
+        catch (error) { console.warn('subscription cleanup failed', error); }
+        previous.video.pause();
+        previous.video.srcObject = null;
+      }
+
+      async function watch(member, video, serial) {
+        if (serial !== selectionSerial) return;
+        if (active && active.publisherID === member.id) return;
+        await releaseActive();
+        if (serial !== selectionSerial) return;
+        const cfg = config();
+        const videoTrack = (member.tracks || []).find(track => track.kind === 'video');
+        if (!videoTrack) {
+          status('The publisher has not registered a video track yet.');
+          return;
+        }
+        const client = new HamiClient({
+          serverUrl: cfg.serverUrl,
+          room: cfg.room,
+          token: cfg.token,
+          viewerID: cfg.viewerID,
+          subscriberID: cfg.viewerID + ':' + member.id,
+          onTrack: (track, streams) => {
+            video.srcObject = streams[0] || new MediaStream([track]);
+            video.play().catch(() => status('Press play on the video to start playback.'));
+          },
+          onConnectionState: state => status('Watching ' + member.name + ' · ICE ' + state),
+          onError: error => status(error.code + ': ' + error.message)
+        });
+        active = { publisherID: member.id, client, video };
+        try {
+          await client.subscribe(member.id, videoTrack.id);
+          if (serial === selectionSerial) status('Watching ' + (member.name || member.id));
+          else await releaseActive();
+        } catch (error) {
+          if (active && active.client === client) await releaseActive();
+          if (serial === selectionSerial) status(error.code + ': ' + error.message);
+        }
+      }
+
+      function scheduleWatch(member, video) {
+        const serial = ++selectionSerial;
+        selectionQueue = selectionQueue.then(() => watch(member, video, serial))
+          .catch(error => status('Feed transition failed: ' + error.message));
+      }
+
+      async function refreshMembers() {
+        if (!directory) return;
+        try {
+          const result = await directory.getMembers();
+          members = result.members || [];
+          render();
+        } catch (error) {
+          status(error.code + ': ' + error.message);
+        }
+      }
+
+      function render() {
+        if (observer) observer.disconnect();
+        feed.replaceChildren();
+        if (!members.length) {
+          const empty = document.createElement('div');
+          empty.className = 'empty';
+          empty.textContent = 'No live publishers in this room.';
+          feed.append(empty);
+          return;
+        }
+        observer = new IntersectionObserver(entries => {
+          entries
+            .filter(entry => entry.isIntersecting && entry.intersectionRatio >= 0.72)
+            .sort((a, b) => b.intersectionRatio - a.intersectionRatio)
+            .slice(0, 1)
+            .forEach(entry => {
+              const member = members[Number(entry.target.dataset.index)];
+              const video = entry.target.querySelector('video');
+              if (member) scheduleWatch(member, video);
+            });
+        }, { root: feed, threshold: [0.72, 0.9] });
+
+        if (active && !members.some(member => member.id === active.publisherID)) {
+          releaseActive();
+        }
+        members.forEach((member, index) => {
+          const section = document.createElement('section');
+          section.className = 'item';
+          section.dataset.index = String(index);
+          const card = document.createElement('div');
+          card.className = 'card';
+          const video = document.createElement('video');
+          video.autoplay = true;
+          video.playsInline = true;
+          video.muted = true;
+          video.controls = true;
+          if (active && active.publisherID === member.id) {
+            video.srcObject = active.video.srcObject;
+            active.video = video;
+            video.play().catch(() => {});
+          }
+          const overlay = document.createElement('div');
+          overlay.className = 'overlay';
+          const text = document.createElement('div');
+          const name = document.createElement('strong');
+          name.textContent = member.name || member.id;
+          const id = document.createElement('small');
+          id.textContent = member.id;
+          text.append(name, id);
+          const button = document.createElement('button');
+          button.textContent = 'Watch';
+          button.addEventListener('click', () => scheduleWatch(member, video));
+          overlay.append(text, button);
+          card.append(video, overlay);
+          section.append(card);
+          feed.append(section);
+          observer.observe(section);
+        });
+      }
+
+      $('load').addEventListener('click', async () => {
+        const cfg = config();
+        if (!cfg.serverUrl || !cfg.room || !cfg.viewerID || !cfg.token) {
+          status('All four fields are required. Get the token from your backend.');
+          return;
+        }
+        await releaseActive();
+        if (directory) await directory.leave();
+        directory = new HamiClient({
+          ...cfg,
+          onMemberJoined: () => setTimeout(refreshMembers, 250),
+          onMemberLeft: () => refreshMembers(),
+          onError: error => status(error.code + ': ' + error.message)
+        });
+        status('Loading room members…');
+        try {
+          const result = await directory.getMembers();
+          members = result.members || [];
+          render();
+          directory.connectEvents();
+          status('Found ' + members.length + ' publisher(s). Scroll to a live item.');
+        } catch (error) {
+          status(error.code + ': ' + error.message);
+        }
+      });
+
+      window.addEventListener('pagehide', () => {
+        if (active) active.client.leave();
+        if (directory) directory.leave();
+      });
+    })();
+  </script>
+</body>
+</html>

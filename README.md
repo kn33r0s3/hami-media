@@ -140,23 +140,49 @@ publisher cap, 10,000 total viewers, and a 150 ms delivered-frame p99 gate.
 They do not describe the browser `serve` defaults. See
 [docs/configuration.md](docs/configuration.md) for every flag and setting.
 
-## Use it in your own code
+## Integrate into your application
 
-Today hami-media is a program you run, not a library you import. The
-server-facing browser pages are examples, not a supported client SDK. You can:
+The self-hosted SFU runs as a Go server process. Your web application imports
+the **browser client SDK** and connects to that server:
 
-1. **Run the browser `serve` mode** for the built-in loopback demo. See the
-   [browser quickstart](docs/setup.md#first-browser-stream-loopback).
-2. **Use the internal M7-H signaling API only for its proof harness.** It is
-   not a supported public SDK or integration gateway; the browser `serve` mode
-   has a separate HMAC-token contract. See [API and auth](docs/api-auth.md).
-3. **Run the optional TURN relay.** Its real-NAT browser path remains
-   unverified; see [TURN](docs/turn.md).
+```sh
+npm install github:kn33r0s3/hami-media#main
+```
 
-JavaScript/TypeScript, Kotlin/Java, Swift, Dart, and React Native
-client SDKs are not supported or implemented.
+```ts
+import HamiClient from 'hami-media-client';
 
-Splitting the server core into an importable Go package is planned work. It is listed under [Known limits](#known-limits).
+const viewer = new HamiClient({
+  serverUrl: 'https://media.example.com',
+  token: viewerToken, // issued by your authenticated backend
+  room: 'live',
+  viewerID: currentUser.id,
+  subscriberID: currentUser.id + ':' + publisherID,
+  onTrack: (track, streams) => {
+    video.srcObject = streams[0] ?? new MediaStream([track]);
+  }
+});
+
+const { members } = await viewer.getMembers();
+const publisher = members.find(member => member.id === publisherID);
+const videoTrack = publisher?.tracks.find(track => track.kind === 'video');
+if (!videoTrack) throw new Error('No video track is available');
+await viewer.subscribe(publisher.id, videoTrack.id);
+
+// Always release the server-side subscription when leaving the feed item.
+await viewer.leave();
+```
+
+The SDK also supports publisher sessions, simulcast requests, track replacement,
+mute controls, room events and chat. See the [developer integration guide](docs/developer-integration.md)
+and [SDK reference](docs/sdk.md). A vertical-feed example is available at
+`/examples/feed.html` when the Hami `serve` endpoint is running.
+
+**Platform boundary:** this is an official browser JavaScript integration
+surface for web apps and browser views. React Native, Swift, Android-native and
+Flutter SDKs are not implemented. The SFU server itself is still a separately
+self-hosted executable; it is not an importable Go library.
+
 
 ## What it is built on
 
@@ -176,6 +202,7 @@ Splitting the server core into an importable Go package is planned work. It is l
 - [Cost comparison](docs/cost-comparison.md) — an explicit LiveKit Cloud
   scenario and why Hami's cost advantage is not yet measurable.
 - [API and auth](docs/api-auth.md) — endpoints and tokens.
+- [Developer integration](docs/developer-integration.md) — install the SDK, issue tokens from your backend, deploy the SFU, and build a live feed.
 - [TURN](docs/turn.md) — relaying for viewers behind strict routers.
 - [Troubleshooting](docs/troubleshooting.md) — common failures.
 - [Measurement harness notes](docs/integration.md) — how latency is measured.
@@ -185,7 +212,7 @@ Splitting the server core into an importable Go package is planned work. It is l
 
 ## Known limits
 
-- **No library package yet.** The server core is one `package main`. A split into an importable package with a thin command is the next structural job. It was left out of this release on purpose: a second change to the same files is landing now, and the split must be done against the finished files, not a snapshot.
+- **No importable Go SFU library yet.** The `hami-media-client` package is importable by browser JavaScript/TypeScript apps, but the SFU itself remains a separately hosted Go executable (`package main`). Embedding the SFU directly inside another Go process is not supported.
 - **The detector only knows what was measured.** Its recommendation comes from the anchor table (20 x 5,000, 20 x 6,000, 20 x 7,000, 20 x 7,200, 20 x 7,500 and 20 x 8,000 passed; 20 x 10,000 failed at the Mac loopback wall). A pending 10 x 6,000 row is not used until its measurement lands. See [docs/capacity.md](docs/capacity.md).
 - **Production multi-room capacity is unknown.** Room isolation has
   synthetic-browser coverage and one bounded local Pion overload test, but

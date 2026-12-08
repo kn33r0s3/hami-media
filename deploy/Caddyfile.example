@@ -1,0 +1,6 @@
+# Replace the domain with a DNS name pointing at the Hami host.
+# Caddy terminates HTTPS for signaling and SSE. WebRTC media still uses
+# the separately exposed UDP ICE range configured in serve.env.
+media.example.com {
+    reverse_proxy 127.0.0.1:8080
+}

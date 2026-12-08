@@ -11,7 +11,7 @@
 (function (global) {
   'use strict';
 
-  var VERSION = '0.3.1';
+  var VERSION = '0.4.0';
   var LAYERS = ['base', 'middle', 'top']; // 180p15, 360p30, 720p30
   var SIMULCAST_ENCODINGS = [
     { rid: 'base', scaleResolutionDownBy: 4, maxBitrate: 180000, maxFramerate: 15 },
@@ -40,12 +40,42 @@
       .replace(/\/Users\/[^\s]*/g, '[home]');
   }
 
+  // Single-offer signaling does not trickle ICE candidates. Wait until the
+  // candidate gathering phase completes and send localDescription.sdp.
+  function waitForIceGatheringComplete(pc, timeoutMs) {
+    if (!pc || pc.iceGatheringState === 'complete') return Promise.resolve();
+    var timeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 8000;
+    return new Promise(function (resolve, reject) {
+      var previousHandler = pc.onicegatheringstatechange;
+      var timer = global.setTimeout(function () {
+        cleanup();
+        reject(HamiError('ICE_GATHERING_TIMEOUT', 'ICE candidate gathering did not complete before timeout'));
+      }, timeout);
+      function cleanup() {
+        global.clearTimeout(timer);
+        if (pc.removeEventListener) pc.removeEventListener('icegatheringstatechange', check);
+        else if (pc.onicegatheringstatechange === handleStateChange) pc.onicegatheringstatechange = previousHandler || null;
+      }
+      function check() {
+        if (pc.iceGatheringState === 'complete') { cleanup(); resolve(); }
+      }
+      function handleStateChange(event) {
+        if (typeof previousHandler === 'function') previousHandler.call(pc, event);
+        check();
+      }
+      if (pc.addEventListener) pc.addEventListener('icegatheringstatechange', check);
+      else pc.onicegatheringstatechange = handleStateChange;
+      check();
+    });
+  }
+
   // setH264CodecPreference sets codec preferences to H.264 profile 42001f
   // on the video transceiver before createOffer (S2, D13).
   function setH264CodecPreference(transceiver) {
     if (!transceiver || !transceiver.setCodecPreferences) return;
-    if (!RTCRtpSender || !RTCRtpSender.getCapabilities) return;
-    var caps = RTCRtpSender.getCapabilities('video');
+    var senderAPI = global.RTCRtpSender;
+    if (!senderAPI || !senderAPI.getCapabilities) return;
+    var caps = senderAPI.getCapabilities('video');
     if (!caps || !caps.codecs) return;
     var h264Codecs = caps.codecs.filter(function (c) {
       return c.mimeType === 'video/H264' &&
@@ -87,7 +117,9 @@
     this.publisherID = opts.publisherID || '';
     this.viewerID = opts.viewerID || '';
     this.subscriberID = opts.subscriberID || this.viewerID;
-    this.viewerLeavePath = opts.viewerLeavePath || '';
+    this.viewerLeavePath = opts.viewerLeavePath === undefined ? '/viewer/leave' : opts.viewerLeavePath;
+    this.iceGatheringTimeoutMs = Number.isFinite(opts.iceGatheringTimeoutMs) && opts.iceGatheringTimeoutMs > 0 ? opts.iceGatheringTimeoutMs : 8000;
+    this.rtcConfiguration = opts.rtcConfiguration || null;
     this.displayName = opts.displayName || '';
     this.simulcast = opts.simulcast === true;
     this.pc = null;
@@ -101,9 +133,13 @@
     this.onMemberLeft = opts.onMemberLeft || null;
     this.onChat = opts.onChat || null;
     this.onPeerSignal = opts.onPeerSignal || null;
-    this._pcFactory = opts.pcFactory || function (config) { return new RTCPeerConnection(config); };
-    this._fetch = opts.fetchImpl || fetch.bind(global);
-    this._getUserMedia = opts.getUserMedia || (navigator.mediaDevices && navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices));
+    this._pcFactory = opts.pcFactory || function (config) {
+      if (typeof global.RTCPeerConnection !== 'function') throw HamiError('UNSUPPORTED_PLATFORM', 'RTCPeerConnection is not available in this runtime');
+      return new global.RTCPeerConnection(config);
+    };
+    this._fetch = opts.fetchImpl || (typeof global.fetch === 'function' ? global.fetch.bind(global) : null);
+    this._getUserMedia = opts.getUserMedia || (global.navigator && global.navigator.mediaDevices && global.navigator.mediaDevices.getUserMedia.bind(global.navigator.mediaDevices));
+    this._eventSourceFactory = opts.eventSourceFactory || null;
     this._eventSource = null;
     this._localStream = null;
     this._cameraTrack = null;
@@ -113,6 +149,7 @@
   }
 
   HamiClient.prototype._post = async function (path, body) {
+    if (!this._fetch) throw HamiError('UNSUPPORTED_PLATFORM', 'fetch is not available in this runtime');
     var res;
     try {
       res = await this._fetch(this.serverUrl + path, {
@@ -142,50 +179,63 @@
   // publish() creates a PeerConnection and negotiates a publish
   // offer (sendonly). The token must grant "publish" role.
   HamiClient.prototype.publish = async function (stream) {
-    if (!stream) throw HamiError('INVALID_CONFIG', 'a MediaStream is required');
-    this.publishPC = this._pcFactory(iceConfigFromToken(this.token));
+    if (!stream || typeof stream.getTracks !== 'function') throw HamiError('INVALID_CONFIG', 'a MediaStream is required');
+    if (!this.publisherID) throw HamiError('INVALID_CONFIG', 'publisherID is required before publish()');
+    if (this.publishPC) throw HamiError('ALREADY_PUBLISHING', 'this client is already publishing');
+    var tracks = stream.getTracks();
+    if (!tracks || tracks.length === 0) throw HamiError('INVALID_CONFIG', 'the MediaStream has no tracks');
+
+    var publishPC = this._pcFactory(this.getRTCConfiguration());
+    this.publishPC = publishPC;
     var self = this;
-    var publishPC = this.publishPC;
+    var registered = false;
     publishPC.oniceconnectionstatechange = function () {
-      if (self.publishPC === publishPC && self.onConnectionState) {
-        self.onConnectionState(publishPC.iceConnectionState);
-      }
+      if (self.publishPC === publishPC && self.onConnectionState) self.onConnectionState(publishPC.iceConnectionState);
     };
     this._localStream = stream;
 
-    stream.getTracks().forEach(function (track) {
-      if (track.kind === 'audio') track.enabled = !self._audioMuted;
-      if (track.kind === 'video') track.enabled = !self._videoMuted;
-      var init = { direction: 'sendonly' };
-      if (track.kind === 'video' && self.simulcast) {
-        init.sendEncodings = simulcastEncodingParameters();
-      }
-      var transceiver = self.publishPC.addTransceiver(track, init);
-      // S2: set H.264 42001f preference on video transceivers
-      if (track.kind === 'video') {
-        setH264CodecPreference(transceiver);
-        self._cameraTrack = track;
-      }
-    });
+    try {
+      tracks.forEach(function (track) {
+        if (track.kind === 'audio') track.enabled = !self._audioMuted;
+        if (track.kind === 'video') track.enabled = !self._videoMuted;
+        var init = { direction: 'sendonly' };
+        if (track.kind === 'video' && self.simulcast) init.sendEncodings = simulcastEncodingParameters();
+        var transceiver = publishPC.addTransceiver(track, init);
+        if (track.kind === 'video') {
+          setH264CodecPreference(transceiver);
+          self._cameraTrack = track;
+        }
+      });
 
-    var offer = await this.publishPC.createOffer();
-    await this.publishPC.setLocalDescription(offer);
-    var ans = await this._post('/publisher', {
-      room_id: this.room,
-      publisher_id: this.publisherID,
-      offer: offer.sdp,
-      renditions: this.simulcast ? LAYERS.slice() : [],
-      token: this.token,
-      display_name: this.displayName
-    });
-    if (!ans.answer) throw HamiError('SERVER_ERROR', 'publish answer missing');
-    await this.publishPC.setRemoteDescription({ type: 'answer', sdp: ans.answer });
-    this._state = 'live';
-    return {
-      published: stream.getTracks().length,
-      simulcast: this.simulcast,
-      renditions: this.simulcast ? LAYERS.slice() : []
-    };
+      var offer = await publishPC.createOffer();
+      await publishPC.setLocalDescription(offer);
+      await waitForIceGatheringComplete(publishPC, this.iceGatheringTimeoutMs);
+      var localSDP = publishPC.localDescription && publishPC.localDescription.sdp;
+      if (!localSDP) throw HamiError('SDP_ERROR', 'local SDP offer is missing after ICE gathering');
+
+      var ans = await this._post('/publisher', {
+        room_id: this.room,
+        publisher_id: this.publisherID,
+        offer: localSDP,
+        renditions: this.simulcast ? LAYERS.slice() : [],
+        token: this.token,
+        display_name: this.displayName
+      });
+      registered = true;
+      if (!ans.answer) throw HamiError('SERVER_ERROR', 'publish answer missing');
+      await publishPC.setRemoteDescription({ type: 'answer', sdp: ans.answer });
+      this._state = 'live';
+      return { published: tracks.length, simulcast: this.simulcast, renditions: this.simulcast ? LAYERS.slice() : [] };
+    } catch (error) {
+      if (registered) {
+        try { await this._post('/publisher/leave', { room_id: this.room, publisher_id: this.publisherID, token: this.token }); }
+        catch (_) { /* best-effort server cleanup */ }
+      }
+      try { publishPC.close(); } catch (_) { /* already closed */ }
+      if (this.publishPC === publishPC) this.publishPC = null;
+      this._state = this.pc ? 'watching' : 'idle';
+      throw error;
+    }
   };
 
   HamiClient.prototype.replaceVideoTrack = async function (track) {
@@ -207,64 +257,96 @@
   // offer (recvonly). The token must grant "subscribe" role.
   HamiClient.prototype.subscribe = async function (publisherID, trackID, options) {
     options = options || {};
+    if (!this.viewerID) throw HamiError('INVALID_CONFIG', 'viewerID is required before subscribe()');
+    if (typeof publisherID !== 'string' || !publisherID) throw HamiError('INVALID_CONFIG', 'publisherID is required before subscribe()');
+    if (typeof trackID !== 'string' || !trackID) throw HamiError('INVALID_CONFIG', 'trackID is required before subscribe()');
+    if (this.pc) throw HamiError('ALREADY_SUBSCRIBED', 'this client already has an active viewer connection');
     var requestedLayer = options.layer || this.layer;
-    if (LAYERS.indexOf(requestedLayer) === -1) {
-      throw HamiError('INVALID_LAYER', 'layer must be one of ' + LAYERS.join(', '));
-    }
+    if (LAYERS.indexOf(requestedLayer) === -1) throw HamiError('INVALID_LAYER', 'layer must be one of ' + LAYERS.join(', '));
+
+    this.subscriberID = this.subscriberID || this.viewerID;
     this._publisherID = publisherID;
     this._trackID = trackID;
-    this.pc = this._pcFactory(iceConfigFromToken(this.token));
+    var pc = this._pcFactory(this.getRTCConfiguration());
+    this.pc = pc;
     var self = this;
-    var pc = this.pc;
-    this.pc.ontrack = function (ev) { if (self.onTrack) self.onTrack(ev.track, ev.streams); };
-    this.pc.oniceconnectionstatechange = function () {
+    var registered = false;
+    pc.ontrack = function (ev) { if (self.onTrack) self.onTrack(ev.track, ev.streams); };
+    pc.oniceconnectionstatechange = function () {
       if (self.pc === pc && self.onConnectionState) self.onConnectionState(pc.iceConnectionState);
     };
-    this.pc.addTransceiver('video', { direction: 'recvonly' });
-    this.pc.addTransceiver('audio', { direction: 'recvonly' });
-    var offer = await this.pc.createOffer();
-    await this.pc.setLocalDescription(offer);
-    var key = { publisher_id: publisherID, track_id: trackID };
-    key.layer = requestedLayer;
-    var ans = await this._post('/viewer', {
-      room_id: this.room,
-      viewer_id: this.viewerID,
-      subscriber_id: this.subscriberID,
-      key: key,
-      offer: offer.sdp,
-      token: this.token,
-      switching: options.switching === true
-    });
-    if (!ans.answer) throw HamiError('SERVER_ERROR', 'subscribe answer missing');
-    await this.pc.setRemoteDescription({ type: 'answer', sdp: ans.answer });
-    this._state = 'watching';
-    this.layer = ans.layer || 'single';
-    this.renditionDecision = ans.rendition_decision || null;
-    return { room: this.room, layer: this.layer, renditionDecision: this.renditionDecision };
+
+    try {
+      pc.addTransceiver('video', { direction: 'recvonly' });
+      pc.addTransceiver('audio', { direction: 'recvonly' });
+      var offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await waitForIceGatheringComplete(pc, this.iceGatheringTimeoutMs);
+      var localSDP = pc.localDescription && pc.localDescription.sdp;
+      if (!localSDP) throw HamiError('SDP_ERROR', 'local SDP offer is missing after ICE gathering');
+
+      var key = { publisher_id: publisherID, track_id: trackID, layer: requestedLayer };
+      var ans = await this._post('/viewer', {
+        room_id: this.room,
+        viewer_id: this.viewerID,
+        subscriber_id: this.subscriberID,
+        key: key,
+        offer: localSDP,
+        token: this.token,
+        switching: options.switching === true
+      });
+      registered = true;
+      if (!ans.answer) throw HamiError('SERVER_ERROR', 'subscribe answer missing');
+      await pc.setRemoteDescription({ type: 'answer', sdp: ans.answer });
+      this._state = 'watching';
+      this.layer = ans.layer || 'single';
+      this.renditionDecision = ans.rendition_decision || null;
+      return { room: this.room, layer: this.layer, renditionDecision: this.renditionDecision };
+    } catch (error) {
+      if (registered) {
+        try { await this._post('/viewer/leave', { room_id: this.room, viewer_id: this.viewerID, subscriber_id: this.subscriberID, token: this.token }); }
+        catch (_) { /* best-effort server cleanup */ }
+      }
+      try { pc.close(); } catch (_) { /* already closed */ }
+      if (this.pc === pc) this.pc = null;
+      this._state = this.publishPC ? 'live' : 'idle';
+      throw error;
+    }
   };
 
   // For backward compatibility: join() now calls subscribe() on a default track.
   HamiClient.prototype.join = async function () {
-    // Legacy path — not used by the new streamer/viewer pages.
     if (this.pc) throw HamiError('ALREADY_JOINED', 'already joined room ' + this.room);
-    this.pc = this._pcFactory(iceConfigFromToken(this.token));
+    this.viewerID = this.viewerID || 'viewer-' + Date.now();
+    this.subscriberID = this.subscriberID || this.viewerID;
+    this._publisherID = 'default';
+    this._trackID = 'video-0';
+    var pc = this._pcFactory(this.getRTCConfiguration());
+    this.pc = pc;
     var self = this;
-    this.pc.ontrack = function (ev) { if (self.onTrack) self.onTrack(ev.track, ev.streams); };
-    this.pc.addTransceiver('video', { direction: 'recvonly' });
-    this.pc.addTransceiver('audio', { direction: 'recvonly' });
-    var offer = await this.pc.createOffer();
-    await this.pc.setLocalDescription(offer);
-    var ans = await this._post('/viewer', {
-      room_id: this.room,
-      viewer_id: this.viewerID || 'viewer-' + Date.now(),
-      key: { publisher_id: 'default', track_id: 'video-0' },
-      offer: offer.sdp,
-      token: this.token
-    });
-    if (!ans.answer) throw HamiError('SERVER_ERROR', 'subscribe answer missing');
-    await this.pc.setRemoteDescription({ type: 'answer', sdp: ans.answer });
-    this._state = 'watching';
-    return { room: this.room, layer: this.layer };
+    pc.ontrack = function (ev) { if (self.onTrack) self.onTrack(ev.track, ev.streams); };
+    try {
+      pc.addTransceiver('video', { direction: 'recvonly' });
+      pc.addTransceiver('audio', { direction: 'recvonly' });
+      var offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await waitForIceGatheringComplete(pc, this.iceGatheringTimeoutMs);
+      var localSDP = pc.localDescription && pc.localDescription.sdp;
+      if (!localSDP) throw HamiError('SDP_ERROR', 'local SDP offer is missing after ICE gathering');
+      var ans = await this._post('/viewer', {
+        room_id: this.room, viewer_id: this.viewerID, subscriber_id: this.subscriberID,
+        key: { publisher_id: 'default', track_id: 'video-0' }, offer: localSDP, token: this.token
+      });
+      if (!ans.answer) throw HamiError('SERVER_ERROR', 'subscribe answer missing');
+      await pc.setRemoteDescription({ type: 'answer', sdp: ans.answer });
+      this._state = 'watching';
+      return { room: this.room, layer: this.layer };
+    } catch (error) {
+      try { await this._post('/viewer/leave', { room_id: this.room, viewer_id: this.viewerID, subscriber_id: this.subscriberID, token: this.token }); } catch (_) {}
+      try { pc.close(); } catch (_) {}
+      if (this.pc === pc) this.pc = null;
+      throw error;
+    }
   };
 
   // S5: mute/unmute toggles track.enabled without renegotiation.
@@ -334,7 +416,13 @@
     var self = this;
     var url = this.serverUrl + '/rooms/' + encodeURIComponent(room || this.room) +
               '/events?token=' + encodeURIComponent(this.token);
-    this._eventSource = new EventSource(url);
+    var source;
+    if (this._eventSourceFactory) source = this._eventSourceFactory(url);
+    else {
+      if (typeof global.EventSource !== 'function') throw HamiError('UNSUPPORTED_PLATFORM', 'EventSource is not available; provide eventSourceFactory');
+      source = new global.EventSource(url);
+    }
+    this._eventSource = source;
 
     this._eventSource.addEventListener('publisher-joined', function (ev) {
       var data = JSON.parse(ev.data);
@@ -400,7 +488,7 @@
 
   // Return the validated ICE configuration derived from this participant's token.
   HamiClient.prototype.getRTCConfiguration = function () {
-    return iceConfigFromToken(this.token);
+    return this.rtcConfiguration ? Object.assign({}, this.rtcConfiguration) : iceConfigFromToken(this.token);
   };
 
   // S10: send a chat message.
@@ -480,7 +568,7 @@
       this.publishPC = null;
     }
     if (this.pc) {
-      if (this.viewerLeavePath && this.subscriberID) {
+      if (this.viewerLeavePath && this.viewerID && this.subscriberID) {
         try {
           await this._post(this.viewerLeavePath, {
             room_id: this.room,
