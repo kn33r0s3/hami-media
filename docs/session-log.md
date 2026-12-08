@@ -14,11 +14,12 @@
   - `gofmt -l .` — exit 0; no output.
   - `go vet ./...` — exit 0; no diagnostics.
   - `go build ./...` — exit 0; no diagnostics.
-  - `go test -count=1 ./...` — exit 0; root package PASS (210.172s), `internal/hamicore` PASS (14.994s), `internal/livestate` PASS (1.490s), `outputs` PASS (0.618s); two command packages have no test files.
-  - `go test -race -count=1 ./...` — exit 0; root package PASS (212.670s), `internal/hamicore` PASS (19.859s), `internal/livestate` PASS (2.264s), `outputs` PASS (2.702s); two command packages have no test files.
+  - `go test -count=1 ./...` — exit 0 on final docs tree; root package PASS (206.155s), `internal/hamicore` PASS (14.670s), `internal/livestate` PASS (1.885s), `outputs` PASS (1.103s); two command packages have no test files.
+  - `go test -race -count=1 ./...` — exit 0 on final docs tree; root package PASS (216.861s), `internal/hamicore` PASS (18.341s), `internal/livestate` PASS (2.678s), `outputs` PASS (3.080s); two command packages have no test files.
   - Required browser SDK `node --test ...` command — exit 0; 46 passed, 0 failed.
   - `python3 scripts/leak-scan.py .` — exit 0; 307 files, 0 leaks.
   - `python3 scripts/source-manifest.py` and `python3 scripts/source-manifest.py --check` — exit 0; manifest generated and PASS.
   - `git diff --check` — exit 0.
-- **Not done:** No V1–V14 audits, source changes, or benchmark runs. No commit or push in this session.
+- **Commit:** `4930f3e` (`T00: Add Copilot standing instructions`), local on `main`; no push.
+- **Not done:** No V1–V14 audits, source changes, or benchmark runs.
 - **Open questions:** None for installation. The first-session prompt requires a future session and owner continuation for its gated work.
