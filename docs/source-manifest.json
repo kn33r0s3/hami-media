@@ -23,7 +23,6 @@
     "bench_test.go": "19b15989295584b0bec9c7562254ecddd8ef1b29ea147d3505b92117f5b0f082",
     "capacity.go": "c9938a7f210e7990d06392cf99c7f17bd73162569668c243293c78a65ae2ee7d",
     "capacity_test.go": "ba50d7393e4b9c4ff12e8e196c954f446b64d8dd415338e88361b90c1ce190cc",
-    "cdn_sim.go": "5079e0ac7e87048fa687121715cd8d29adf51a9f4a71ab8e2867240f82dba326",
     "client_errors.go": "4deb62f2a864c0ef08827d6043ee8e70284b11e43f800d5ada12474f0c05986c",
     "cluster_a_section2_test.go": "588a3b726f990cb5de4591ca747d328ca900700b892f5c2a32324cb5d441ca84",
     "cluster_c_fuzz_test.go": "3ee08e3a262f983a81d804c92fc3080f31bff1bdbd52c67770931a66838d1173",
@@ -32,7 +31,6 @@
     "cluster_c_section8_test.go": "b45453ad0fc3612082d55ff0b9baec0da8b48c3ac3c1bd34d059f00ee097927b",
     "cluster_c_section9_test.go": "92898cc8b8c04f3e8db9287d0afb41cdab41f87ab0468d1c604a9f94757ff770",
     "clusterd_misc_test.go": "b70897b1ad684a94583ee1b991a77a3c62fe7fb1b81649e566cb580548e4beb4",
-    "clusterd_test_helpers.go": "809bbc519f4d775b1e9bbbc0817fa685763943e106844e6ebf91ad6fcf7f8af1",
     "cmd/hami-core/main.go": "3d53943aaf405182208286208530fbfcda325eaec746d14b10f9046bebd9a6e2",
     "cmd/hami-packager/main.go": "74190c017e412bff4ac94b49c8d216a1ca998d00dbecd6bbbfdd9a3fda1c2a72",
     "codecs.go": "57f5e1e546cee46cc147157d239aac82d32c77eaf2a36264718e32dc4d83210b",
@@ -233,7 +231,6 @@
     "main_test.go": "d914d83a91cf29e13efa01ee257f8077d8ee618fb67d7023d7a212e0e0278fd7",
     "managed_runtime_control_test.go": "b09b88a053a297171078582af3089105eebfb7a3f4d35f79d8af6d30617c104f",
     "memorybudget_test.go": "923099fa3bb667956c9929086e48da527cfcc07a5f0d42457a3399e6d78ae706",
-    "multinode.go": "b2ce762fdecac99748d368e9341913cfa25df74e4c1dded47c6ba8ddbd03ef78",
     "multinode_test.go": "9eef249ac957ba8a9a7288b2c8520b010b1499b8f1231c87b25647ba3d22e520",
     "mutexprofile_test.go": "8eb20083e436f30a789fc74872543ba69ed006d52db43abe1b05511f51ff92a2",
     "nackprofile_test.go": "48101573838393a37bfe71d7e2dcbf1065d7bc571c278a7a07f3bd30e5d58a8a",
@@ -257,7 +254,6 @@
     "production_signaling_test.go": "ad256c2c5ce6bd100237c800444bc1f94e773c1e69e8f1c2c41f1b7ed32c50b4",
     "profiles.go": "f842919589ad2e96b3bd1a974941465d64c2b08c0986f8526bd3030820003e27",
     "profiles.json": "5fbc3786ce96460ca7c628fa7a441768d3e39c77f8fc91931023fc33da5d1c41",
-    "recording.go": "f68bdd660bcb38685632cf313eca91b95a3e10881f6676f8fb6a2b7ea58424de",
     "recording_test.go": "1b3c49f0508a15313ebbb1ef8db78d1a2e3896375dc36eba70218092f569af29",
     "resources.go": "e5f2b0dedb1f7d515bb46bcd45eb96e3887c630e014641ecbfae476b61d89093",
     "resources_test.go": "0d6fc6c4a0c57a7cfcc0da741417f6ba69e43a363d8094d8183eee6a0f2942e6",
@@ -313,7 +309,6 @@
     "serve.go": "163f82272539c1f15c2ac96e375d5ebc4f3853ef4b60bead10e9ad4142f9ff07",
     "serve_browser_token_test.go": "9aafd9ea661fe5e5d63db143580806a0d9943300fa71dc522355a27d659d3a6d",
     "serve_media_tracks_test.go": "d75dd402a7d1ab9165a814b26b9704a7316b3480501f22e51666b4a29402c0f2",
-    "session_resume.go": "72cc2e336d785009126c8fc936a939dc907660a3a0308d8062ae0bc87bddf662",
     "session_resume_test.go": "1e573ba8a1a042c15de0e28d8a9e6957115423c34719dfafe5cfc8c9f9974d7c",
     "sfu_mux.go": "ec95b00715a71284918b34257df6c18b7adc5b7335eb531ff89a9495b731bf5d",
     "sfu_mux_test.go": "52d698458dc75a0165e6c53fdf39b6ce33f967273bf6df2867a048352827806f",
@@ -346,7 +341,12 @@
     "timing_test.go": "5491f58bd92730166a8a025a057d3d72fd905997044b2e28f50f31d19baab880",
     "turn.go": "0e143bce521aadb978577a27bdfef418517355347595f9a112ad021ca30dbd4d",
     "turn_test.go": "966e3b7adf4c4241433b176602f2756ef6fd2381a2d2aa97e4bad50b2faf1e1f",
-    "whip.go": "5a27708390c6271ca4f7458dec58400858c0f760e52714f3b4cc9cdfa0d88c61"
+    "cdn_sim_test.go": "5079e0ac7e87048fa687121715cd8d29adf51a9f4a71ab8e2867240f82dba326",
+    "clusterd_test_helpers_test.go": "809bbc519f4d775b1e9bbbc0817fa685763943e106844e6ebf91ad6fcf7f8af1",
+    "multinode_prototype_test.go": "b2ce762fdecac99748d368e9341913cfa25df74e4c1dded47c6ba8ddbd03ef78",
+    "recording_prototype_test.go": "f68bdd660bcb38685632cf313eca91b95a3e10881f6676f8fb6a2b7ea58424de",
+    "session_resume_helpers_test.go": "72cc2e336d785009126c8fc936a939dc907660a3a0308d8062ae0bc87bddf662",
+    "whip_prototype_test.go": "5a27708390c6271ca4f7458dec58400858c0f760e52714f3b4cc9cdfa0d88c61"
   },
   "schema": "hami-media-source-manifest/v1"
 }
