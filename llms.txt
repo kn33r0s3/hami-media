@@ -7,6 +7,8 @@
 
 ## Start here
 
+- [Master track — canonical execution roadmap](docs/MASTER-TRACK.md)
+- [Current-code architecture atlas](docs/current-code-architecture-atlas/README.md)
 - [Developer and AI-agent integration guide](docs/agent-integration.md)
 - [Architecture and component map](docs/architecture.md)
 - [HTTP API guide](docs/api.md)
@@ -41,6 +43,8 @@
   relay scheduler.
 - admin.go: admin-only room and participant management.
 - openapi.yaml: current serve-mode HTTP contract.
+- docs/MASTER-TRACK.md: the only execution roadmap; fixed ordered subtracks and acceptance gates.
+- docs/current-code-architecture-atlas/: detailed source/function/test/asset map; inspect it before adding code.
 
 ## Important constraints
 
@@ -57,7 +61,7 @@
 
 ## Agent instructions
 
-Read [AGENTS.md](AGENTS.md) before modifying this repository. Use the
+Read [AGENTS.md](AGENTS.md) and [the master track](docs/MASTER-TRACK.md) before modifying this repository. Search current source and tests for existing behavior before implementing anything. Use the
 [agent integration guide](docs/agent-integration.md) before changing an
 application to consume the SDK. If documentation and code disagree, verify
 the current handler and tests, fix both contracts, and report the discrepancy.

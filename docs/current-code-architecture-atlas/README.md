@@ -2,10 +2,10 @@
 
 **Repository:** [kn33r0s3/hami-media](https://github.com/kn33r0s3/hami-media)  
 **Branch:** `main`  
-**Source snapshot:** `eb5d3842678e527262a445d45bd2246b5281d7b0`  
+**Source snapshot:** `c0ef1b9c8dc980ed2713683d124bbafb54787893`  
 **Snapshot date:** 8 December 2026
 
-This is one architecture atlas divided into linked Markdown chapters for easier GitHub navigation. Read the chapters in numerical order. They describe the code that exists at the pinned source commit, including the current concurrent SFU path, room and control lifecycles, feedback/recovery, proof system, direct-peer/LiveState path, Hami Core, prototypes, declarations, tests, scripts, deployment assets, documentation and recorded evidence.
+This is the one whole-repository architecture atlas, divided into linked Markdown chapters for navigation. Read it with the [master track](../MASTER-TRACK.md), which is the only execution roadmap. The atlas describes the source/repository inventory at the pinned commit, including the SFU, room/control lifecycles, feedback/recovery, proof system, packaged browser SDK, direct-peer/LiveState path, Hami Core, prototypes, declarations, tests, scripts, deployment assets, documentation, and evidence. It maps actual repository contents; it does not claim every prototype is production-wired or paraphrase every source statement.
 
 ## Chapters
 

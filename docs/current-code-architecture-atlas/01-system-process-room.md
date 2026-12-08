@@ -1,11 +1,11 @@
 # Hami-media — complete current-code architecture atlas
 
-**Snapshot:** `kn33r0s3/hami-media`, `main` at `eb5d3842678e527262a445d45bd2246b5281d7b0`  
+**Snapshot:** `kn33r0s3/hami-media`, `main` at `c0ef1b9c8dc980ed2713683d124bbafb54787893`  
 **Snapshot date:** 8 December 2026  
 **Module:** `github.com/kn33r0s3/hami-media` · **Go:** 1.26.0 · **Pion WebRTC:** v4.2.26  
-**Repository tree:** 394 tracked files; 119 Go files (58 non-test, 61 test files); 23 JavaScript/HTML/MJS files.
+**Repository tree at this source pin:** 424 tracked files; 119 Go files (58 non-test, 61 test files); 27 JavaScript/HTML/MJS files, plus the CommonJS and TypeScript package entrypoints.
 
-> This atlas describes the code that exists at this exact commit. It does not silently substitute a proposed future architecture. A component marked *prototype*, *test-only*, *offline*, *proof-only*, or *not wired* is not part of the production SFU media path. Function indexes are exhaustive for Go declarations identified in the snapshot and cover the major browser JavaScript entry points; file and asset inventories account for the remaining repository tree. This is a system architecture, not a literal commentary on every source line. Line-level behavior remains defined by the cited source at the pinned commit.
+> This atlas describes the code that exists at this exact commit. It does not silently substitute a proposed future architecture. A component marked *prototype*, *test-only*, *offline*, *proof-only*, or *not wired* is not part of the production SFU media path. Function indexes cover Go declarations, Go test/benchmark/fuzz declarations, browser JavaScript entry points, Python/shell tools, and repository assets identified at this snapshot. This is a system architecture and navigable declaration/file inventory, not commentary on every executable source line. For exact behavior inspect the full source function, callers/callees, and tests at the pinned commit. The master track governs future work.
 
 ## 0. Read this architecture correctly
 

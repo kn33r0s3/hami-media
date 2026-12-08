@@ -160,9 +160,9 @@ These are not optional footnotes. They determine which arrows are real and which
 8. `multinode.go` is in-memory and in-process; it is not a cross-host media data plane.
 9. `whip.go` does not provide a complete room-integrated WHIP ingest path; RTMP/SRT ingest is absent.
 10. Recording helpers and the file-based HLS packager are not live room egress/recording services.
-11. No supported SDK matrix exists; `sdk/web/hami.js` is experimental. Native SDKs are absent.
+11. The browser JavaScript/TypeScript SDK is now packaged with CommonJS, ESM, and TypeScript entrypoints (`package.json` v0.5.0). Native Flutter/Swift/Kotlin/React Native SDKs remain absent. Direct-peer, LiveState, and PeerTree helpers remain experimental; packaging does not certify remote devices/networks or automatic media reconnect.
 12. The room `messageBus` is not a wired Pion DataChannel chat system. `internal/livestate` has a separate Pion state-channel helper, but that is not equivalent to a product-wide media/data-channel service.
-13. The latest `main` includes direct-peer signaling and LiveState additions after the revision recorded in `docs/architecture.md`. The header of `docs/architecture.md` reports an older commit (`5c6282...`) and an older `main.go` hash, so that document is not a complete exact-head representation of this snapshot. This atlas uses `eb5d384...` as its source pin.
+13. This atlas is pinned to `c0ef1b9c8dc980ed2713683d124bbafb54787893`. Review current source and tests when a later `main` commit changes implementation. The browser package additions and serve peer-lifecycle cleanup are included in this pin.
 14. A 19,000 participant selective topology configuration is a logical test contract; its construction does not establish 19,000 live peer media delivery capacity.
 15. Hami's router forwarding metric population does not yet match LiveKit's primary/retransmit telemetry population. Do not claim a matched CPU-per-packet win from incompatible counters.
 

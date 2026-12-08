@@ -4,15 +4,17 @@
 
 | Paths | Purpose |
 |---|---|
-| `README.md`, `CHANGELOG.md`, `REPORT.md`, `CONTRIBUTING.md`, `SECURITY.md`, `LICENSE`, `NOTICE`, `.gitignore`, `.githooks/pre-commit` | User-facing scope/quickstart, release history, experiment report, contributor/security/license policy, ignore and local hook behavior. `REPORT.md` and archived evidence are historical/current evidence documents, not runtime source. |
+| `README.md`, `CHANGELOG.md`, `REPORT.md`, `CONTRIBUTING.md`, `SECURITY.md`, `LICENSE`, `NOTICE`, `.gitignore`, `.githooks/pre-commit`, `AGENTS.md`, `llms.txt`, `package.json`, `openapi.yaml` | User-facing scope/quickstart, release history, experiment report, contributor/security/license policy, ignore and local hook behavior. `REPORT.md` and archived evidence are historical/current evidence documents, not runtime source. |
 | `go.mod`, `go.sum`, `profiles.json` | Go module/toolchain and dependency graph; checksummed dependencies; runtime profile configuration data. |
 | `.devcontainer/devcontainer.json`, `Dockerfile`, `.github/workflows/ci.yml` | Development environment, container build specification, CI workflow. |
 
 ### Documentation inventory
 
+`docs/MASTER-TRACK.md` is the one canonical execution roadmap; the numbered atlas chapters map the source snapshot. The roadmap and its links are the governance overlay for current work.
+
 `docs/` currently contains the following top-level active documents. The active docs define operator, API, capacity, safety and evidence procedures; they do not replace source behavior at the pinned commit.
 
-- `docs/api-auth.md`, `docs/api.md`, `docs/approval-register.md`, `docs/architecture.md`, `docs/auth-turn.md`, `docs/benchmark-preregistration.json`, `docs/canonical-repo.md`, `docs/capability-status.md`, `docs/capacity.md`, `docs/change-log.md`, `docs/ci.md`, `docs/configuration.md`, `docs/cost-comparison.md`, `docs/counts-table-rule.md`, `docs/delivery-economics.md`, `docs/direct-media-multicast.md`, `docs/environment.md`, `docs/fail-before-pass-after-register.md`, `docs/free-live-stream.md`, `docs/goroutines-per-viewer.md`, `docs/guidebook-progress.md`, `docs/hami-core-recovery-and-autonomy.md`, `docs/hami-core-v0.md`, `docs/hami-evolution-v1.md`, `docs/hami-evolution-v2.md`, `docs/hami-livekit-campaign-status.md`, `docs/heap-cap-18.5.md`, `docs/host-preflight-18.1.md`, `docs/integration.md`, `docs/known-limitations.md`, `docs/known-results-swap-zero-entry.md`, `docs/known-results.md`, `docs/launch.md`, `docs/livekit-comparison-19.1.md`, `docs/livekit-comparison-oss.md`, `docs/load-test.md`, `docs/nack-retransmission-test.md`, `docs/nightly-scale.md`, `docs/operator.md`, `docs/per-viewer-memory-budget.md`, `docs/preregistration-16.1-16.2.md`, `docs/receiver-isolation.md`, `docs/sdk.md`, `docs/setup.md`, `docs/share-demo.md`, `docs/soak-test-15.8.md`, `docs/source-manifest.json`, `docs/stop-rules.md`, `docs/swap-rule-18.2.md`, `docs/systemd-install-17.2.md`, `docs/tier-cost-20261203.md`, `docs/troubleshooting.md`, `docs/turn.md`.
+- `docs/agent-integration.md`, `docs/developer-integration.md`, `docs/api-auth.md`, `docs/api.md`, `docs/approval-register.md`, `docs/architecture.md`, `docs/auth-turn.md`, `docs/benchmark-preregistration.json`, `docs/canonical-repo.md`, `docs/capability-status.md`, `docs/capacity.md`, `docs/change-log.md`, `docs/ci.md`, `docs/configuration.md`, `docs/cost-comparison.md`, `docs/counts-table-rule.md`, `docs/delivery-economics.md`, `docs/direct-media-multicast.md`, `docs/environment.md`, `docs/fail-before-pass-after-register.md`, `docs/free-live-stream.md`, `docs/goroutines-per-viewer.md`, `docs/guidebook-progress.md`, `docs/hami-core-recovery-and-autonomy.md`, `docs/hami-core-v0.md`, `docs/hami-evolution-v1.md`, `docs/hami-evolution-v2.md`, `docs/hami-livekit-campaign-status.md`, `docs/heap-cap-18.5.md`, `docs/host-preflight-18.1.md`, `docs/integration.md`, `docs/known-limitations.md`, `docs/known-results-swap-zero-entry.md`, `docs/known-results.md`, `docs/launch.md`, `docs/livekit-comparison-19.1.md`, `docs/livekit-comparison-oss.md`, `docs/load-test.md`, `docs/nack-retransmission-test.md`, `docs/nightly-scale.md`, `docs/operator.md`, `docs/per-viewer-memory-budget.md`, `docs/preregistration-16.1-16.2.md`, `docs/receiver-isolation.md`, `docs/sdk.md`, `docs/setup.md`, `docs/share-demo.md`, `docs/soak-test-15.8.md`, `docs/source-manifest.json`, `docs/stop-rules.md`, `docs/swap-rule-18.2.md`, `docs/systemd-install-17.2.md`, `docs/tier-cost-20261203.md`, `docs/troubleshooting.md`, `docs/turn.md`.
 - `docs/ci/loopback-job.yml` is the separately maintained loopback CI job specification/document fragment.
 - `docs/wiki/Configuration-Reference.md`, `docs/wiki/Home.md`, `docs/wiki/Modes.md`, `docs/wiki/Quickstart-Pair-Mode.md` are wiki content.
 - `docs/archive/` contains historical decision/research/proof records: `build-contribute-adopt-framework-19.2.md`, `cluster-e-evidence-15.2.md`, `cluster-e-report.md`, `comparison-16.6.md`, `decision-gate-a-16.7.md`, `docker-image-17.1.md`, `license-audit-17.5.md`, `livekit-install-16.3.md`, `log-evidence-status.md`, `name-trademark-check-17.6.md`, `release-checklist-17.8.md`, `upstream-proposal-outline-19.3.md`, `versioning-17.7.md`.
@@ -36,7 +38,7 @@
 
 - `observability/alerts.yaml`, `observability/dashboard.json`: dashboard and alert configuration data.
 - `deepar/README.md`, `deepar/catalog.json`, `deepar/effects/README.md`, `deepar/previews/.gitkeep`: optional DeepAR effect catalog/docs/previews; assets are used by the streamer example when the external SDK/effects are available, not by the SFU packet router.
-- `examples/browser-token.js`, `examples/direct-peer.html`, `examples/streamer.html`, `examples/viewer.html`: browser examples.
+- `examples/browser-token.js`, `examples/direct-peer.html`, `examples/feed.html`, `examples/relay-tree.html`, `examples/streamer.html`, `examples/viewer.html`: browser examples.
 - `sample-apps/web/README.md`, `sample-apps/web/index.html`: separate minimal web sample.
 
 ## Appendix F — Dependency and trust boundaries
@@ -67,6 +69,7 @@ This crosswalk is the quickest way to locate the owning source for a runtime beh
 |---|---|---|
 | Process entry, flags, mode validation | `main.go: main`, `validateMode` | `capacity.go`, `internal/hamicore/core.go` |
 | Browser server setup/routes | `serve.go: runServeMode`, `newBrowserServeMux` | `peer_signal.go`, `auth.go`, `room_runtime.go` |
+| Browser PeerConnection lifecycle cleanup | `serve.go: watchServePeerLifecycle`, `cleanupServePublisherPeer`, `cleanupServeViewerPeer` | `serve_media_tracks_test.go`; publisher/viewer endpoint locks and process admission |
 | M7-H server/mux endpoints | `main.go: runM7HSFUServer`, `handle*`; `sfu_mux.go` | `room_runtime.go`, `auth.go` |
 | Room creation/deletion/concurrency | `rooms.go: roomManager` methods | `room_runtime.go` lease/admission methods; `serve.go` state cleanup |
 | Token identity/role/room | `auth.go` | `limits.go`, `serve.go`, `main.go` handlers |
@@ -97,18 +100,19 @@ This crosswalk is the quickest way to locate the owning source for a runtime beh
 
 ## Appendix H — Current source links at the pinned commit
 
-- [Full source tree at `eb5d384`](https://github.com/kn33r0s3/hami-media/tree/eb5d3842678e527262a445d45bd2246b5281d7b0)
-- [Root SFU + proof implementation: `main.go`](https://github.com/kn33r0s3/hami-media/blob/eb5d3842678e527262a445d45bd2246b5281d7b0/main.go)
-- [Browser service: `serve.go`](https://github.com/kn33r0s3/hami-media/blob/eb5d3842678e527262a445d45bd2246b5281d7b0/serve.go)
-- [Room manager: `rooms.go`](https://github.com/kn33r0s3/hami-media/blob/eb5d3842678e527262a445d45bd2246b5281d7b0/rooms.go)
-- [Room runtime: `room_runtime.go`](https://github.com/kn33r0s3/hami-media/blob/eb5d3842678e527262a445d45bd2246b5281d7b0/room_runtime.go)
-- [Auth: `auth.go`](https://github.com/kn33r0s3/hami-media/blob/eb5d3842678e527262a445d45bd2246b5281d7b0/auth.go)
-- [Adaptive rendition: `adaptation.go`](https://github.com/kn33r0s3/hami-media/blob/eb5d3842678e527262a445d45bd2246b5281d7b0/adaptation.go)
-- [Hami Core discovery: `internal/hamicore/discovery.go`](https://github.com/kn33r0s3/hami-media/blob/eb5d3842678e527262a445d45bd2246b5281d7b0/internal/hamicore/discovery.go)
-- [Hami Core operator: `internal/hamicore/operator.go`](https://github.com/kn33r0s3/hami-media/blob/eb5d3842678e527262a445d45bd2246b5281d7b0/internal/hamicore/operator.go)
-- [LiveState Go protocol: `internal/livestate/frame.go`](https://github.com/kn33r0s3/hami-media/blob/eb5d3842678e527262a445d45bd2246b5281d7b0/internal/livestate/frame.go)
-- [Browser SDK: `sdk/web/hami.js`](https://github.com/kn33r0s3/hami-media/blob/eb5d3842678e527262a445d45bd2246b5281d7b0/sdk/web/hami.js)
-- [Offline packager: `outputs/packager.go`](https://github.com/kn33r0s3/hami-media/blob/eb5d3842678e527262a445d45bd2246b5281d7b0/outputs/packager.go)
+- [Full source tree at `c0ef1b9`](https://github.com/kn33r0s3/hami-media/tree/c0ef1b9c8dc980ed2713683d124bbafb54787893)
+- [Master track — single canonical roadmap](../MASTER-TRACK.md)
+- [Root SFU + proof implementation: `main.go`](https://github.com/kn33r0s3/hami-media/blob/c0ef1b9c8dc980ed2713683d124bbafb54787893/main.go)
+- [Browser service: `serve.go`](https://github.com/kn33r0s3/hami-media/blob/c0ef1b9c8dc980ed2713683d124bbafb54787893/serve.go)
+- [Room manager: `rooms.go`](https://github.com/kn33r0s3/hami-media/blob/c0ef1b9c8dc980ed2713683d124bbafb54787893/rooms.go)
+- [Room runtime: `room_runtime.go`](https://github.com/kn33r0s3/hami-media/blob/c0ef1b9c8dc980ed2713683d124bbafb54787893/room_runtime.go)
+- [Auth: `auth.go`](https://github.com/kn33r0s3/hami-media/blob/c0ef1b9c8dc980ed2713683d124bbafb54787893/auth.go)
+- [Adaptive rendition: `adaptation.go`](https://github.com/kn33r0s3/hami-media/blob/c0ef1b9c8dc980ed2713683d124bbafb54787893/adaptation.go)
+- [Hami Core discovery: `internal/hamicore/discovery.go`](https://github.com/kn33r0s3/hami-media/blob/c0ef1b9c8dc980ed2713683d124bbafb54787893/internal/hamicore/discovery.go)
+- [Hami Core operator: `internal/hamicore/operator.go`](https://github.com/kn33r0s3/hami-media/blob/c0ef1b9c8dc980ed2713683d124bbafb54787893/internal/hamicore/operator.go)
+- [LiveState Go protocol: `internal/livestate/frame.go`](https://github.com/kn33r0s3/hami-media/blob/c0ef1b9c8dc980ed2713683d124bbafb54787893/internal/livestate/frame.go)
+- [Browser SDK: `sdk/web/hami.js`](https://github.com/kn33r0s3/hami-media/blob/c0ef1b9c8dc980ed2713683d124bbafb54787893/sdk/web/hami.js)
+- [Offline packager: `outputs/packager.go`](https://github.com/kn33r0s3/hami-media/blob/c0ef1b9c8dc980ed2713683d124bbafb54787893/outputs/packager.go)
 
 ## Final boundary statement
 

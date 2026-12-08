@@ -195,6 +195,9 @@ self-hosted executable; it is not an importable Go library.
 
 ## Docs
 
+- [Master track](docs/MASTER-TRACK.md) — the single mission, fixed ordered subtracks, current status, and success gates.
+- [Current-code architecture atlas](docs/current-code-architecture-atlas/README.md) — source, function, test, SDK, script, deployment, and evidence map.
+
 - [Capability status](docs/capability-status.md) — implemented vs locally tested vs remote-tested vs production-ready.
 - [Setup](docs/setup.md) — install, build, first run.
 - [Share the browser demo](docs/share-demo.md) — create temporary streamer and viewer links.

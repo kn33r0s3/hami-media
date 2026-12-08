@@ -6,10 +6,11 @@ service. Keep the core platform-neutral.
 
 ## Read before changing code
 
-1. llms.txt — concise repository map and authoritative entry points.
-2. docs/agent-integration.md — how applications and coding agents should
-   integrate Hami safely.
-3. docs/architecture.md — current component boundaries.
+1. docs/MASTER-TRACK.md — the one fixed mission, ordered subtracks, status labels, and acceptance gates.
+2. llms.txt — concise repository map and authoritative entry points.
+3. docs/current-code-architecture-atlas/README.md — the whole-repository source map; read relevant chapters before changes.
+4. docs/agent-integration.md — how applications and coding agents should integrate Hami safely.
+5. docs/architecture.md — current component boundaries.
 4. docs/api.md and openapi.yaml — HTTP contract.
 5. docs/capability-status.md and docs/known-limitations.md — evidence
    boundaries; do not turn a prototype into a production claim.
@@ -75,6 +76,20 @@ service. Keep the core platform-neutral.
   footage from text alone.
 - Do not silently switch users from SFU to peer-to-peer media. The application
   must explicitly authorize direct offers and relay participation.
+
+## Mandatory pre-change repository scan
+
+Before proposing or writing an implementation:
+
+1. Check current main HEAD and working tree; preserve existing user changes.
+2. Read docs/MASTER-TRACK.md and relevant architecture-atlas chapters.
+3. Search the full repository for the exact behavior and related symbols, interfaces, handlers/routes, flags/env vars, config fields, resource owners, workers, queues, state fields, SDK methods, call sites, and tests.
+4. Inspect full implementation, callers/callees, ownership, lifecycle, cleanup/error paths, and tests. Compare relevant runtime modes (serve, proof modes, m7h-sfu, internal prototypes); code in one mode does not prove it is wired into another.
+5. Classify as already implemented, partially implemented, present only in another mode, experimental/test-only, or absent. Record exact source/tests before deciding to add anything.
+6. Extend the existing owner subsystem where appropriate. Do not create a parallel manager, router, signaling stack, lifecycle handler, queue, token system, or SDK API without an explicit architecture decision.
+7. For a bug, add/extend a failing regression test first. For a feature, prove tests reach the production owner path.
+8. Update only affected implementation, tests, declarations, exports, OpenAPI, examples, docs, atlas, and source manifest. Keep roadmap order and acceptance gates fixed.
+9. Run applicable test layers and record exactly what did and did not run. Promote status only as far as evidence supports.
 
 ## Change discipline
 

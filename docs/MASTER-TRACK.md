@@ -1,0 +1,246 @@
+# Hami-media master track
+
+**One canonical execution roadmap for this repository.**
+**Owner:** repository owner. **Branch:** main only. **Baseline source:** `c0ef1b9c8dc980ed2713683d124bbafb54787893` (8 December 2026).
+**Mission status:** active; reliability and production proof are incomplete.
+
+## 1. Fixed mission
+
+Build Hami-media into the most dependable self-hosted real-time media engine developers choose instead of LiveKit OSS for the workloads Hami claims to support. It must be correct under failure, straightforward to import and self-host, safe under load, observable in production, and supported by repeatable evidence.
+
+The objective is **developer dependence through reliability**—not a narrow benchmark win, feature-count contest, peer-to-peer experiment, or marketing claim. Hami earns adoption by performing better for a clearly stated workload. It does not promise that every LiveKit user will migrate.
+
+### Fixed product boundary
+
+- **Hami owns:** media transport, SFU forwarding, room/peer media isolation, media signaling, Hami media-token validation, connection lifecycle, resource admission, media feedback/recovery, and media-service operations.
+- **The embedding application owns:** accounts, real identity proof, business authorization/entitlements, invites, persistent application rooms/membership, feed ranking, social graph, likes/gifts/comments, moderation policy, billing, and application UI.
+- A Hami room is a media-isolation scope, not an application database or social network.
+- Default managed live video uses the SFU. Forward compressed RTP; ordinary SFU forwarding must not require video decode, transcode, re-encode, or mixing.
+- Hami Core is an adjacent observer/discovery/experiment system, not a per-packet media dependency.
+- Direct peer, LiveState, and peer-tree delivery are optional experiments. They must never become a hidden dependency or silently replace the SFU reliability path.
+
+### Fixed capacity goals
+
+These are product requirements, not current certified capacities:
+
+1. **Room availability:** one server must provision and maintain at least **5,000 available rooms**.
+2. **Per-room target:** a room must support **10 concurrent publishers and 5,000 viewers**.
+3. **Aggregate active capacity:** support as many simultaneously active rooms as the actual machine and network safely sustain. Derive this from CPU, memory, sockets, file descriptors, UDP buffers, bandwidth/egress, packet rates, queue depth, and measured tail latency. Do not invent a permanent arbitrary product ceiling.
+4. Room availability and active media capacity are different measurements. 5,000 empty rooms do not prove 5,000 active rooms. One room at 10 publishers and 5,000 viewers does not prove all rooms can run at that load simultaneously.
+5. Aggregate load is a measured capacity curve, not a guessed multiplication of per-room limits. Every test records provisioned rooms, active rooms, publishers, subscribers, traffic profile, and duration.
+
+## 2. Fixed roadmap governance
+
+The mission and ordered subtracks below are fixed. Work progresses in order because later claims depend on earlier foundations.
+
+- Do not create a second roadmap, competing phase list, or parallel architecture plan.
+- Do not reorder, delete, rename, or weaken a subtrack or acceptance gate because a test is difficult or a result is inconvenient.
+- Status, evidence, blockers, outcomes, and task-level implementation notes may be appended without changing the track.
+- A scope, order, or gate change requires the repository owner's explicit decision, a dated change-log entry, and preservation of the previous wording.
+- Existing archive/job-list docs remain historical evidence; they do not create parallel current execution tracks.
+- Source and tests at current main are authoritative for what exists. The architecture atlas is the navigable whole-repository map. This document is the one route from current repository to mission success.
+- A passing test proves only the behavior and environment it exercised. Unit tests do not become remote-device, network, capacity, soak, security, or production certification.
+
+## 3. Evidence vocabulary
+
+| Label | Meaning |
+|---|---|
+| IMPLEMENTED | Code exists; no test claim implied. |
+| PROTOTYPE | Partial/experimental path; not the supported production route. |
+| UNIT-TESTED | Focused deterministic regression tests pass. |
+| LOCAL-LOOPBACK-TESTED | Actual local processes/peers or local browser path pass; not public networking. |
+| REMOTE-DEVICE-TESTED | A real supported browser/device passes a documented device test. |
+| REMOTE-NETWORK-TESTED | Client on a separate network connects and delivers media through the documented ICE/TURN route. |
+| SOAK-TESTED | Stated workload/duration passes with fault and health sampling and no unexplained failure. |
+| CAPACITY-VERIFIED | Specific configuration passes preregistered media, latency, loss, and host-resource gates on identified hardware. |
+| SECURITY-REVIEWED | Stated threat model and independent review/test completed; coverage listed. |
+| CERTIFIED | All acceptance evidence for a specified product profile is reproducible, versioned, and reviewed. Never use generically. |
+| NOT-IMPLEMENTED | Required implementation is absent. |
+| UNKNOWN | Repository evidence does not establish the behavior/capacity. |
+
+Every promoted status points to exact commit SHA, environment/hardware, test command, result ID, workload, duration, raw artifact, and reviewer where appropriate. Record failures as carefully as passes.
+
+## 4. Ordered subtracks — the only execution path
+
+### T00 — Repository truth, architecture map, and change control
+
+**Purpose:** know the system before touching it; keep one accurate repository map and prevent duplicate implementations.
+
+**Owners:** AGENTS.md, llms.txt, current-code architecture atlas, docs/source-manifest.json, scripts/source-manifest.py, CI, source, tests, and docs.
+
+**Required scan before every code change:**
+1. Confirm current main HEAD and inspect the working tree; preserve user changes and never force-push.
+2. Read this master track and relevant atlas chapters.
+3. Search the full repository for the behavior and related symbols, interfaces, handlers/routes, flags/env vars, config fields, resource owners, workers, queues, state fields, SDK methods, call sites, and tests.
+4. Inspect full implementation, callers/callees, ownership, lifecycle, errors/cleanup, and tests. Search every runtime mode: implementation in a proof mode, test helper, internal prototype, or m7h-sfu does not prove it exists in browser-facing serve.
+5. Classify as already implemented, partially implemented, present only in another mode, experimental/test-only, or absent. Record exact source/tests before adding anything.
+6. Extend the existing owner subsystem where appropriate. A second room manager, router, signaling stack, lifecycle manager, queue, token system, or SDK API needs an explicit architecture decision.
+7. For a bug, add/extend a failing regression test first. For a feature, prove tests reach the production owner path.
+8. Update affected implementation, declarations, CommonJS/ESM exports, OpenAPI, examples, tests, docs, source manifest, and atlas. Do not update unrelated interfaces.
+9. Run applicable test layers and record exactly what did and did not run. Promote status only as far as evidence supports.
+
+**Exit:** atlas is pinned to current source; file/function/test maps cover repo; production paths and prototypes are distinguishable; source manifest is clean; agent instructions enforce the scan. T00 remains a maintenance gate checked before every later subtrack.
+
+### T01 — SFU correctness, room isolation, and forwarding core
+
+**Purpose:** make the default SFU path correct and isolated before optimizing or expanding capacity.
+
+**Owners:** main.go, rooms.go, room_runtime.go, serve.go, sfu_mux.go, adaptation.go, and existing router, isolation, room-runtime, forwarding, slow-viewer, and media tests.
+
+**Scope:** publisher/track registration and removal; room-local router/runtime; subscriptions; packet fan-out; independent bounded subscriber queues; RTP ownership/copying; peer/room admission; concurrent join/leave/delete; room draining; publisher/viewer lifecycle cleanup; no cross-room packet, presence, or feedback leakage.
+
+**Exit:** concurrent room churn is correct; every exit path cleans endpoints and releases admission; one slow viewer cannot stall a healthy viewer; no cross-room tracks/RTCP; shutdown leaves no orphan tracks, queues, peers, or goroutines; normal forwarding remains compressed RTP without mandatory decode/transcode/mix. Test proof-server and browser serve paths separately where both exist.
+
+**Today:** substantial implementation and local Pion/browser/concurrency tests exist. Sustained public-network multi-room noisy-neighbour behavior and production-safe limits are not certified.
+
+### T02 — Session lifecycle, signaling, reconnect, and recovery
+
+**Purpose:** survive ordinary interruptions without ghost sessions, duplicate publishers, leaked admission, or manual repair.
+
+**Owners:** serve.go, session_resume.go, signaling.go, peer_signal.go, sdk/web/hami.js, and current tests. The proof-only reconnect helper is not the browser SDK lifecycle.
+
+**Scope:** explicit leave vs unexpected loss; PeerConnection state; idempotent server cleanup; grace policy; ICE restart/rejoin; bounded backoff/jitter; safe renegotiation; preserve local tracks and identity; stale-callback suppression; concurrent-retry suppression; token refresh/expiry; publisher/viewer recovery; server restart behavior.
+
+**Exit:** actual HamiClient integration tests cover loss/recovery/terminal failure; no duplicate session/admission; client retry agrees with server grace/identity; explicit leave never reconnects; token expiry/refresh is safe; reconnect works against real server and second device/network. Fakes alone do not close this track.
+
+**Today:** c0ef has server-side cleanup (15-second Disconnected grace; immediate Failed/Closed cleanup) and two local Pion tests. They test local peer closure/cleanup, not browser auto-reconnect or WAN recovery. CI run 48120437155 was still on its race step at baseline review; loopback integration had passed.
+
+### T03 — Public Internet connectivity, ICE, STUN, TURN, and network deployment
+
+**Purpose:** remote clients connect through home, office, mobile, and restrictive networks.
+
+**Owners:** ice.go, turn.go, platform files, security.go, auth.go, serve.go, deployment examples, SDK RTC config, ICE/TURN tests.
+
+**Scope:** public ICE address and UDP range; STUN; TURN allocation and short-lived REST credentials; direct UDP; TURN UDP relay; fallback where UDP is blocked (TCP/TLS only where implemented and proven); reverse-proxy HTTPS for signaling/SSE; firewall, NAT, mapping, IPv4/IPv6, DNS, certificates.
+
+**Exit:** remote publisher/viewer on separate networks exchange real A/V; relay candidate/allocation observed when forced; blocked-direct-UDP cases use a supported relay or fail with explicit reason; expiry, credential, network-change, and relay shutdown tests; multiple NAT profiles and at least one real mobile network. Owner-approval field tests remain blocked until approved.
+
+**Today:** public ICE/TURN code/config exist; remote NAT/TURN delivery has not passed end-to-end. Local unit tests/address settings are not remote connectivity evidence.
+
+### T04 — Media correctness, loss recovery, quality, and adaptation
+
+**Purpose:** maintain timely, intelligible media under loss, reordering, jitter, rate/publisher changes, and slow viewers.
+
+**Owners:** main.go, adaptation.go, profiles.go, codecs.go, audio_ext.go, timing.go, latency.go, latency_measure.go, stallgate.go, faultinject.go, impairment.go, and forwarding/assembler/retransmit/NACK/slow-viewer/layer/audio/timing tests.
+
+**Scope:** RTP order/sequence/timestamp/frame boundaries; packet cache/horizon; NACK/PLI/FIR and upstream write correctness; keyframe recovery; late/reordered packets; RID/layer switching at safe frame boundaries; bitrate adaptation; queue deadlines; slow-viewer containment; H.264 profiles/parameter sets; Opus continuity; A/V sync; equivalent original/retransmitted packet accounting.
+
+**Exit:** repeatable loss/delay/jitter/reorder/bandwidth matrices; missing frames recovered or explicitly shed with bounded impact; stale frame never blocks later frames; healthy viewers remain healthy when one slows; measured layer-switch continuity; A/V and audio meet preregistered limits; decoded-frame/playout browser evidence supplements packet tests.
+
+**Today:** broad local packet/frame/NACK/queue/adaptation coverage exists. WAN quality, real decoded-frame continuity under loss, and complete congestion control are not certified. Verified codec scope remains documented H.264/Opus; do not infer VP8/VP9/AV1.
+
+### T05 — Resource model, 5,000-room availability, active multi-room capacity
+
+**Purpose:** make room availability and active media capacity measurable, predictable, and safely admitted.
+
+**Owners:** rooms.go, room_runtime.go, limits.go, capacity.go, resources.go, platform_*.go, observability.go, main.go, host preflight, capacity/room tests, load/soak scripts.
+
+**Measurement ladder:**
+1. Registry/runtime create-delete with zero participants: 1, 10, 100, 1,000, then at least 5,000 rooms.
+2. Active idle signaling/presence/SSE connections measured separately from empty room records.
+3. One room at target: 10 publishers + 5,000 viewers, with real media and realistic track/subscription behavior.
+4. Multiple media-active rooms at increasing aggregate load, recording per-room and process totals.
+5. Noisy-neighbour/failure runs: high-rate next to low-rate room, slow subscribers, mass join/leave, publisher restart, room deletion, network impairment, soak.
+6. Repeat on at least two hardware classes and a remote network before general claims.
+
+**Exit:** 5,000 rooms create/list/use/delete without leaks or cross-room contamination; clear per-room policy; per-room target passes on named hardware; aggregate capacity curve has safe headroom and abort limits; CPU/RAM/RSS/goroutines/FDs/socket/UDP pressure/packet rates/egress/queue/drop/p95/p99/recovery stay within preregistered gates. Defaults derive from evidence and operator configuration, not an arbitrary product maximum.
+
+**Today:** browser serve defaults are 1,024 rooms, 100 process-wide publishers, 500 process-wide subscribers. These are admission ceilings, not capacity results. Small multi-room tests and 100 empty-room test do not prove 5,000 rooms. High-viewer proof is a different single-room path, not browser serve or multi-room capacity.
+
+### T06 — Developer SDK, integration, and importability
+
+**Purpose:** make Hami straightforward to adopt and embed as the media service behind real applications.
+
+**Owners:** package.json, sdk/web, examples, docs/sdk.md, docs/developer-integration.md, docs/agent-integration.md, docs/api.md, openapi.yaml, AGENTS.md.
+
+**Scope:** browser SDK lifecycle/types/entrypoints; install/version discipline; publish/subscribe discovery; per-subscription cleanup; backend token issuer; error semantics; reconnect; vertical-feed/multi-participant examples; browser matrix; deployment contract. Native Flutter/Swift/Kotlin/React Native SDKs are future subprojects after browser stability. An embeddable Go SFU library is a separate architecture decision; current server is a standalone executable.
+
+**Exit:** clean external sample installs; ESM/CJS/TS imports work; backend issues scoped tokens; supported browsers publish/subscribe; recover and cleanup correctly; server deploys using docs; implementation/types/OpenAPI/examples/docs have no drift.
+
+**Today:** package metadata says v0.5.0 with CJS/ESM/TS entrypoints. sdk/web/hami.js reports VERSION 0.4.0: reconcile release-version policy. Docs use GitHub installation; do not imply registry publication. Native SDKs and Go SFU library are absent. DirectPeer/LiveState/PeerTree exports are experimental.
+
+### T07 — Security, operations, deployment, and supportability
+
+**Purpose:** operators can deploy, monitor, upgrade, drain, debug, and secure Hami.
+
+**Owners:** auth.go, security.go, admin.go, limits.go, turn.go, observability.go, resources.go, deploy/, observability/, release scripts, operational docs.
+
+**Scope:** trust/role claims; secret loading/rotation; request size/rate; admin exposure; token leakage; TURN credential lifetime; TLS and UDP runbooks; metrics/readiness/alerts; logs; startup/shutdown; resource preflight; upgrade/rollback; vulnerability scans and release provenance.
+
+**Exit:** threat model covers signaling, identity, isolation, admin, TURN; independent review/pen test where approved; readiness fails for critical dependencies; shutdown drains rooms/peers; metrics explain capacity/failure; clean Linux deployment from docs; backup/restore/rollback documented.
+
+**Today:** scoped tokens, admin, limits, metrics/readiness/shutdown helpers, systemd/Caddy examples, and deploy docs exist. They do not prove independent security review, SLOs, or every environment. External pen test and certain field tests need explicit approval in docs/approval-register.md.
+
+### T08 — Multi-node placement and high availability
+
+**Purpose:** extend proven single-node service to multiple hosts without losing room correctness/recovery.
+
+**Owners:** multinode.go/tests, room_runtime.go, rooms.go, signaling, auth, observability. Current multinode code is an in-process model.
+
+**Scope:** durable placement; shared/control state; node health/drain; cross-host signaling/media relay; ownership/fencing; failure detection; recovery/rejoin; capacity placement; rolling upgrade; regional routing.
+
+**Exit:** separate server processes on separate hosts exchange/relay media; placement/failover preserve isolation/auth; killed-node recovery works for remote clients; durable state reconciles; no claim based on in-memory simulation. Do not start before T01–T07 establish reliable single-node service and operations.
+
+### T09 — Matched LiveKit OSS verification, release decision, adoption proof
+
+**Purpose:** decide with evidence where Hami is better than LiveKit OSS and whether developers can safely choose Hami.
+
+**Owners:** docs/benchmark-preregistration.json, docs/livekit-comparison-oss.md, campaign status, scripts/compare-livekit.py, benchmark runner, validated result artifacts, release docs.
+
+**Scope:** preserve preregistered claims/win bars; preregister expanded comparison before testing. Pin LiveKit release and Hami commit; same Linux host/OS/kernel/NIC/network/codec/resolution/fps/bitrate/packet profile/publishers/viewers/rooms/duration/instrumentation. Repeat with raw logs/uncertainty. Compare CPU per packet/Mbps, memory per peer/track/subscription, egress, p95/p99, loss, recovery, isolation, reconnect, soak, deployment, SDK/API, operations.
+
+**Exit:** matched/reproducible; counters semantically equivalent; at least three stable trials or preregistered design; no changing win bar after results; publish wins and losses; test developer product requirements, not only single-room density. Claim only a specific advantage against a specific version/workload.
+
+**Today:** LiveKit OSS v1.13.11 is pinned in reference material, but comparison remains pre-benchmark and campaign records a Linux/amd64 hardware blocker. Existing Hami high-viewer results are not matched runs. No overall win is established.
+
+### T10 — Optional differentiators and research (downstream only)
+
+**Purpose:** pursue Hami-originated advantages after default SFU reliability, only where measurements show meaningful benefit.
+
+**Owners:** internal/hamicore, sdk/web/hami-direct.js, sdk/web/livestate.js, sdk/web/peertree.js, direct-media tests and experimental proof modes.
+
+**Scope:** Hami Core discovery/ledger; direct peer; bounded state replication; peer-tree/relay scheduling; alternate packet-copy/forwarding; codec-specific improvements. Candidates for investigation, not promises.
+
+**Exit:** prior-art/architecture review; falsifiable hypothesis; bounded experiment; explicit authorization; independent control/baseline; resource/failure analysis; measured benefit after network/CPU costs; default SFU fallback; production safeguards/rollback. Research cannot weaken T01–T09.
+
+**Today:** prototypes/local experiments exist. No peer-tree or direct-media result is production reliability or matched LiveKit SFU proof.
+
+## 5. Current baseline — 8 December 2026
+
+| Subtrack | Current classification | Already present | Gap before exit |
+|---|---|---|---|
+| T00 Repository truth | IMPLEMENTED; atlas refresh required | 12-chapter source/function/test/browser/script/evidence atlas; agent map; manifest; CI | Pin atlas; close drift; enforce pre-change scan |
+| T01 SFU correctness | IMPLEMENTED + UNIT-TESTED / LOCAL-LOOPBACK-TESTED | Pion router, room runtimes, isolation, bounded queues, NACK/retransmit, slow-viewer handling, local/browser tests | Remote media and sustained noisy-neighbour/failure tests |
+| T02 Session lifecycle | Partially IMPLEMENTED + UNIT-TESTED | c0ef serve peer cleanup; 15s disconnect grace; immediate Failed/Closed cleanup; admission/presence tests | Browser SDK reconnect, ICE restart/rejoin, token refresh, remote recovery |
+| T03 Public network | Partially IMPLEMENTED / UNKNOWN end-to-end | Public ICE settings, STUN/TURN code, credentials, relay config | Remote publish/watch, verified TURN and restrictive-network matrix |
+| T04 Media quality | UNIT-TESTED / LOCAL-LOOPBACK-TESTED | RTP/frame, NACK/cache, keyframe recovery, simulcast, slow-viewer queues, Opus helpers | Decoded-frame WAN quality, impairment matrix, A/V and long-session evidence |
+| T05 Capacity | UNKNOWN against target | Registry/runtime; defaults 1,024 rooms, 100 process publishers, 500 process subscribers; single-room proof anchors | 5,000-room provision test; 10+5,000 serve profile; active-room capacity curve |
+| T06 SDK/integration | IMPLEMENTED browser package / PROTOTYPE helpers | v0.5.0 package, CJS/ESM/types, feed example, integration docs | Version reconciliation; clean external install; browser matrix; reconnect; no native/Go library |
+| T07 Security/ops | Partially IMPLEMENTED | HMAC roles, admin, limits, metrics/readiness, deployment examples/docs | Independent review/approved pen test, remote deploy, runbooks/SLO evidence |
+| T08 Multi-node | PROTOTYPE | In-memory placement/recovery/cascade model/tests | Separate-process cross-host transport, durable state, live-media failover |
+| T09 LiveKit | UNKNOWN / pre-benchmark | Pinned v1.13.11, prereg draft, comparison script | Comparable Linux host, matched trials/counters, honest decision |
+| T10 Research | PROTOTYPE | Hami Core, DirectPeer, LiveState, PeerTree, alternate media experiments | Graduate only after measured benefit and reliability; SFU fallback |
+
+### Measured evidence — do not overgeneralize
+
+- Capacity docs record a separate single-logical-room H.264 proof path, including strict passes at 20 publishers × 8,000 viewers and a failure at 20 × 10,000 on the reference Mac loopback wall. This is not browser serve, multi-room, remote-device capacity, or a LiveKit match.
+- A local test covers 100 empty room runtimes; it does not prove 5,000 room availability or media capacity.
+- Synthetic browser tests cover small numbers of rooms/participants; they do not prove public NAT/TURN or sustained production noisy-neighbour behavior.
+- Local Pion disconnect tests cover server cleanup; they do not prove client reconnection.
+- Every old result artifact remains bound to recorded code SHA, machine, parameters, and test method. Do not silently apply it to a new commit.
+
+## 6. Dependency order and immediate execution
+
+**T00 → T01 → T02 → T03 → T04 → T05 → T06 → T07 → T08 → T09**
+
+T10 is downstream and cannot bypass any prior gate. Documentation maintenance and independent test work may run in parallel only when they do not change implementation order or collide in the same subsystem.
+
+**Immediate work:** finish T00 by refreshing/verifying this existing atlas at current main, then address the earliest unclosed T01/T02 reliability requirement. The recent server peer cleanup is a useful T02 step, not a completed reconnect system. Next inspect and extend the existing HamiClient publish/subscribe lifecycle; do not add a second SDK or treat session_resume.go's helper as browser reconnect.
+
+## 7. Definition of success
+
+A developer installs the supported SDK, authenticates through their own trusted backend, deploys Hami, provisions rooms, publishes and views real media from different networks, recovers from ordinary transport faults, isolates rooms/slow participants, monitors and drains safely, and operates within measured resource limits. Room availability and per-room capacity are verified separately from aggregate active capacity.
+
+The supported profile, limits, browser/device/network matrix, operational procedures, and evidence are published. A matched comparison demonstrates where Hami is better and where it is not. The default SFU path works reliably without optional peer-assisted delivery.
+
+**The destination is fixed. Only implementation and evidence status move forward.**
