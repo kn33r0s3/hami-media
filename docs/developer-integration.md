@@ -19,16 +19,17 @@ go build -trimpath -o hami-media .
 Create a private HMAC key file and a dedicated room:
 
 ```sh
-sudo install -d -m 0750 /etc/hami-media
-openssl rand -hex 32 | sudo tee /etc/hami-media/hmac.key >/dev/null
-sudo chmod 0600 /etc/hami-media/hmac.key
+install -d -m 0700 "$HOME/.config/hami-media"
+umask 077
+openssl rand -hex 32 > "$HOME/.config/hami-media/hmac.key"
+export HAMI_SFU_HMAC_KEY_FILE="$HOME/.config/hami-media/hmac.key"
 ```
 
 Run the server with the actual public IPv4/IPv6 address and an assigned UDP
 range. The values below are examples; replace the public address before use:
 
 ```sh
-export HAMI_SFU_HMAC_KEY_FILE=/etc/hami-media/hmac.key
+export HAMI_SFU_HMAC_KEY_FILE="$HOME/.config/hami-media/hmac.key"
 export HAMI_SFU_ROOM=live
 export HAMI_SFU_ICE_PUBLIC_IP=YOUR_PUBLIC_IP
 export HAMI_SFU_ICE_PORT_MIN=40000
@@ -60,6 +61,8 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 const HAMI_BINARY = '/usr/local/bin/hami-media';
+const HAMI_HMAC_KEY_FILE = process.env.HAMI_SFU_HMAC_KEY_FILE;
+if (!HAMI_HMAC_KEY_FILE) throw new Error('HAMI_SFU_HMAC_KEY_FILE is required');
 
 export async function mintHamiToken({ room, userId, role }) {
   if (!['publish', 'subscribe'].includes(role)) throw new Error('invalid role');
@@ -73,7 +76,7 @@ export async function mintHamiToken({ room, userId, role }) {
   ], {
     env: {
       ...process.env,
-      HAMI_SFU_HMAC_KEY_FILE: '/etc/hami-media/hmac.key'
+      HAMI_SFU_HMAC_KEY_FILE: HAMI_HMAC_KEY_FILE
     },
     timeout: 5000,
     maxBuffer: 16 * 1024
@@ -82,6 +85,11 @@ export async function mintHamiToken({ room, userId, role }) {
   return stdout.trim();
 }
 ```
+
+The SFU process and the trusted token-issuer process must both be able to
+read the same HMAC key. In production, grant that access only to those service
+identities (for example, through a dedicated Unix group or separate protected
+secret mounts); never make the key world-readable.
 
 The `publish` token includes both `publish` and `subscribe` roles;
 the `subscribe` token grants viewer access only. Do not accept `room`,

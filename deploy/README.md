@@ -70,3 +70,11 @@ measured safe capacity. Set conservative limits for the host, monitor
 `/stats`, keep the metrics listener private, and establish load/soak tests
 before public scale. See [developer integration](../docs/developer-integration.md)
 and [known limitations](../docs/known-limitations.md).
+
+If the backend token-issuer service runs under a different Unix account from
+the SFU, grant both service identities read access through a dedicated group
+or provision the same secret through your secret manager. Do not loosen the
+key file to world-readable permissions. The systemd unit runs as
+`hami-media` and reads the key through the `hami-media` group; adjust the
+backend service's group membership or secret mount deliberately.
+
