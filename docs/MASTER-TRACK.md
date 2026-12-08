@@ -287,3 +287,98 @@ A developer installs the supported SDK, authenticates through their own trusted 
 The supported profile, limits, browser/device/network matrix, operational procedures, and evidence are published. A matched comparison demonstrates where Hami is better and where it is not. The default SFU path works reliably without optional peer-assisted delivery.
 
 **The destination is fixed. Only implementation and evidence status move forward.**
+
+## 8. Prompt-installed verification queue (subordinate to T00–T10)
+
+This queue records the V1–V14 tasks supplied for this session; it is not a
+second roadmap and does not change the ordered T00–T10 execution path. Each
+task must be carried out under its existing owner track, and a queue entry
+never authorizes bypassing a track gate, owner decision, hardware requirement,
+or approval. Evidence labels preserve the provenance in the supplied task
+prompt; they do not mean the acceptance gate has passed. Record actual
+commands, exit codes, and evidence artifacts when work is performed.
+
+1. **V1 — Verify reported P0/P1 defects** — parent tracks: T01 (SFU
+   correctness) and the existing owner track for any confirmed security
+   defect. **Evidence: REPORTED.** Verify the pooled-packet lifetime panic,
+   reported security gaps, and Hami Core leak/race claims against current
+   source and tests. Add a failing regression before fixing each confirmed
+   bug; preserve existing room manager, router, SFU, and Core boundaries.
+   **Acceptance:** `go vet ./...` and `go test -race -count=20 ./...` pass,
+   or every confirmed defect has a reproduced failing regression, a narrowly
+   scoped fix, and passing after-evidence; unconfirmed claims are reported as
+   such, not fixed speculatively.
+2. **V2 — Exclude build binaries from the source manifest** — parent track:
+   T00. **Evidence: RAN (as supplied; independently verify).** Ensure
+   `/hami-core` and `*.test` build artifacts are ignored, ELF and Mach-O
+   binaries are skipped by `scripts/source-manifest.py`, and focused tests
+   cover the behavior. **Acceptance:** after rebuilding, the manifest
+   generator and `python3 scripts/source-manifest.py --check` pass, including
+   the new focused tests.
+3. **V3 — Reconcile jobs 2.1–2.10 evidence and stale documentation** — parent
+   track: T00, then the existing implementation owner track for each finding.
+   **Evidence: READ (as supplied).** Record the test evidence for every job
+   from 2.1 through 2.10 and correct stale known-limitations/architecture
+   statements only where current source and executable evidence establish
+   the correction. **Acceptance:** each job has traceable test/result
+   evidence and affected docs state the matching code revision and status.
+4. **V4 — Freeze a measurement build** — parent track: T09. **Evidence:
+   REPORTED.** Select and record one commit for measurement, tag it, exclude
+   LiveState and PeerTree from that build, build with `-trimpath`, and record
+   the source and binary hashes. **Acceptance:** the tagged build is
+   reproducible from the recorded commit and configuration, with hashes
+   recorded before any comparison run.
+5. **V5 — Amend the preregistration for the clip/profile mismatch** — parent
+   track: T09. **Evidence: REPORTED.** Resolve the 5-fps clip versus 720p30
+   contradiction using the owner's explicit choice of option A or B. Do not
+   alter the frozen preregistration. **Acceptance:** a dated, append-only
+   amendment with the selected source metadata and matching frame gate is
+   committed before any run. **Blocked until the owner selects A or B.**
+6. **V6 — Prepare Linux host and separate load generator** — parent track:
+   T09. **Evidence: REPORTED.** Use owner-provided infrastructure and record
+   its hardware/software baseline. **Acceptance:** both systems and network
+   path are identified and ready under the preregistered setup; no local
+   machine substitutes for this requirement.
+7. **V7 — Measure steady-state UDP CPU cost** — parent track: T09. **Evidence:
+   REPORTED.** Measure CPU microseconds per UDP datagram sent, using
+   `/proc/net/snmp` `OutDatagrams` and `/proc/<pid>/stat`, with at least a
+   1-million-packet steady-state window and three runs each at 500 and 1,000
+   viewers. **Acceptance:** retain raw counters/logs, parameters, hashes, and
+   trial IDs for both servers; report failures and run-to-run spread.
+8. **V8 — Prove real-browser decode delivery** — parent tracks: T04 and T09.
+   **Evidence: REPORTED.** Capture browser `getStats` `framesDecoded` and
+   `framesDropped` against sent-frame counts. **Acceptance:** decoded frames
+   are within 1% of sent in each of three recorded runs; browser, source
+   metadata, and run evidence are retained.
+9. **V9 — Validate real-network ICE/TURN behavior** — parent tracks: T03 and
+   T09. **Evidence: REPORTED.** Test with three phones across two carriers;
+   record ICE/TURN outcomes and relay share. **Acceptance:** join success is
+   at least 95% with raw trial outcomes retained. Real-phone field testing
+   remains subject to the applicable approval in `docs/approval-register.md`.
+10. **V10 — Measure split-process memory per viewer** — parent tracks: T05
+    and T09. **Evidence: REPORTED.** Record RSS at 500, 1,000, and 2,000
+    viewers in split-process mode. **Acceptance:** all points have reproducible
+    run parameters and raw evidence; capacity runs pass the required swap
+    preflight or are marked invalid, never reported as passes.
+11. **V11 — Establish the steady-state operator gate** — parent track: T09.
+    **Evidence: REPORTED.** Replace the startup-dominated CPU-per-packet
+    measure with a steady-state window of at least 1 million packets and a
+    noise floor derived from baseline spread. **Acceptance:** the metric,
+    window, and noise-floor calculation are frozen before comparison results
+    are collected and documented with raw baseline evidence.
+12. **V12 — Run the preregistered LiveKit OSS v1.13.11 comparison** — parent
+    track: T09. **Evidence: REPORTED.** Run only after T09 blockers, including
+    V4–V7 and V11, are cleared. **Acceptance:** matched runs follow the
+    preregistration and approved amendments; publish all runs, including
+    failures, without changing the win bar.
+13. **V13 — Make the architecture atlas self-verifying** — parent track: T00.
+    **Evidence: REPORTED.** Run `scripts/atlas-coverage.py` in CI and warn
+    when the atlas source pin is stale. **Acceptance:** CI exercises coverage
+    and a stale pin produces the specified warning; current atlas coverage
+    passes.
+14. **V14 — Extract importable packages** — parent track: T06, after V4.
+    **Evidence: REPORTED.** This remains gated on the V4 measurement tag and
+    the owner's explicit “start extraction” approval. **Acceptance:** a
+    scratch module imports the supported public package, compiles and runs
+    its example, and the pinned benchmark stays within the 3% regression
+    limit. No extraction starts before both gates are satisfied.
