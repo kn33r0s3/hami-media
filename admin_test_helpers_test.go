@@ -15,63 +15,120 @@ import (
 )
 
 type adminTestServer struct {
-	admin *adminServer
+	admin    *adminServer
 	webhooks *webhookDispatcher
 }
 
 func (s *adminTestServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !s.admin.requireAdmin(w, r) { return }
+	if !s.admin.requireAdmin(w, r) {
+		return
+	}
 	switch {
-	case r.Method == http.MethodPost && r.URL.Path == "/admin/rooms": s.admin.handleCreateRoom(w, r)
-	case r.Method == http.MethodGet && r.URL.Path == "/admin/rooms": s.admin.handleListRooms(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/admin/rooms":
+		s.admin.handleCreateRoom(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/admin/rooms":
+		s.admin.handleListRooms(w, r)
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/admin/rooms/"):
 		name := strings.TrimPrefix(r.URL.Path, "/admin/rooms/")
-		if name == "" || strings.Contains(name, "/") { writeM7HJSONError(w, http.StatusNotFound, errors.New("unknown admin route")); return }
-		if err := s.admin.rooms.deleteRoom(name); err != nil { writeM7HJSONError(w, http.StatusNotFound, err); return }
-		if s.webhooks != nil { _ = s.webhooks.dispatch(webhookEvent{Type: "room-ended", Room: name, At: time.Now()}) }
+		if name == "" || strings.Contains(name, "/") {
+			writeM7HJSONError(w, http.StatusNotFound, errors.New("unknown admin route"))
+			return
+		}
+		if err := s.admin.rooms.deleteRoom(name); err != nil {
+			writeM7HJSONError(w, http.StatusNotFound, err)
+			return
+		}
+		if s.webhooks != nil {
+			_ = s.webhooks.dispatch(webhookEvent{Type: "room-ended", Room: name, At: time.Now()})
+		}
 		writeAdminJSON(w, http.StatusOK, map[string]any{"deleted": name})
-	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/kick"): s.handleKick(w, r)
-	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/mute"): s.handleMute(w, r)
-	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/permissions"): s.handlePermissions(w, r)
-	default: writeM7HJSONError(w, http.StatusNotFound, errors.New("unknown admin route"))
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/kick"):
+		s.handleKick(w, r)
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/mute"):
+		s.handleMute(w, r)
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/permissions"):
+		s.handlePermissions(w, r)
+	default:
+		writeM7HJSONError(w, http.StatusNotFound, errors.New("unknown admin route"))
 	}
 }
 
 func roomAndParticipant(path string) (roomName, participantID, action string, ok bool) {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) != 6 || parts[0] != "admin" || parts[1] != "rooms" || parts[3] != "participants" { return "", "", "", false }
+	if len(parts) != 6 || parts[0] != "admin" || parts[1] != "rooms" || parts[3] != "participants" {
+		return "", "", "", false
+	}
 	return parts[2], parts[4], parts[5], true
 }
 
 func (s *adminTestServer) handleKick(w http.ResponseWriter, r *http.Request) {
 	roomName, participantID, _, ok := roomAndParticipant(r.URL.Path)
-	if !ok { writeM7HJSONError(w, http.StatusNotFound, errors.New("unknown admin route")); return }
+	if !ok {
+		writeM7HJSONError(w, http.StatusNotFound, errors.New("unknown admin route"))
+		return
+	}
 	room, exists := s.admin.rooms.getRoom(roomName)
-	if !exists { writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("room %q does not exist", roomName)); return }
-	if err := room.leave(participantID); err != nil { writeM7HJSONError(w, http.StatusNotFound, err); return }
-	if s.webhooks != nil { _ = s.webhooks.dispatch(webhookEvent{Type: "left", Room: roomName, ParticipantID: participantID, At: time.Now()}) }
+	if !exists {
+		writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("room %q does not exist", roomName))
+		return
+	}
+	if err := room.leave(participantID); err != nil {
+		writeM7HJSONError(w, http.StatusNotFound, err)
+		return
+	}
+	if s.webhooks != nil {
+		_ = s.webhooks.dispatch(webhookEvent{Type: "left", Room: roomName, ParticipantID: participantID, At: time.Now()})
+	}
 	writeAdminJSON(w, http.StatusOK, map[string]any{"kicked": participantID, "room": roomName})
 }
 
 func (s *adminTestServer) handleMute(w http.ResponseWriter, r *http.Request) {
 	roomName, participantID, _, ok := roomAndParticipant(r.URL.Path)
-	if !ok { writeM7HJSONError(w, http.StatusNotFound, errors.New("unknown admin route")); return }
-	var req struct { Muted bool `json:"muted"` }
-	if err := decodeAdminJSON(r, &req); err != nil { writeM7HJSONError(w, http.StatusBadRequest, err); return }
+	if !ok {
+		writeM7HJSONError(w, http.StatusNotFound, errors.New("unknown admin route"))
+		return
+	}
+	var req struct {
+		Muted bool `json:"muted"`
+	}
+	if err := decodeAdminJSON(r, &req); err != nil {
+		writeM7HJSONError(w, http.StatusBadRequest, err)
+		return
+	}
 	room, exists := s.admin.rooms.getRoom(roomName)
-	if !exists { writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("room %q does not exist", roomName)); return }
-	if err := room.setParticipantMuted(participantID, req.Muted); err != nil { writeM7HJSONError(w, http.StatusNotFound, err); return }
+	if !exists {
+		writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("room %q does not exist", roomName))
+		return
+	}
+	if err := room.setParticipantMuted(participantID, req.Muted); err != nil {
+		writeM7HJSONError(w, http.StatusNotFound, err)
+		return
+	}
 	writeAdminJSON(w, http.StatusOK, map[string]any{"participant": participantID, "muted": req.Muted})
 }
 
 func (s *adminTestServer) handlePermissions(w http.ResponseWriter, r *http.Request) {
 	roomName, participantID, _, ok := roomAndParticipant(r.URL.Path)
-	if !ok { writeM7HJSONError(w, http.StatusNotFound, errors.New("unknown admin route")); return }
-	var req struct { CanPublish bool `json:"can_publish"` }
-	if err := decodeAdminJSON(r, &req); err != nil { writeM7HJSONError(w, http.StatusBadRequest, err); return }
+	if !ok {
+		writeM7HJSONError(w, http.StatusNotFound, errors.New("unknown admin route"))
+		return
+	}
+	var req struct {
+		CanPublish bool `json:"can_publish"`
+	}
+	if err := decodeAdminJSON(r, &req); err != nil {
+		writeM7HJSONError(w, http.StatusBadRequest, err)
+		return
+	}
 	room, exists := s.admin.rooms.getRoom(roomName)
-	if !exists { writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("room %q does not exist", roomName)); return }
-	if err := room.setParticipantPermissions(participantID, req.CanPublish); err != nil { writeM7HJSONError(w, http.StatusNotFound, err); return }
+	if !exists {
+		writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("room %q does not exist", roomName))
+		return
+	}
+	if err := room.setParticipantPermissions(participantID, req.CanPublish); err != nil {
+		writeM7HJSONError(w, http.StatusNotFound, err)
+		return
+	}
 	writeAdminJSON(w, http.StatusOK, map[string]any{"participant": participantID, "can_publish": req.CanPublish})
 }
 

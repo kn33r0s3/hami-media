@@ -132,4 +132,3 @@ func (s *adminServer) handleDeleteRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	writeAdminJSON(w, http.StatusOK, map[string]any{"deleted": name})
 }
-

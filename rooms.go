@@ -113,9 +113,9 @@ func (m *roomManager) createRoom(name, codec string, cfg profileConfig) (*room, 
 	}
 
 	r := &room{
-		Name:         name,
-		runtime:      runtime,
-		drained:      make(chan struct{}),
+		Name:    name,
+		runtime: runtime,
+		drained: make(chan struct{}),
 	}
 	if runtime != nil && runtime.parent != nil && runtime.parent.onRoomCreated != nil {
 		runtime.parent.onRoomCreated(name)
@@ -253,4 +253,3 @@ func (r *room) shutdown() error {
 	})
 	return r.shutdownError
 }
-
