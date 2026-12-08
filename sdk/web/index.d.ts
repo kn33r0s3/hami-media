@@ -66,6 +66,10 @@ export interface HamiError extends Error {
   code: string;
 }
 export declare class HamiClient {
+  static readonly HamiClient: typeof HamiClient;
+  static readonly HamiDirectPeer: typeof HamiDirectPeer;
+  static readonly HamiLiveState: HamiLiveStateAPI;
+  static readonly HamiPeerTree: HamiPeerTreeAPI;
   static readonly VERSION: string;
   static readonly LAYERS: readonly HamiLayer[];
   static scrubDetail(detail: unknown): string;
