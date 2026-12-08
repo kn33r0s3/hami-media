@@ -8,9 +8,10 @@ Every failing test and every disabled feature is listed here. If a
 limitation is not in this file, it is either fixed or it was missed
 — report the miss, do not assume it away.
 
-## Current local validation on c0cb0b9 (9 Dec 2026)
+## Local validation for ead1aa9 (9 Dec 2026)
 
-The restored worktree is based on `c0cb0b91160676894d4459c2f3c60a2b0f9f7bab`.
+Commit `ead1aa9536abf7e0508b30c9c55704ec53a2ccea` is based on
+`c0cb0b91160676894d4459c2f3c60a2b0f9f7bab`.
 On Apple M5 / macOS 26.6.2 arm64 (10 cores, 24 GiB RAM; Go 1.27.4,
 Node v26.8.1), `go vet ./...`, `go test -count=1 ./...`,
 `go test -race -count=1 ./...`, the 46 required browser SDK tests, build, and

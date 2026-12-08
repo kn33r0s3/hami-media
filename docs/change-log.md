@@ -92,6 +92,27 @@ restored worktree is uncommitted and was not pushed because no VM run was
 available. Both recovery stashes are retained; no deployment or service
 restart was performed.
 
+## 2026-12-09 — Owner-directed main synchronization
+
+Working copy: `main`, source commit
+`ead1aa9536abf7e0508b30c9c55704ec53a2ccea`, based on upstream
+`c0cb0b91160676894d4459c2f3c60a2b0f9f7bab`. Go 1.27.4, Node v26.8.1,
+macOS 26.6.2 arm64, Apple M5, 10 cores, 24 GiB RAM.
+
+| Change | Local / remote verification evidence |
+|---|---|
+| Reconciled and synced lazy room runtimes, room lifecycle tests, media payload checks, HLS framing, multi-track SDK changes, and related docs | `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`, required browser SDK tests (46), production build, source-manifest generation/check, and `python3 scripts/leak-scan.py` passed. |
+| Focused room and media evidence | 5,000 empty room identities, zero runtime creations, 733,456-byte post-GC heap delta (~146.7 bytes/identity). 100 empty room routers: p50/p95 creation 1/3 us, 159,456-byte post-GC heap delta, cleanup 0 ms. H.264/Opus payload equality and audio-mixer isolation tests passed. |
+| VM-first gate | No fresh VM run ID exists. The owner explicitly authorized this one-time sync exception; it is recorded in [stop rules](./stop-rules.md). No VM pass or production/capacity claim is made. |
+| Not run / blocked | Browser E2E built but stopped at preflight because the configured Chrome binary was missing. No remote/TURN, external load-generator, 5,000-viewer, sustained capacity, or matched LiveKit run was performed. |
+
+Sync status: pushed to `origin/main` as `ead1aa9`; a subsequent fetch and
+fast-forward pull confirmed local `main` and `origin/main` matched. The GitHub
+CI workflow [run 48158911440](https://github.com/kn33r0s3/hami-media/actions/runs/48158911440)
+completed successfully. Only `main` remains a branch. The unmerged sync branch
+history was preserved under tag `archive/sync-hami-engineering-2026-12-06`;
+the merged shared-state branch and the archived sync branch were deleted.
+
 
 ```
 ## YYYY-MM-DD — <short title>

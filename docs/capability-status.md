@@ -1,8 +1,8 @@
 # Hami Media capability status
 
 **Reviewed:** 9 December 2026
-**Reviewed base HEAD:** `c0cb0b91160676894d4459c2f3c60a2b0f9f7bab` (local worktree contains restored changes on top).
-**Exact-head CI:** not run for this worktree. The previously recorded [run 47557097787](https://github.com/kn33r0s3/hami-media/actions/runs/47557097787) covered `5c6282ec15f74003d35832cfc9bd0730e92116a1` and is historical, not evidence for the current work.
+**Reviewed code commit:** `ead1aa9536abf7e0508b30c9c55704ec53a2ccea` (based on `c0cb0b91160676894d4459c2f3c60a2b0f9f7bab`).
+**Exact-head CI:** [run 48158911440](https://github.com/kn33r0s3/hami-media/actions/runs/48158911440) completed successfully for the reviewed code commit. The previously recorded [run 47557097787](https://github.com/kn33r0s3/hami-media/actions/runs/47557097787) covered `5c6282ec15f74003d35832cfc9bd0730e92116a1` and is historical.
 
 Local validation on an Apple M5 / macOS arm64 host with Go 1.27.4 passed
 `go vet ./...`, full Go tests, full Go race tests, production `go build`,
