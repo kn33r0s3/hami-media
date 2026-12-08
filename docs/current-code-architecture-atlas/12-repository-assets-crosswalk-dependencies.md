@@ -75,7 +75,7 @@ This crosswalk is the quickest way to locate the owning source for a runtime beh
 | Room creation/deletion/concurrency | `rooms.go: roomManager` methods | `room_runtime.go` lease/admission methods; `serve.go` state cleanup |
 | Token identity/role/room | `auth.go` | `limits.go`, `serve.go`, `main.go` handlers |
 | Publisher registration / track lifetime | `main.go: registerPublisher`, `registerTrack`, `unregisterTrack` | `room_runtime.go`, `serve.go` |
-| Viewer registration / subscribe permissions | `main.go: registerViewer`, `authorizeSubscription`, `subscribe` | `auth.go`, `rooms.go`, `room_runtime.go` |
+| Viewer registration / subscribe permissions | `main.go: registerViewer`, `authorizeSubscription`, `subscribe` | `auth.go`, `room_runtime.go`; `room_state_helpers_test.go` is a separate test-only model |
 | Per-packet fan-out | `main.go: forwardTrack`, `enqueueRTPFromSourceWithCopy` | router snapshot and subscription queue methods |
 | RTP cache / retransmit horizon | `main.go: rememberPacket`, `evictExpiredPackets`, `cachedPackets` | `retransmit_test.go`, queue-age configuration |
 | Viewer output write | `main.go: forwardQueuedRTP`, `sfuSubscription.writeRTP` | Pion TrackLocalStaticRTP/TrackLocalWriter |
@@ -83,7 +83,7 @@ This crosswalk is the quickest way to locate the owning source for a runtime beh
 | Adaptive RID/layer switching | `main.go` adaptive source/sequence route methods | `adaptation.go`, `profiles.go` |
 | STUN/TURN/ICE | `ice.go`, `turn.go` | root platform files, `auth.go` TURN claims |
 | Browser member/chat/SSE | `serve.go` | `peer_signal.go`, `rooms.go` message-bus distinction |
-| Admin/webhooks | `admin.go` | `rooms.go`, `room_runtime.go`, auth configuration |
+| Admin room endpoints | `admin.go`: auth + room create/list/delete | `roomManager`; `admin_test_helpers_test.go` is test-only moderation/webhook simulation |
 | Metrics and SFU stats | `main.go`, `room_runtime.go`, `serve.go` | `resources.go`, host platform files; test-only `observability_prototype_test.go` is not wired into the serving endpoint |
 | Host preflight/watchdog/heap budget | `main.go` | `capacity.go`, root `platform_*.go`, `resources.go` |
 | Benchmark scoring and stall attribution | `latency.go`, `stallgate.go`, `main.go` | `latency_measure_test.go`, proof tests |
@@ -101,19 +101,19 @@ This crosswalk is the quickest way to locate the owning source for a runtime beh
 
 ## Appendix H — Current source links at the pinned commit
 
-- [Full source tree at `c0ef1b9`](https://github.com/kn33r0s3/hami-media/tree/63b4eb25d9e17ba573db96d2fa0876040abf6f6b)
+- [Full source tree at `a8d94f5`](https://github.com/kn33r0s3/hami-media/tree/a8d94f5617a21d33fb2284a9f355cd721a1974ce)
 - [Master track — single canonical roadmap](../MASTER-TRACK.md)
-- [Root SFU + proof implementation: `main.go`](https://github.com/kn33r0s3/hami-media/blob/63b4eb25d9e17ba573db96d2fa0876040abf6f6b/main.go)
-- [Browser service: `serve.go`](https://github.com/kn33r0s3/hami-media/blob/63b4eb25d9e17ba573db96d2fa0876040abf6f6b/serve.go)
-- [Room manager: `rooms.go`](https://github.com/kn33r0s3/hami-media/blob/63b4eb25d9e17ba573db96d2fa0876040abf6f6b/rooms.go)
-- [Room runtime: `room_runtime.go`](https://github.com/kn33r0s3/hami-media/blob/63b4eb25d9e17ba573db96d2fa0876040abf6f6b/room_runtime.go)
-- [Auth: `auth.go`](https://github.com/kn33r0s3/hami-media/blob/63b4eb25d9e17ba573db96d2fa0876040abf6f6b/auth.go)
-- [Adaptive rendition: `adaptation.go`](https://github.com/kn33r0s3/hami-media/blob/63b4eb25d9e17ba573db96d2fa0876040abf6f6b/adaptation.go)
-- [Hami Core discovery: `internal/hamicore/discovery.go`](https://github.com/kn33r0s3/hami-media/blob/63b4eb25d9e17ba573db96d2fa0876040abf6f6b/internal/hamicore/discovery.go)
-- [Hami Core operator: `internal/hamicore/operator.go`](https://github.com/kn33r0s3/hami-media/blob/63b4eb25d9e17ba573db96d2fa0876040abf6f6b/internal/hamicore/operator.go)
-- [LiveState Go protocol: `internal/livestate/frame.go`](https://github.com/kn33r0s3/hami-media/blob/63b4eb25d9e17ba573db96d2fa0876040abf6f6b/internal/livestate/frame.go)
-- [Browser SDK: `sdk/web/hami.js`](https://github.com/kn33r0s3/hami-media/blob/63b4eb25d9e17ba573db96d2fa0876040abf6f6b/sdk/web/hami.js)
-- [Offline packager: `outputs/packager.go`](https://github.com/kn33r0s3/hami-media/blob/63b4eb25d9e17ba573db96d2fa0876040abf6f6b/outputs/packager.go)
+- [Root SFU + proof implementation: `main.go`](https://github.com/kn33r0s3/hami-media/blob/a8d94f5617a21d33fb2284a9f355cd721a1974ce/main.go)
+- [Browser service: `serve.go`](https://github.com/kn33r0s3/hami-media/blob/a8d94f5617a21d33fb2284a9f355cd721a1974ce/serve.go)
+- [Room manager: `rooms.go`](https://github.com/kn33r0s3/hami-media/blob/a8d94f5617a21d33fb2284a9f355cd721a1974ce/rooms.go)
+- [Room runtime: `room_runtime.go`](https://github.com/kn33r0s3/hami-media/blob/a8d94f5617a21d33fb2284a9f355cd721a1974ce/room_runtime.go)
+- [Auth: `auth.go`](https://github.com/kn33r0s3/hami-media/blob/a8d94f5617a21d33fb2284a9f355cd721a1974ce/auth.go)
+- [Adaptive rendition: `adaptation.go`](https://github.com/kn33r0s3/hami-media/blob/a8d94f5617a21d33fb2284a9f355cd721a1974ce/adaptation.go)
+- [Hami Core discovery: `internal/hamicore/discovery.go`](https://github.com/kn33r0s3/hami-media/blob/a8d94f5617a21d33fb2284a9f355cd721a1974ce/internal/hamicore/discovery.go)
+- [Hami Core operator: `internal/hamicore/operator.go`](https://github.com/kn33r0s3/hami-media/blob/a8d94f5617a21d33fb2284a9f355cd721a1974ce/internal/hamicore/operator.go)
+- [LiveState Go protocol: `internal/livestate/frame.go`](https://github.com/kn33r0s3/hami-media/blob/a8d94f5617a21d33fb2284a9f355cd721a1974ce/internal/livestate/frame.go)
+- [Browser SDK: `sdk/web/hami.js`](https://github.com/kn33r0s3/hami-media/blob/a8d94f5617a21d33fb2284a9f355cd721a1974ce/sdk/web/hami.js)
+- [Offline packager: `outputs/packager.go`](https://github.com/kn33r0s3/hami-media/blob/a8d94f5617a21d33fb2284a9f355cd721a1974ce/outputs/packager.go)
 
 ## Final boundary statement
 

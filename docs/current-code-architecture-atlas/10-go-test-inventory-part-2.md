@@ -34,7 +34,7 @@
 
 ### Test-only supporting files without their own Test/Benchmark/Fuzz declarations
 
-These ten files are part of the 71-file Go test build. They contain fixtures/helpers/prototype types used by the tests listed above; their contents are not production runtime capabilities.
+These twelve files are part of the 73-file Go test build. They contain fixtures/helpers/prototype types used by the tests listed above; their contents are not production runtime capabilities.
 
 | Test-only file | Lines | Role |
 |---|---:|---|
@@ -46,5 +46,7 @@ These ten files are part of the 71-file Go test build. They contain fixtures/hel
 | `multinode_prototype_test.go` | 389 | In-memory node/room placement and worker-cascade fixture used by `multinode_test.go` |
 | `recording_prototype_test.go` | 227 | Consent, segment, remux and retention helpers used by `recording_test.go` |
 | `observability_prototype_test.go` | 358 | Metrics/logging/readiness/shutdown model exercised by `observability_test.go`; not wired into the serving metrics path |
+| `admin_test_helpers_test.go` | 245 | Participant kick/mute/permissions test server and webhook HMAC/retry simulation; not mounted by the live server |
+| `room_state_helpers_test.go` | 349 | Participant/track/metadata model, fake resume store and in-memory message bus; not live room state, reconnect or Pion DataChannel |
 | `session_resume_helpers_test.go` | 63 | Bounded fake reconnect loop used only by `session_resume_test.go`; not the browser SDK or live server recovery |
 | `whip_prototype_test.go` | 112 | Standalone WHIP SDP handler fixture used by WHIP tests; not room-integrated ingest |

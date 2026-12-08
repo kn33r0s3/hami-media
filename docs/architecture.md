@@ -1,6 +1,6 @@
 # Architecture
 
-Status: reconciled 8 Dec 2026 against Hami Media source snapshot `63b4eb25d9e17ba573db96d2fa0876040abf6f6b`. This update incorporates the test-only file classification; it does not claim additional runtime capabilities. Current `main.go` SHA-256:
+Status: reconciled 8 Dec 2026 against Hami Media source snapshot `a8d94f5617a21d33fb2284a9f355cd721a1974ce`. This update incorporates the source/test split for room state and admin prototypes; it does not claim additional runtime capabilities. Current `main.go` SHA-256:
 `e6d8ce84f60bdf49f0a8fbcfb6af4018fd26a6b0261c08d68708791ba1828d49`.
 Independent architecture review remains useful; this is a source inventory,
 not a production-readiness assertion.
@@ -102,3 +102,6 @@ advantage. Those experiments remain gated by the host admission rule.
   browser client remains experimental. Public deployment still requires a
   separate TLS boundary and remote-network verification. See
   `docs/known-limitations.md` and `docs/capability-status.md`.
+
+
+The live room manager (`rooms.go`) owns only room identity, per-room runtime creation, operation leases and drain. Participant/track/metadata helpers, fake session resume and in-memory message bus are test-only in `room_state_helpers_test.go`. The production admin surface (`admin.go`) is limited to room create/list/delete; moderation and webhook simulations are test-only in `admin_test_helpers_test.go`.

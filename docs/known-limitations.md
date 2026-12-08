@@ -1,6 +1,6 @@
 # Known limitations
 
-Status: reviewed 8 Dec 2026 against source snapshot `63b4eb25d9e17ba573db96d2fa0876040abf6f6b` for test/runtime file ownership. The validation snapshot below retains its original date and is not a new CI claim.
+Status: reviewed 8 Dec 2026 against source snapshot `a8d94f5617a21d33fb2284a9f355cd721a1974ce` for test/runtime file ownership. The validation snapshot below retains its original date and is not a new CI claim.
 Every failing test and every disabled feature is listed here. If a
 limitation is not in this file, it is either fixed or it was missed
 — report the miss, do not assume it away.
@@ -172,3 +172,6 @@ runners. They are sandbox failures, not code failures.
   including source-manifest verification, browser SDK tests, gofmt, vet, full
   tests, race tests, fuzz smoke, and loopback integration. A nightly run and a
   24-hour soak are still not established.
+
+
+- **No production participant moderation, metadata store, resume service, or webhook delivery.** Participant/track/metadata state, fake resume logic and the in-memory message bus are test-only in `room_state_helpers_test.go`. Kick/mute/permissions and webhook HMAC/retry behavior are test-only in `admin_test_helpers_test.go`. The live `rooms.go` owns room registry/runtime lifecycle; live `admin.go` exposes room create/list/delete only.
