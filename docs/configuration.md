@@ -72,7 +72,7 @@ consult the current multi-room verification status before production sizing.
 |---|---|---|
 | `-browser-token-room` | `HAMI_SFU_ROOM` or `default` | Room for the short-lived browser token. |
 | `-browser-token-subject` | — | Identity for the browser token. Required. |
-| `-browser-token-role` | — | `publish` or `subscribe`. Required. |
+| `-browser-token-role` | — | `publish`, `subscribe`, or `relay`. Required. Relay is for the experimental direct-peer path. |
 | `-browser-token-ttl` | 10 min | Requested token lifetime; TURN REST mode caps it at the TURN credential lifetime. |
 
 The command uses the selected room and configured HMAC key. Run it on a
@@ -83,6 +83,8 @@ credentials when TURN REST mode is enabled. `-token-room` and
 Browser publisher tokens include both `publish` and `subscribe` roles so the
 streamer page can use room events and chat. Viewer tokens grant `subscribe`
 only.
+Relay tokens include `relay` and `subscribe`; use them only for the
+experimental direct-peer path.
 
 ## Serve flags (`-mode serve`)
 
