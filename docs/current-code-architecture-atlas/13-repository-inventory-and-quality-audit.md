@@ -2,7 +2,7 @@
 
 **Repository:** `kn33r0s3/hami-media`  
 **Branch:** `main`  
-**Source snapshot:** `31696d74668718e511f0847b2ed925b93a2153ed`  
+**Source snapshot:** `2ac001d9fefe36487e94103027390260b41c9f18`  
 **Audit date:** 8 December 2026  
 **Role:** Inventory appendix to the one fixed [master track](../MASTER-TRACK.md). This is not a second roadmap.
 
@@ -16,28 +16,26 @@ The function/declaration inventories in chapters 05–08 and 11, Go test invento
 
 | Measure | Value |
 |---|---:|
-| Tracked files | 425 |
+| Tracked files | 426 |
 | Tracked directories | 48 |
-| Total tracked bytes | 4,356,481 |
 | Go files | 119 |
 | Total Go lines | 70,576 |
-| Ordinary (non-`_test.go`) Go files | 52 |
-| Ordinary Go lines | 46,484 |
-| Go test files (`*_test.go`) | 67 |
-| Go test/fixture lines | 24,092 |
-| Source-manifest entries | 347 |
+| Ordinary (non-`_test.go`) Go files | 49 |
+| Ordinary Go lines | 46,042 |
+| Go test files (`*_test.go`) | 70 |
+| Go test/fixture lines | 24,534 |
+| Source-manifest entries | 348 |
 | Retained files under `results/` | 77 |
 
-The repository tree balances exactly: **347 manifest-covered files + 77 `results/` files + 1 source-manifest file = 425 tracked files**. `scripts/source-manifest.py` deliberately excludes the manifest itself and all `results/` artifacts. The manifest is not missing those 78 entries.
+The repository tree balances exactly: **348 manifest-covered files + 77 `results/` files + 1 source-manifest file = 426 tracked files**. `scripts/source-manifest.py` deliberately excludes the manifest itself and all `results/` artifacts. The manifest is not missing those 78 entries.
 
-**Post-audit tree note:** the counts below are pinned to source baseline `31696d74668718e511f0847b2ed925b93a2153ed`, before this appendix was added. The documentation/index update at `e49477284ccf90f83dda5434408c671d8765a4e0` adds this one tracked file; the resulting tree has 426 tracked files, balanced as 348 manifest entries + 77 `results/` files + the manifest itself. No Go source changed in that documentation-only update.
 
 ### Top-level file distribution
 
 | Top-level area | Files | Classification |
 |---|---:|---|
 | Repository root | 104 | Go runtime and tests, package/module files, project policy and entry-point documents |
-| `docs/` | 130 | Canonical track, architecture atlas, developer/operator docs, decisions and archives |
+| `docs/` | 131 | Canonical track, architecture atlas, developer/operator docs, decisions and archives |
 | `results/` | 77 | Dated measurements and test-run evidence; not runtime inputs |
 | `internal/` | 26 | Hami Core and LiveState separate packages |
 | `scripts/` | 29 | Build, test, measurement, verification, deployment and evidence tooling |
@@ -57,8 +55,8 @@ The repository tree balances exactly: **347 manifest-covered files + 77 `results
 | Go area | Lines | Meaning |
 |---|---:|---|
 | All Go files | 70,576 | Ordinary source plus tests and fixtures |
-| Ordinary build files | 46,484 | 52 non-`_test.go` files; includes separate commands and experimental packages, not just `-mode serve` |
-| Test/fixture files | 24,092 | 67 `*_test.go` files |
+| Ordinary build files | 46,042 | 49 non-`_test.go` files; includes separate commands and experimental packages, not just `-mode serve` |
+| Test/fixture files | 24,534 | 70 `*_test.go` files |
 | `main.go` | 18,422 | Central CLI, proof harness and SFU implementation |
 | `main_test.go` | 3,553 | Tests associated with the central package |
 | `internal/hamicore` | 23,268 | 18,297 implementation + 4,971 test lines; separate experimental observer/discovery/operator package |
@@ -73,20 +71,23 @@ Other material source surfaces include:
 - `examples/`: 1,906 lines across six browser examples/token helper.
 - `REPORT.md`: 1,904 lines of research/evidence narrative, not executable code.
 
-## 4. Six test-only files reclassified out of the ordinary Go build
+## 4. Nine test-only files reclassified out of the ordinary Go build
 
 Repository-wide reference searches found each of the following files used only by tests, not by the production `serve` call path or another production caller. They have been renamed as `*_test.go`, preserving content and test coverage while excluding these prototypes/fixtures from ordinary builds.
 
 | Former path | Current path | Lines | Current role | Track |
 |---|---|---:|---|---|
-| `cdn_sim.go` | `cdn_sim_test.go` | 117 | Synthetic edge-cache/CDN simulator fixture | T09/T10 evidence only |
-| `clusterd_test_helpers.go` | `clusterd_test_helpers_test.go` | 31 | FFmpeg/ffprobe test-file helper | T07/T09 test support |
-| `multinode.go` | `multinode_prototype_test.go` | 389 | In-memory node/room placement and in-process worker-cascade prototype | T08 prototype |
-| `recording.go` | `recording_prototype_test.go` | 227 | Recording-consent, segment, remux and retention prototype | Future recording/egress work |
+| `audio_ext.go` | `audio_ext_prototype_test.go` | 273 | Synthetic Opus forwarding, active-speaker, DTX and AV-sync helpers | Test fixture only; not a live room audio service |
+| `client_errors.go` | `client_errors_test.go` | 75 | Client error validation/scrubbing helpers | Test fixture only; no live client-error endpoint |
+| `latency_measure.go` | `latency_measure_test.go` | 94 | Glass-to-glass/HLS measurement helpers | Test/report fixture only; not a live runtime API |
+| `cdn_sim.go` | `cdn_sim_test.go` | 117 | Synthetic edge-cache/CDN simulator | Test fixture only; not deployed CDN |
+| `clusterd_test_helpers.go` | `clusterd_test_helpers_test.go` | 31 | FFmpeg/ffprobe test-file helper | Test support |
+| `multinode.go` | `multinode_prototype_test.go` | 389 | In-memory node/room placement and in-process worker-cascade model | Test prototype; no cross-host data plane |
+| `recording.go` | `recording_prototype_test.go` | 227 | Recording-consent, segment, remux and retention prototype | Test prototype; not live room egress |
 | `session_resume.go` | `session_resume_helpers_test.go` | 63 | Bounded in-process reconnect-loop fixture | T02 test only; not browser reconnect |
-| `whip.go` | `whip_prototype_test.go` | 112 | Standalone WHIP SDP handler prototype | Future room-integrated ingest |
+| `whip.go` | `whip_prototype_test.go` | 112 | Standalone WHIP SDP handler prototype | Test prototype; not room-integrated ingest |
 
-**Total reclassified: 939 lines.** No function behavior or test assertion was deleted in this rename. The move narrows the normal package build; it does not certify these features. In particular, the reconnect fixture is not the SDK's reconnect implementation, the WHIP prototype is not connected to room admission/forwarding, the recording helper is not attached to live room RTP, and the multi-node model has no cross-host media transport or durable shared state.
+**Total reclassified: 1,381 lines.** No function behavior or test assertion was deleted in this rename. The move narrows the normal package build; it does not certify these features. In particular, the reconnect fixture is not the SDK's reconnect implementation, the WHIP prototype is not connected to room admission/forwarding, the recording helper is not attached to live room RTP, and the multi-node model has no cross-host media transport or durable shared state.
 
 ## 5. Fixed-track file ownership crosswalk
 
@@ -101,9 +102,9 @@ These are primary ownership anchors, not mutually exclusive file silos. Shared s
 | **T04 — Media quality** | `adaptation.go`, `profiles.go`, `codecs.go`, `timing.go`, `faultinject.go`, `impairment.go`, `stallgate.go`, `latency.go`; test-only `audio_ext_prototype_test.go` and `latency_measure_test.go`; retransmission, NACK, layer, slow-viewer and impairment tests | Receiver-visible frame continuity, loss recovery, correct layer changes, tail latency and behavior under impaired links |
 | **T05 — Capacity** | `capacity.go`, `limits.go`, `resources.go`, `observability.go`, `scripts/load-test.py`, `scripts/soak.sh`, `scripts/nightly-scale.sh`, capacity/resource tests and `docs/capacity.md` | 5,000 available rooms separately from 10-publisher/5,000-viewer room target and aggregate active-room safe capacity |
 | **T06 — Developer integration** | `sdk/web/`, `package.json`, `openapi.yaml`, `docs/api.md`, `docs/sdk.md`, `docs/developer-integration.md`, `examples/`, `sample-apps/` | Install, authenticate, publish, subscribe, recover, leave and upgrade with a complete supported developer contract |
-| **T07 — Operations/security** | `auth.go`, `security.go`, `admin.go`, `observability.go`, `deploy/`, `Dockerfile`, `.github/workflows/ci.yml`, `scripts/release-check.sh`, `scripts/vuln-scan.sh`, `docs/operator.md` | Secure configuration, readiness, metrics, shutdown/draining, deployment, upgrade/rollback and supportable operations |
+| **T07 — Operations/security** | `auth.go`, `security.go`, `admin.go`, test-only `client_errors_test.go`, `observability.go`, `deploy/`, `Dockerfile`, `.github/workflows/ci.yml`, `scripts/release-check.sh`, `scripts/vuln-scan.sh`, `docs/operator.md` | Secure configuration, readiness, metrics, shutdown/draining, deployment, upgrade/rollback and supportable operations |
 | **T08 — Multi-node** | `multinode_prototype_test.go`, `multinode_test.go`, room runtime/placement design documents | Promote only after separate processes, durable shared state and real cross-host media/control/failover are implemented and tested |
-| **T09 — LiveKit comparison** | `scripts/compare-livekit.py`, `scripts/benchmark-runner.sh`, `docs/benchmark-preregistration.json`, `docs/livekit-comparison-oss.md`, `docs/livekit-comparison-19.1.md`, retained benchmark results | Preregistered matched hardware/network/media/load comparison with repeatable receiver-visible quality and resource measurements |
+| **T09 — LiveKit comparison** | test-only `cdn_sim_test.go`, `clusterd_test_helpers_test.go`; `scripts/compare-livekit.py`, `scripts/benchmark-runner.sh`, `docs/benchmark-preregistration.json`, `docs/livekit-comparison-oss.md`, `docs/livekit-comparison-19.1.md`, retained benchmark results | Preregistered matched hardware/network/media/load comparison with repeatable receiver-visible quality and resource measurements |
 | **T10 — Optional research** | `internal/hamicore/`, `internal/livestate/`, `cmd/hami-core/`, `sdk/web/hami-direct.js`, `sdk/web/livestate.js`, `sdk/web/peertree.js`, direct-peer/relay-tree examples; offline packager files | Separate, permission-bounded research or optional product capabilities; never a dependency of default SFU reliability |
 
 ## 6. File disposition policy
@@ -122,7 +123,7 @@ A file being outside the default serving path is not by itself grounds for delet
 
 ### Exact duplicate scan
 
-All 425 Git blobs were compared by blob identity. No exact duplicate production-source file was found. Exact duplicate blobs were confined to:
+All 426 Git blobs were compared by blob identity. No exact duplicate production-source file was found. Exact duplicate blobs were confined to:
 - zero-byte `vet.txt` run outputs (also identical to the empty `.gitkeep` placeholder);
 - identical short `leak.txt` outputs under separate historical test-run IDs.
 
@@ -140,7 +141,7 @@ The following pairs are intentionally different, not automatically duplicates:
 
 ### Confirmed build-surface cleanup
 
-The six test-only files in section 4 were the first proven, safe scope reduction: their callers were test-only, so they were moved to `*_test.go` instead of being deleted. The ordinary Go build drops 939 lines of prototype/fixture code while the test build retains them.
+The nine test-only files in section 4 were the first proven, safe scope reduction: their callers were test-only, so they were moved to `*_test.go` instead of being deleted. The ordinary Go build drops 1,381 lines of prototype/fixture code while the test build retains them.
 
 ### Remaining review candidates — not deletion decisions
 
@@ -160,4 +161,4 @@ The six test-only files in section 4 were the first proven, safe scope reduction
 6. Preserve historical archive paths and dated result provenance. The live source tree and exact-head tests are authoritative for current behavior.
 7. Delete only after no supported runtime, command, test, sample, documentation or reproducibility consumer remains and CI proves the change safe.
 
-**Audit conclusion:** the repository is not a flat pile of interchangeable code. It contains one serving SFU, a large central proof/CLI source file, a browser SDK, test and measurement infrastructure, deployment support, separate experimental packages, and retained evidence/history. The six test-only files above were the proven build-surface waste identified and corrected in this pass. Other removals remain evidence-gated; no unsupported claim that the remaining repository is duplicate-free at the semantic level is made.
+**Audit conclusion:** the repository is not a flat pile of interchangeable code. It contains one serving SFU, a large central proof/CLI source file, a browser SDK, test and measurement infrastructure, deployment support, separate experimental packages, and retained evidence/history. The nine test-only files above were the proven build-surface waste identified and corrected in this pass. Other removals remain evidence-gated; no unsupported claim that the remaining repository is duplicate-free at the semantic level is made.

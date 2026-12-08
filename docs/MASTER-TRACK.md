@@ -1,7 +1,7 @@
 # Hami-media master track
 
 **One canonical execution roadmap for this repository.**
-**Owner:** repository owner. **Branch:** main only. **Source/renamed-file baseline:** `31696d74668718e511f0847b2ed925b93a2153ed`. **Inventory review:** 8 December 2026.
+**Owner:** repository owner. **Branch:** main only. **Source/renamed-file baseline:** `2ac001d9fefe36487e94103027390260b41c9f18`. **Inventory review:** 8 December 2026.
 **Mission status:** active; reliability and production proof are incomplete.
 
 ## 1. Fixed mission
@@ -121,7 +121,7 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 
 **Purpose:** maintain timely, intelligible media under loss, reordering, jitter, rate/publisher changes, and slow viewers.
 
-**Owners:** main.go, adaptation.go, profiles.go, codecs.go, audio_ext.go, timing.go, latency.go, latency_measure.go, stallgate.go, faultinject.go, impairment.go, and forwarding/assembler/retransmit/NACK/slow-viewer/layer/audio/timing tests.
+**Owners:** main.go, adaptation.go, profiles.go, codecs.go, timing.go, latency.go, stallgate.go, faultinject.go, impairment.go, plus test-only fixtures `audio_ext_prototype_test.go` and `latency_measure_test.go`; forwarding/assembler/retransmit/NACK/slow-viewer/layer/audio/timing tests.
 
 **Scope:** RTP order/sequence/timestamp/frame boundaries; packet cache/horizon; NACK/PLI/FIR and upstream write correctness; keyframe recovery; late/reordered packets; RID/layer switching at safe frame boundaries; bitrate adaptation; queue deadlines; slow-viewer containment; H.264 profiles/parameter sets; Opus continuity; A/V sync; equivalent original/retransmitted packet accounting.
 
@@ -213,7 +213,7 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 | T01 SFU correctness | IMPLEMENTED + UNIT-TESTED / LOCAL-LOOPBACK-TESTED | Pion router, room runtimes, isolation, bounded queues, NACK/retransmit, slow-viewer handling, local/browser tests | Remote media and sustained noisy-neighbour/failure tests |
 | T02 Session lifecycle | Partially IMPLEMENTED + UNIT-TESTED | c0ef serve peer cleanup; 15s disconnect grace; immediate Failed/Closed cleanup; admission/presence tests | Browser SDK reconnect, ICE restart/rejoin, token refresh, remote recovery |
 | T03 Public network | Partially IMPLEMENTED / UNKNOWN end-to-end | Public ICE settings, STUN/TURN code, credentials, relay config | Remote publish/watch, verified TURN and restrictive-network matrix |
-| T04 Media quality | UNIT-TESTED / LOCAL-LOOPBACK-TESTED | RTP/frame, NACK/cache, keyframe recovery, simulcast, slow-viewer queues, Opus helpers | Decoded-frame WAN quality, impairment matrix, A/V and long-session evidence |
+| T04 Media quality | UNIT-TESTED / LOCAL-LOOPBACK-TESTED | RTP/frame, NACK/cache, keyframe recovery, simulcast, slow-viewer queues; Opus helpers remain test-only fixtures, not a wired production audio service | Decoded-frame WAN quality, impairment matrix, A/V and long-session evidence |
 | T05 Capacity | UNKNOWN against target | Registry/runtime; defaults 1,024 rooms, 100 process publishers, 500 process subscribers; single-room proof anchors | 5,000-room provision test; 10+5,000 serve profile; active-room capacity curve |
 | T06 SDK/integration | IMPLEMENTED browser package / PROTOTYPE helpers | v0.5.0 package, CJS/ESM/types, feed example, integration docs | Version reconciliation; clean external install; browser matrix; reconnect; no native/Go library |
 | T07 Security/ops | Partially IMPLEMENTED | HMAC roles, admin, limits, metrics/readiness, deployment examples/docs | Independent review/approved pen test, remote deploy, runbooks/SLO evidence |
@@ -221,28 +221,27 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 | T09 LiveKit | UNKNOWN / pre-benchmark | Pinned v1.13.11, prereg draft, comparison script | Comparable Linux host, matched trials/counters, honest decision |
 | T10 Research | PROTOTYPE | Hami Core, DirectPeer, LiveState, PeerTree, alternate media experiments | Graduate only after measured benefit and reliability; SFU fallback |
 
-### Repository and code inventory (source baseline `31696d74668718e511f0847b2ed925b93a2153ed`)
+### Repository and code inventory (source baseline `2ac001d9fefe36487e94103027390260b41c9f18`)
 
 The complete tracked-file and line inventory is maintained in the [architecture atlas, Appendix I](current-code-architecture-atlas/13-repository-inventory-and-quality-audit.md). Its counts were taken from the live `main` Git tree and fetched file contents, not estimated from directory names.
 
 | Inventory measure | Audited value | Interpretation |
 |---|---:|---|
-| Tracked files | 425 | Includes source, tests, docs, scripts, deployment assets and retained evidence |
+| Tracked files | 426 | Includes source, tests, docs, scripts, deployment assets and retained evidence |
 | Tracked directories | 48 | Git tree directories |
-| Total tracked bytes | 4,356,481 | Byte total, not runtime footprint |
 | Go files | 119 | All Go packages, test files and test-only prototypes |
 | Go lines (all files) | 70,576 | Counted as source lines with the final newline excluded by convention |
-| Non-`_test.go` Go files | 52 / 46,484 lines | Code included in ordinary package builds; not all of it is in the serve path |
-| `_test.go` files | 67 / 24,092 lines | Unit, integration, benchmark, fuzz and test-only prototype code |
+| Non-`_test.go` Go files | 49 / 46,042 lines | Code included in ordinary package builds; not all of it is in the serve path |
+| `_test.go` files | 70 / 24,534 lines | Unit, integration, benchmark, fuzz and test-only prototype code |
 | Browser end-to-end harness | 1,300 lines | `test/browser_e2e.mjs`; not a native-device/WAN certification |
 | Main executable source | 18,422 lines | `main.go`; CLI, proof harness and SFU implementation are still concentrated here |
 | Hami Core | 23,268 Go lines | 18,297 implementation + 4,971 tests; separate experimental command/package, not the serving media path |
 | LiveState | 682 Go lines | 307 implementation + 375 tests; adjacent state-channel helper, not video transport |
 | Main research report | 1,904 lines | `REPORT.md`; evidence/history, not runtime code |
 
-Six files totaling **939 lines** were reclassified from ordinary Go source files into `_test.go` files because repository-wide usage checks found them only in tests: the CDN simulator (117), FFmpeg test helpers (31), in-process multi-node prototype (389), recording prototype (227), reconnect-loop fixture (63), and standalone WHIP prototype (112). Their contents and tests were preserved; this prevents those test-only types from being included in the ordinary production package build. The rename does **not** make these features production capabilities.
+Nine files totaling **1,381 lines** were reclassified from ordinary Go source files into `_test.go` files because repository-wide symbol/reference checks found them only in tests: audio extension helpers (273), client-error validation helpers (75), latency measurement helpers (94), CDN simulator (117), FFmpeg test helpers (31), in-process multi-node prototype (389), recording prototype (227), reconnect-loop fixture (63), and standalone WHIP prototype (112). Their contents and tests were preserved; this prevents test-only types from being included in the ordinary production package build. The rename does **not** make these features production capabilities.
 
-The source manifest contains 347 non-result file hashes. The remaining tree accounting is 77 retained `results/` evidence files plus the manifest itself: 347 + 77 + 1 = 425. The manifest intentionally excludes `results/` and itself.
+The source manifest contains 348 non-result file hashes. The remaining tree accounting is 77 retained `results/` evidence files plus the manifest itself: 348 + 77 + 1 = 426. The manifest intentionally excludes `results/` and itself.
 
 Exact-blob comparison found no duplicated production-source blobs. Identical blobs were limited to zero-byte vet outputs and identical short leak-scan outputs repeated under different historical test-run IDs. Those run records remain separate for provenance. This proves byte identity only; it does not claim that semantically similar functions or overlapping abstractions are absent. Any further deduplication must be driven by call-graph and behavior review.
 
@@ -260,7 +259,7 @@ Exact-blob comparison found no duplicated production-source blobs. Identical blo
 
 T10 is downstream and cannot bypass any prior gate. Documentation maintenance and independent test work may run in parallel only when they do not change implementation order or collide in the same subsystem.
 
-**Immediate work:** the source/file reclassification baseline is `31696d74668718e511f0847b2ed925b93a2153ed`; the full inventory, test-file index and track ownership crosswalk are recorded in [the repository audit](current-code-architecture-atlas/13-repository-inventory-and-quality-audit.md). The six test-only files remain covered by tests but are excluded from the ordinary Go build. Continue through T01 in the fixed order; do not advance on code presence alone. When T02 is reached, extend the existing HamiClient publish/subscribe lifecycle. Do not create a second SDK or treat `session_resume_helpers_test.go` as browser reconnect.
+**Immediate work:** the source/file reclassification baseline is `2ac001d9fefe36487e94103027390260b41c9f18`; the full inventory, test-file index and track ownership crosswalk are recorded in [the repository audit](current-code-architecture-atlas/13-repository-inventory-and-quality-audit.md). The nine test-only files remain covered by tests but are excluded from the ordinary Go build. Continue through T01 in the fixed order; do not advance on code presence alone. When T02 is reached, extend the existing HamiClient publish/subscribe lifecycle. Do not create a second SDK or treat `session_resume_helpers_test.go` as browser reconnect.
 
 ## 7. Definition of success
 
