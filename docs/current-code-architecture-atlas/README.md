@@ -12,6 +12,11 @@ were reconciled against main commit
 `c0cb0b91160676894d4459c2f3c60a2b0f9f7bab` and the restored local work.
 Other chapters remain an inventory of the original pinned snapshot.
 
+**Current instruction assets (9 December 2026):** `.github/copilot-instructions.md`
+is the standing Copilot charter and `.github/prompts/hami-session-1.prompt.md`
+is a reusable first-session prompt. They supplement `AGENTS.md`; the prompt is
+for a future session and does not itself execute its audit or work phases.
+
 ## Chapters
 
 1. [System context, repository topology, startup and room ownership](01-system-process-room.md)
