@@ -1,6 +1,6 @@
 # Known limitations
 
-Status: reviewed 8 Dec 2026 against source snapshot `2ac001d9fefe36487e94103027390260b41c9f18` for test/runtime file ownership. The validation snapshot below retains its original date and is not a new CI claim.
+Status: reviewed 8 Dec 2026 against source snapshot `63b4eb25d9e17ba573db96d2fa0876040abf6f6b` for test/runtime file ownership. The validation snapshot below retains its original date and is not a new CI claim.
 Every failing test and every disabled feature is listed here. If a
 limitation is not in this file, it is either fixed or it was missed
 — report the miss, do not assume it away.

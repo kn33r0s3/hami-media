@@ -96,7 +96,7 @@ flowchart TB
   READY --> ALERT[observability/alerts.yaml]
 ```
 
-`observability.go` defines in-process metrics, Prometheus text formatting, structured logging, alert rule evaluation, dependency readiness and shutdown coordination. `room_runtime.go` separately exposes SFU room/process stats and room metrics. `main.go` provides its own router counters and `/metrics` handler for the M7-H SFU service. These are related observability surfaces, not necessarily a single unified telemetry registry. `admin.go` has independent admin auth/room handlers and signed webhook dispatch helpers; the existence of a webhook dispatcher does not imply complete externally configured production webhook service coverage.
+`observability_prototype_test.go` defines test-only in-process metrics, Prometheus text formatting, structured logging, alert rule evaluation, dependency readiness and shutdown coordination. It is not wired into the serving path. `room_runtime.go` and `main.go` separately expose the actual SFU room/process stats, counters and `/metrics` handler. Do not present the test-only prototype as a production operations subsystem. `admin.go` has independent admin auth/room handlers and signed webhook dispatch helpers; the existence of a webhook dispatcher does not imply complete externally configured production webhook service coverage.
 
 ## 17. Existing tests and what they validate
 
@@ -162,7 +162,7 @@ These are not optional footnotes. They determine which arrows are real and which
 10. Recording helpers and the file-based HLS packager are not live room egress/recording services.
 11. The browser JavaScript/TypeScript SDK is now packaged with CommonJS, ESM, and TypeScript entrypoints (`package.json` v0.5.0). Native Flutter/Swift/Kotlin/React Native SDKs remain absent. Direct-peer, LiveState, and PeerTree helpers remain experimental; packaging does not certify remote devices/networks or automatic media reconnect.
 12. The room `messageBus` is not a wired Pion DataChannel chat system. `internal/livestate` has a separate Pion state-channel helper, but that is not equivalent to a product-wide media/data-channel service.
-13. This atlas is pinned to `2ac001d9fefe36487e94103027390260b41c9f18`. Review current source and tests when a later `main` commit changes implementation. The browser package additions and serve peer-lifecycle cleanup are included in this pin.
+13. This atlas is pinned to `63b4eb25d9e17ba573db96d2fa0876040abf6f6b`. Review current source and tests when a later `main` commit changes implementation. The browser package additions and serve peer-lifecycle cleanup are included in this pin.
 14. A 19,000 participant selective topology configuration is a logical test contract; its construction does not establish 19,000 live peer media delivery capacity.
 15. Hami's router forwarding metric population does not yet match LiveKit's primary/retransmit telemetry population. Do not claim a matched CPU-per-packet win from incompatible counters.
 

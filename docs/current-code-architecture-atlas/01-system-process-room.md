@@ -41,8 +41,8 @@ flowchart TB
     FB[main.go: RTCP / NACK / PLI / FIR feedback]
     ICE[ice.go + turn.go + platform_*.go]
     PROOF[main.go: pair / SFU / M7-H / M9-H / audio proof modes]
-    OPS[capacity.go + profiles.go + observability.go + resources.go]
-    AUX[admin.go + peer_signal.go + recording_prototype_test.go + whip_prototype_test.go + multinode_prototype_test.go]
+    OPS[capacity.go + profiles.go + room_runtime.go + main.go + resources.go]
+    AUX[admin.go + peer_signal.go + recording_prototype_test.go + whip_prototype_test.go + multinode_prototype_test.go + observability_prototype_test.go]
   end
 
   subgraph ADJ[Separate packages and adjacent products]
@@ -123,7 +123,7 @@ The live SFU, browser service, room manager, auth, TURN helpers, HTTP endpoints,
 | `auth.go`, `security.go`, `limits.go`, `admin.go`, `client_errors_test.go` | HMAC token mint/verify; room/subject/role scopes; secret-file/TLS helpers; validation and rate limiting; admin API and webhook signing/delivery; test-only validation/scrubbing helpers; no live reporting API is wired. |
 | `ice.go`, `turn.go`, `platform_darwin.go`, `platform_linux.go`, `platform_unix.go`, `platform_windows.go`, `srtp_replay*.go` | ICE/TURN configuration and listeners; candidate classification; ICE restart/late-candidate state; host-specific socket/process observations; SRTP replay-protection build behavior. |
 | `adaptation.go`, `profiles.go`, `codecs.go`, `audio_ext_prototype_test.go`, `timing.go` | H.264 RID/layer adaptation; profile/bitrate selection; codec selection; test-only synthetic Opus forwarding/active speaker/DTX/AV-sync fixtures; RTP frame-rate/timestamp/jitter timing. |
-| `latency.go`, `latency_measure_test.go`, `stallgate.go`, `resources.go`, `observability.go`, `capacity.go` | Latency sample clocks and scoring; test-only glass-to-glass/HLS latency report fixtures; stall scoring; runtime resource samples; metrics/logging/readiness/shutdown framework; device-derived admission recommendations. |
+| `latency.go`, `latency_measure_test.go`, `stallgate.go`, `resources.go`, `observability_prototype_test.go`, `capacity.go` | Latency sample clocks and scoring; test-only glass-to-glass/HLS latency report fixtures; stall scoring; runtime resource samples; runtime metrics and room stats supplied by `room_runtime.go`/`main.go`; test-only `observability_prototype_test.go` models metrics/logging/readiness/shutdown but is not wired into serve; device-derived admission recommendations. |
 | `faultinject.go`, `impairment.go`, `cdn_sim_test.go`, `multinode_prototype_test.go` | Controlled loss/delay/impairment; synthetic CDN behavior; in-memory multi-node placement/worker/cascade model. These are not an independently deployed distributed SFU. |
 | `recording_prototype_test.go`, `whip_prototype_test.go` | Recording consent/segment bookkeeping/remux/retention helpers; standalone WHIP offer handler prototype. Neither is wired as a complete live room egress/ingest service. |
 | `outputs/packager.go`, `cmd/hami-packager/main.go` | Offline Annex-B H.264 parsing, MP4/fMP4 box generation, media segments and HLS playlist generation. |

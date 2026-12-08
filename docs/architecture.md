@@ -1,6 +1,6 @@
 # Architecture
 
-Status: reconciled 8 Dec 2026 against Hami Media source snapshot `2ac001d9fefe36487e94103027390260b41c9f18`. This update incorporates the test-only file classification; it does not claim additional runtime capabilities. Current `main.go` SHA-256:
+Status: reconciled 8 Dec 2026 against Hami Media source snapshot `63b4eb25d9e17ba573db96d2fa0876040abf6f6b`. This update incorporates the test-only file classification; it does not claim additional runtime capabilities. Current `main.go` SHA-256:
 `e6d8ce84f60bdf49f0a8fbcfb6af4018fd26a6b0261c08d68708791ba1828d49`.
 Independent architecture review remains useful; this is a source inventory,
 not a production-readiness assertion.

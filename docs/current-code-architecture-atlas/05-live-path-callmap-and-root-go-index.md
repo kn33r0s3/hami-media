@@ -73,7 +73,7 @@ This is a symbol index of the non-`_test.go` Go source files at the pinned commi
 | `srtp_replay_default.go` | — | `srtpReplayProtectionDisabled` (ordinary build default) |
 | `srtp_replay_disable.go` | — | `srtpReplayProtectionDisabled` (explicit test-only build-tag variant) |
 
-#### A4. Root package: capacity, observability, experiments and prototypes
+#### A4. Root package: capacity, runtime support and prototypes
 
 | File | Declared types / key state | Functions and methods |
 |---|---|---|
@@ -81,7 +81,6 @@ This is a symbol index of the non-`_test.go` Go source files at the pinned commi
 | `faultinject.go` | `faultInjector`, `faultInjectorStats` | `newFaultInjector`, `DropSequence`, `DropOrdinal`, `DropFrame`, `DropRetransmits`, `SetWriteDelay`, `delayWrite`, `shouldDrop`, `droppedSequencesSnapshot`, `Stats` |
 | `impairment.go` | `impairmentSettings`, `impairmentResult`, `impairmentPipe`, `impairmentDelivery` | `newImpairmentPipe`, `send`, `flush`, `runImpairmentMatrix`, `runImpairmentCell`, `describeImpairmentCell` |
 | `latency.go` | `captureClockState`, `FrameClock`, `AudioFrameClock`, `Sample`, `LatencyRecorder`, `Summary` | `newCaptureClockState`, `NewFrameClock`, `NewAudioFrameClock`, `SetExpectedConsumers`, `Capture`, `CaptureNow`, `Lookup`, `Forget`, `consume`, `Pending`, `PendingDeliveries`, `NewLatencyRecorder`, `Mode`, `Record`, `RecordAudio`, `record`, `RecordNow`, `RecordAudioNow`, `Percentile`, `Summary`, `SamplesJSONL`, `String` |
-| `observability.go` | `clusterDMetricKey`, `clusterDMetrics`, `clusterDLogEntry`, `clusterDLogger`, `clusterDAlertRule`, `clusterDAlert`, `clusterDDependency`, `clusterDReadiness`, `clusterDShutdown`, `clusterDServerConfig` | `newClusterDMetrics`, `inc`, `get`, `prometheusText`, `newClusterDLogger`, `log`, `info`, `warn`, `error`, `leakScanLogText`, `evaluateAlert`, `clusterDAlertRules`, `newClusterDReadiness`, `register`, `failing`, `ready`, `clusterDHealthStatus`, `clusterDHealthFailing`, `clusterDResetReadiness`, `newClusterDShutdown`, `begin`, `drainRoom`, `finish`, `leakedGoroutines`, `drainedRooms`, `validateClusterDServerConfig` |
 | `resources.go` | `runtimeResourcesSample` | `sampleRuntimeResources`, `logRuntimeResourcesSample` |
 
 #### A5. Command and deployment entry points
@@ -110,3 +109,5 @@ These declarations are compiled only by `go test`. They are listed separately so
 | `recording_prototype_test.go` | 227 | `clusterDConsent`, `clusterDConsentStore`, `clusterDRecording`, `clusterDRecorder` | `newClusterDConsentStore`, `record`, `has`, `newClusterDRecorder`, `validateRecordingID`, `startRecording`, `addSegment`, `finishMP4`, `deleteRecording`, `expired` | Recording prototype; not connected to live room RTP |
 | `session_resume_helpers_test.go` | 63 | `clusterDReconnectClient` | `reconnect` | Fake bounded reconnect loop; not browser SDK or live PeerConnection recovery |
 | `whip_prototype_test.go` | 112 | `whipIngestHandler` | `offerCount`, `newWHIPIngestHandler`, `ServeHTTP`, `handleOffer` | Standalone WHIP handler; not room-integrated ingest |
+
+| `observability_prototype_test.go` | 358 | `clusterDMetricKey`, `clusterDMetrics`, `clusterDLogEntry`, `clusterDLogger`, `clusterDAlertRule`, `clusterDAlert`, `clusterDDependency`, `clusterDReadiness`, `clusterDShutdown`, `clusterDServerConfig` | `newClusterDMetrics`, `inc`, `get`, `prometheusText`, `newClusterDLogger`, `log`, `info`, `warn`, `error`, `leakScanLogText`, `evaluateAlert`, `clusterDAlertRules`, `newClusterDReadiness`, `register`, `failing`, `ready`, `clusterDHealthStatus`, `clusterDHealthFailing`, `clusterDResetReadiness`, `newClusterDShutdown`, `begin`, `drainRoom`, `finish`, `leakedGoroutines`, `drainedRooms`, `validateClusterDServerConfig` | Test-only observability model; not wired to live serve path |
