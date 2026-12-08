@@ -1,27 +1,32 @@
 {
   "name": "hami-media-client",
   "version": "0.4.0",
-  "description": "Browser WebRTC client for a self-hosted Hami-media SFU",
+  "description": "Browser WebRTC SDK and direct-peer/state helpers for self-hosted Hami-media",
   "license": "Apache-2.0",
-  "main": "./sdk/web/hami.js",
+  "main": "./sdk/web/index.cjs",
   "module": "./sdk/web/index.mjs",
   "types": "./sdk/web/index.d.ts",
   "exports": {
     ".": {
       "types": "./sdk/web/index.d.ts",
       "import": "./sdk/web/index.mjs",
-      "require": "./sdk/web/hami.js"
+      "require": "./sdk/web/index.cjs"
     }
   },
   "files": [
     "LICENSE",
     "README.md",
     "sdk/web/hami.js",
+    "sdk/web/hami-direct.js",
+    "sdk/web/livestate.js",
+    "sdk/web/peertree.js",
+    "sdk/web/index.cjs",
     "sdk/web/index.mjs",
     "sdk/web/index.d.ts",
     "sdk/web/README.md",
     "examples/feed.html",
     "docs/developer-integration.md",
+    "docs/agent-integration.md",
     "docs/api.md",
     "docs/api-auth.md",
     "docs/configuration.md",
