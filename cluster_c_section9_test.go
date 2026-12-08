@@ -139,7 +139,7 @@ func TestClusterCAdminAPI(t *testing.T) {
 	mgr := newRoomManager()
 	webhooks := newWebhookDispatcher("http://127.0.0.1:9/nope", []byte("webhook-secret"))
 	webhooks.sleep = func(time.Duration) {}
-	srv := newAdminServer(mgr, []byte("admin-secret"), webhooks, newResumeStore())
+	srv := newAdminServer(mgr, []byte("admin-secret"), webhooks)
 	call := func(method, path, body string, auth bool) *httptest.ResponseRecorder {
 		var rdr *strings.Reader
 		if body == "" {

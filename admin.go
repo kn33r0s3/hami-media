@@ -39,11 +39,10 @@ type adminServer struct {
 	rooms    *roomManager
 	adminKey []byte // bearer secret, compared in constant time
 	webhooks *webhookDispatcher
-	resumes  *resumeStore
 }
 
-func newAdminServer(rooms *roomManager, adminKey []byte, webhooks *webhookDispatcher, resumes *resumeStore) *adminServer {
-	return &adminServer{rooms: rooms, adminKey: adminKey, webhooks: webhooks, resumes: resumes}
+func newAdminServer(rooms *roomManager, adminKey []byte, webhooks *webhookDispatcher) *adminServer {
+	return &adminServer{rooms: rooms, adminKey: adminKey, webhooks: webhooks}
 }
 
 // adminAuth checks the Authorization: Bearer <key> header in constant
