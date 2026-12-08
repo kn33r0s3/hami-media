@@ -9,7 +9,7 @@
 <label>Hami server URL<input id="server" placeholder="http://127.0.0.1:8080"></label>
 <label>Room<input id="room" value="default"></label><label>Your identity<input id="identity"></label>
 <label>Role<select id="role"><option value="publish">Publisher</option><option value="relay">Relay viewer (forwards)</option><option value="subscribe">Leaf viewer</option></select></label>
-<label>Max children<select id="fanout"><option>2</option><option selected>3</option><option>4</option></select></label>
+<label>Max children<select id="fanout"><option>1</option><option>2</option><option selected>3</option><option>4</option></select></label>
 <label>Token (blank for same-origin local test)<input id="token" type="password" autocomplete="off"></label>
 </div><div class="row"><button id="connect">1. Connect</button><button id="start" disabled>2. Start broadcast</button><button id="leave" disabled>Disconnect</button></div>
 <p class="muted">Open this page in multiple browsers/devices in the same room. Connect everyone first. Use one Publisher, Relay for devices willing to upload to other viewers, and Subscribe for receive-only leaves. Start from the Publisher after everyone is connected.</p>
@@ -28,11 +28,19 @@ function log(s){$('log').textContent=(new Date().toLocaleTimeString()+' '+s+'\n'
 function status(s){$('status').textContent=s;}
 function buttons(){$('connect').disabled=!!client;$('start').disabled=!client||$('role').value!=='publish'||running;$('leave').disabled=!client;}
 function waitOpen(dc){if(!dc)return Promise.reject(Error('DataChannel missing'));if(dc.readyState==='open')return Promise.resolve();return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{clean();reject(Error('DataChannel open timeout'));},15000);const open=()=>{clean();resolve();},close=()=>{clean();reject(Error('DataChannel closed'));};function clean(){clearTimeout(timer);dc.removeEventListener('open',open);dc.removeEventListener('close',close);}dc.addEventListener('open',open,{once:true});dc.addEventListener('close',close,{once:true});if(dc.readyState==='open')open();});}
-function sendPlan(session,rootID,maxChildren){return waitOpen(session.dataChannel).then(()=>direct.sendState(session.id,{epoch:1,sequence:1,kind:HamiLiveState.KIND_SNAPSHOT,payload:new TextEncoder().encode(JSON.stringify({type:'hami-relay-tree/v1',rootID,maxChildren}))}));}
+async function sendPlan(session,rootID,maxChildren){
+ await waitOpen(session.dataChannel);
+ const payload=new TextEncoder().encode(JSON.stringify({type:'hami-relay-tree/v1',rootID,maxChildren}));
+ for(let sequence=1;sequence<=3;sequence++){
+  direct.sendState(session.id,{epoch:1,sequence,kind:HamiLiveState.KIND_SNAPSHOT,payload});
+  await new Promise(resolve=>setTimeout(resolve,120));
+ }
+}
 async function offerChildren(stream,children,rootID,maxChildren){for(const child of children){if(!running)return;try{log('Offering source to '+child);const session=await direct.offer(child,stream);await sendPlan(session,rootID,maxChildren);}catch(e){log('Offer to '+child+' failed: '+e.message);}}}
 async function acceptPlan(session,frame){
  let p;try{p=JSON.parse(new TextDecoder().decode(frame.payload));}catch(_){return;}
  if(!p||p.type!=='hami-relay-tree/v1'||typeof p.rootID!=='string'||!Number.isInteger(p.maxChildren)||p.maxChildren<1||p.maxChildren>16)return;
+ if(session.treeRoot===p.rootID&&session.treeFanout===p.maxChildren)return;
  try{
   const roster=await client.getPeers(),plan=HamiPeerTree.planFanout(roster.peers,p.rootID,p.maxChildren);
   const parent=plan.parentByPeer[$('identity').value];
