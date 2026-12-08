@@ -339,7 +339,7 @@
     "turn.go": "0e143bce521aadb978577a27bdfef418517355347595f9a112ad021ca30dbd4d",
     "turn_test.go": "966e3b7adf4c4241433b176602f2756ef6fd2381a2d2aa97e4bad50b2faf1e1f",
     "whip.go": "5a27708390c6271ca4f7458dec58400858c0f760e52714f3b4cc9cdfa0d88c61",
-    "examples/relay-tree.html": "2cf4979dee652844a877b9895b1845590842c1461f9c027a0dd994a033c59aa7"
+    "examples/relay-tree.html": "ca0a8835d39d4216171e2e97deedf2867a694b4289febd7b4d9e60cd7e27d738"
   },
   "schema": "hami-media-source-manifest/v1"
 }
