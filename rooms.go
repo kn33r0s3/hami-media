@@ -40,8 +40,8 @@ type room struct {
 	Name         string
 	Profile      profileConfig
 	participants map[string]*roomParticipant
-	tracks      map[string]*roomTrack      // test-only model state; nil in live rooms
-	subscribers map[string]map[string]bool // test-only model state; nil in live rooms
+	tracks       map[string]*roomTrack      // test-only model state; nil in live rooms
+	subscribers  map[string]map[string]bool // test-only model state; nil in live rooms
 	createdAt    time.Time
 
 	runtime       *m7hRemoteSFUServer
