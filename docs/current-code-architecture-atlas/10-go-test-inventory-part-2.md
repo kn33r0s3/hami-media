@@ -31,3 +31,16 @@
 | `stallgate_test.go` | `TestEvaluateStallGate`, `TestStallGateP99Median`, `TestStallGateWiredIntoMeasurementPass`, `TestStallGateFailsCPUStall`, `TestStallGateGCStallMeasured`, `TestStallGateFailsNetworkStall`, `TestStallGatePassesCleanRuns` |
 | `timing_test.go` | `TestRTPTimestampClockCarriesFractionalTicks`, `TestVideoIntervalForFrameRate`, `TestReadH264FramesWithFrameRate`, `TestResolveVideoFrameRateRefusesWithoutFlag`, `TestProofVideoIntervalFollowsFrameRate`, `TestRTPTimestampWraparound`, `TestRTPJitterAgainstKnownClock`, `TestTimingRun5FPS`, `TestSendPublisherVideoHonorsBoundedFrameLimit` |
 | `turn_test.go` | `TestSFUTURNConfigFromEnv`, `TestSFUTURNAllocationEventsLogSubjectAndAddressesWithoutCredential`, `TestSFUTURNRESTConfigRequiresPublicRelayAndICE`, `TestSFUTURNRESTCredentialGeneratorUsesTimestampUsername`, `TestLoadSFUTURNPasswordRejectsGroupReadableFile`, `TestSFUTURNWrongCredentialsRejected`, `TestSFUTURNRelayCarriesMedia` |
+
+### Test-only supporting files without their own Test/Benchmark/Fuzz declarations
+
+These six files are part of the 67-file Go test build. They contain fixtures/helpers/prototype types used by the tests listed above; their contents are not production runtime capabilities.
+
+| Test-only file | Lines | Role |
+|---|---:|---|
+| `cdn_sim_test.go` | 117 | Synthetic CDN/edge-cache fixture used by `clusterd_misc_test.go` |
+| `clusterd_test_helpers_test.go` | 31 | FFmpeg/ffprobe fixture helpers used by `recording_test.go` |
+| `multinode_prototype_test.go` | 389 | In-memory node/room placement and worker-cascade fixture used by `multinode_test.go` |
+| `recording_prototype_test.go` | 227 | Consent, segment, remux and retention helpers used by `recording_test.go` |
+| `session_resume_helpers_test.go` | 63 | Bounded fake reconnect loop used only by `session_resume_test.go`; not the browser SDK or live server recovery |
+| `whip_prototype_test.go` | 112 | Standalone WHIP SDP handler fixture used by WHIP tests; not room-integrated ingest |

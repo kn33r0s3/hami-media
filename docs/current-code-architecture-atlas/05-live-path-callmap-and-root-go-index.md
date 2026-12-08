@@ -96,7 +96,7 @@ This is a symbol index of the non-`_test.go` Go source files at the pinned commi
 
 | File | Functions | Role |
 |---|---|---|
-| `clusterd_test_helpers_test.go` | `runFFmpegTestClip`, `probeMP4Plays` | Test-only FFmpeg/MP4 helper despite its filename not ending `_test.go`; not used as a production service. |
+| `clusterd_test_helpers_test.go` | `runFFmpegTestClip`, `probeMP4Plays` | Test-only FFmpeg/MP4 fixture; compiled only in the Go test build and called by recording tests. |
 | `cmd/hami-core/main.go` | `main` | Thin Hami Core command entry point. |
 | `cmd/hami-packager/main.go` | `main`, `maxSegmentDuration` | Offline packager CLI. |
 | `deploy/launch/main.go` | `main` | Deployment launch helper. |
