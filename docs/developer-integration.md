@@ -88,6 +88,14 @@ the `subscribe` token grants viewer access only. Do not accept `room`,
 `role`, or `userId` blindly from the browser—derive them from the
 authenticated server-side session and your own authorization rules.
 
+The `/rooms/{room}/members` and `/rooms/{room}/events` read APIs
+currently carry the subscribe token in the query string. Configure the HTTPS
+reverse proxy and application access logs to redact the `token` query
+parameter (or omit query strings entirely); do not copy full request URLs
+into analytics, traces, or error reports. Tokens are short-lived bearer
+credentials even when scoped to one room and role.
+
+
 ## 3. Install the browser SDK in your app
 
 ```sh
