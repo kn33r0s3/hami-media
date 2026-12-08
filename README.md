@@ -173,9 +173,12 @@ await viewer.subscribe(publisher.id, videoTrack.id);
 await viewer.leave();
 ```
 
-The SDK also supports publisher sessions, simulcast requests, track replacement,
-mute controls, room events and chat. See the [developer integration guide](docs/developer-integration.md)
-and [SDK reference](docs/sdk.md). A vertical-feed example is available at
+The SDK supports publisher sessions, subscriptions, simulcast requests, track replacement,
+mute controls, room events and chat. Its root package also exports HamiDirectPeer,
+HamiLiveState, and HamiPeerTree for experimental direct-peer/state/topology use.
+See the [developer integration guide](docs/developer-integration.md),
+[AI-agent integration contract](docs/agent-integration.md), and [SDK reference](docs/sdk.md).
+A vertical-feed example is available at
 `/examples/feed.html` when the Hami `serve` endpoint is running.
 
 **Platform boundary:** this is an official browser JavaScript integration
@@ -202,6 +205,9 @@ self-hosted executable; it is not an importable Go library.
 - [Cost comparison](docs/cost-comparison.md) — an explicit LiveKit Cloud
   scenario and why Hami's cost advantage is not yet measurable.
 - [API and auth](docs/api-auth.md) — endpoints and tokens.
+- [OpenAPI contract](openapi.yaml) — machine-readable serve-mode HTTP schema.
+- [AI-agent integration](docs/agent-integration.md) — instructions for developers and coding agents.
+- [Repository agent map](llms.txt) and [AGENTS.md](AGENTS.md) — project entry points and coding rules.
 - [Developer integration](docs/developer-integration.md) — install the SDK, issue tokens from your backend, deploy the SFU, and build a live feed.
 - [TURN](docs/turn.md) — relaying for viewers behind strict routers.
 - [Troubleshooting](docs/troubleshooting.md) — common failures.
