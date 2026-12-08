@@ -1,0 +1,381 @@
+openapi: 3.1.0
+info:
+  title: Hami-media Serve API
+  version: 1.0.0
+  description: >
+    Current HTTP contract for the browser-facing Hami-media serve mode.
+    Application authentication and business authorization remain the
+    embedding application's responsibility. Client tokens are HMAC-signed
+    and scoped to one room, subject, roles, and expiry.
+servers:
+  - url: https://media.example.com
+    description: Production reverse-proxy URL (replace with the deployment URL).
+  - url: http://127.0.0.1:8080
+    description: Local development only.
+tags:
+  - name: media
+  - name: rooms
+  - name: peers
+  - name: admin
+  - name: operations
+paths:
+  /health:
+    get:
+      tags: [operations]
+      summary: Read process readiness response
+      responses:
+        '200':
+          description: HTTP process is responding; this does not prove UDP media reachability.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { const: ready }
+  /browser-token:
+    post:
+      tags: [operations]
+      summary: Mint a local-development browser token
+      description: Only available for same-origin loopback requests. Remote deployments must mint tokens on a trusted backend using the CLI.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role, subject]
+              properties:
+                room_id: { type: string }
+                role: { type: string, enum: [publish, subscribe, relay] }
+                subject: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        '200':
+          description: Signed short-lived token.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token]
+                properties:
+                  token: { type: string }
+        '403': { description: Not a same-origin loopback request. }
+        '503': { description: HMAC signing key is not configured. }
+  /publisher:
+    post:
+      tags: [media]
+      summary: Publish audio/video tracks to a room
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [publisher_id, offer, token]
+              properties:
+                room_id: { type: string }
+                publisher_id: { type: string }
+                offer: { type: string, description: WebRTC SDP offer. }
+                renditions:
+                  type: array
+                  items: { type: string, enum: [base, middle, top] }
+                token: { type: string, description: HMAC token with publish role and matching subject. }
+                display_name: { type: string }
+      responses:
+        '200':
+          description: SDP answer.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [answer]
+                properties:
+                  answer: { type: string }
+        '400': { description: Invalid request or SDP. }
+        '401': { description: Invalid, expired, wrong-room, or wrong-subject token. }
+        '409': { description: Publisher identity already active. }
+        '503': { description: Publisher admission limit reached. }
+  /publisher/leave:
+    post:
+      tags: [media]
+      summary: Stop a publisher and remove its media tracks
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [publisher_id, token]
+              properties:
+                room_id: { type: string }
+                publisher_id: { type: string }
+                token: { type: string }
+      responses:
+        '200': { description: Publisher removed. }
+        '401': { description: Invalid publish token. }
+  /viewer:
+    post:
+      tags: [media]
+      summary: Subscribe to one publisher track
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [viewer_id, key, offer, token]
+              properties:
+                room_id: { type: string }
+                viewer_id: { type: string }
+                subscriber_id: { type: string, description: Unique ID for this active subscription connection. }
+                key:
+                  type: object
+                  required: [publisher_id, track_id]
+                  properties:
+                    publisher_id: { type: string }
+                    track_id: { type: string }
+                    layer: { type: string, enum: [base, middle, top] }
+                offer: { type: string }
+                switching: { type: boolean }
+                check_unauthorized_access: { type: boolean }
+                token: { type: string, description: Subscribe token whose subject must equal viewer_id. }
+      responses:
+        '200':
+          description: SDP answer and selected rendition information.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [answer]
+                properties:
+                  answer: { type: string }
+                  layer: { type: string }
+                  rendition_decision: {}
+        '401': { description: Invalid or expired subscribe token. }
+        '404': { description: Publisher or track not found. }
+        '503': { description: Subscriber admission limit reached. }
+  /viewer/leave:
+    post:
+      tags: [media]
+      summary: Remove one active viewer subscription
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [viewer_id, token]
+              properties:
+                room_id: { type: string }
+                viewer_id: { type: string }
+                subscriber_id: { type: string }
+                token: { type: string }
+      responses:
+        '200':
+          description: Idempotent subscription leave result.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  left: { type: boolean }
+        '401': { description: Invalid subscribe token. }
+  /rooms/{room}/members:
+    get:
+      tags: [rooms]
+      summary: List active media publishers and their tracks
+      parameters:
+        - $ref: '#/components/parameters/Room'
+        - $ref: '#/components/parameters/QueryToken'
+      responses:
+        '200':
+          description: Current publisher directory. Track IDs are runtime-assigned.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  members:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        room: { type: string }
+                        joined_at: { type: string, format: date-time }
+                        tracks:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              id: { type: string }
+                              kind: { type: string, enum: [audio, video] }
+        '401': { description: Invalid subscribe token or wrong room. }
+  /rooms/{room}/peers:
+    get:
+      tags: [peers]
+      summary: List participants with a live peer-signaling event stream
+      description: This is not the application's full persistent room-member list. Relay capability is derived from active signed relay-role tokens.
+      parameters:
+        - $ref: '#/components/parameters/Room'
+        - $ref: '#/components/parameters/QueryToken'
+      responses:
+        '200':
+          description: Authenticated direct-peer roster.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [self, peers]
+                properties:
+                  self: { type: string }
+                  peers:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, can_relay]
+                      properties:
+                        id: { type: string }
+                        can_relay: { type: boolean }
+        '401': { description: Invalid subscribe token. }
+  /rooms/{room}/events:
+    get:
+      tags: [rooms, peers]
+      summary: Subscribe to room server-sent events
+      description: Events include publisher-joined, publisher-left, chat, and recipient-only peer-signal. The peer-signal event carries SDP and is visible only to its intended recipient.
+      parameters:
+        - $ref: '#/components/parameters/Room'
+        - $ref: '#/components/parameters/QueryToken'
+      responses:
+        '200':
+          description: Server-Sent Events stream.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '401': { description: Invalid subscribe token. }
+  /rooms/{room}/peer-signal:
+    post:
+      tags: [peers]
+      summary: Send an authenticated direct-peer SDP offer or answer
+      description: Offers require publish or relay role; answers require subscribe role. Media itself is peer-to-peer when ICE establishes a direct path. TURN may still relay media.
+      parameters:
+        - $ref: '#/components/parameters/Room'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, to, signal_id, kind, sdp]
+              properties:
+                token: { type: string }
+                to: { type: string, maxLength: 128 }
+                signal_id: { type: string, maxLength: 128 }
+                kind: { type: string, enum: [offer, answer] }
+                sdp: { type: string, maxLength: 49152 }
+      responses:
+        '202':
+          description: Signal accepted into recipient's live signaling queue.
+        '400': { description: Invalid target, signal ID, kind, or SDP. }
+        '401': { description: Invalid token or missing signaling role. }
+        '409': { description: Target has no live peer-signaling presence. }
+        '429': { description: Peer signaling rate limit exceeded. }
+        '503': { description: Recipient signal queue unavailable or full. }
+  /rooms/{room}/chat:
+    post:
+      tags: [rooms]
+      summary: Send an optional simple room chat message
+      parameters:
+        - $ref: '#/components/parameters/Room'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, text]
+              properties:
+                token: { type: string, description: Publish or subscribe token. }
+                text: { type: string, maxLength: 300 }
+                from: { type: string }
+      responses:
+        '200': { description: Message accepted. }
+        '401': { description: Invalid token. }
+        '429': { description: Chat rate limit exceeded. }
+  /admin/rooms:
+    post:
+      tags: [admin]
+      summary: Create an isolated media room
+      security:
+        - AdminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, codec]
+              properties:
+                name: { type: string }
+                codec: { type: string, enum: [H264] }
+      responses:
+        '201':
+          description: Room created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  room: { type: string }
+                  participants: { type: integer }
+        '400': { description: Invalid name, codec, duplicate room, or room limit. }
+        '401': { description: Admin bearer key required. }
+    get:
+      tags: [admin]
+      summary: List media room IDs
+      security:
+        - AdminBearer: []
+      responses:
+        '200': { description: Room names. }
+        '401': { description: Admin bearer key required. }
+  /admin/rooms/{room}:
+    delete:
+      tags: [admin]
+      summary: Close and delete a media room
+      security:
+        - AdminBearer: []
+      parameters:
+        - $ref: '#/components/parameters/Room'
+      responses:
+        '200': { description: Room and media resources removed. }
+        '401': { description: Admin bearer key required. }
+        '404': { description: Room not found. }
+  /stats:
+    get:
+      tags: [operations]
+      summary: Read process and aggregate room statistics
+      description: Without admin auth, per-room details are hidden. This response is observational and is not a capacity guarantee.
+      security:
+        - AdminBearer: []
+        - {}
+      responses:
+        '200': { description: Aggregate media/resource counters; per-room breakdown only when admin-authenticated. }
+components:
+  securitySchemes:
+    AdminBearer:
+      type: http
+      scheme: bearer
+      description: Separate server-side HAMI_ADMIN_KEY. Never expose to clients.
+  parameters:
+    Room:
+      name: room
+      in: path
+      required: true
+      schema: { type: string }
+    QueryToken:
+      name: token
+      in: query
+      required: true
+      description: Short-lived room-scoped HMAC token. Redact this parameter from all logs.
+      schema: { type: string }
