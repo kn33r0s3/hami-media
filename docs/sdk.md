@@ -1,6 +1,6 @@
 # SDK status and reference
 
-Status: **browser SDK package added 8 Dec 2026 (v0.4.0)**.
+Status: **browser SDK package v0.5.0**. The root package exports HamiClient, HamiDirectPeer, HamiLiveState, and HamiPeerTree through CommonJS, ESM, and TypeScript declarations.
 
 The supported client integration surface is the browser WebRTC SDK in
 `sdk/web/hami.js`, exported as the `hami-media-client` package. It can be
@@ -10,13 +10,14 @@ installed directly from this GitHub repository:
 npm install github:kn33r0s3/hami-media#main
 ```
 
-It exposes CommonJS, ESM, and TypeScript declarations. The standalone server
+The browser package exposes CommonJS, ESM, and TypeScript declarations. The direct-peer, replaceable-state, and topology helpers are experimental. The standalone server
 is still a Go executable started with `-mode serve`; this is not an importable
 Go SFU library.
 
 ## Platform scope
 
-- **Supported SDK surface:** browser JavaScript WebRTC clients.
+- **Supported SDK surface:** browser JavaScript WebRTC clients, including the HamiClient SFU path.
+- **Experimental helpers:** HamiDirectPeer, HamiLiveState, and HamiPeerTree are exported but do not constitute a production-managed relay tree.
 - **Not implemented:** React Native, iOS/Swift, Android/Kotlin, Flutter, or
   other native SDKs.
 - **Not claimed:** a public-network, NAT/TURN, mobile-device or capacity
