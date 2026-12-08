@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hami Peer Relay Tree</title>
+<style>
+:root{color-scheme:dark;font:15px system-ui;background:#0b1020;color:#e8edf8}body{max-width:1050px;margin:24px auto;padding:0 16px}.panel{background:#131b2d;border:1px solid #2a3854;border-radius:12px;padding:16px;margin:14px 0}.grid,.videos{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}label{display:grid;gap:5px;color:#b9c5da;font-size:13px}input,select,button{font:inherit;border-radius:8px;padding:10px;border:1px solid #3b4b69;background:#0d1526;color:#eef3ff}button{cursor:pointer;background:#1d4c86;font-weight:650}button:disabled{opacity:.4}video{width:100%;aspect-ratio:16/9;background:#05080e;border-radius:9px}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;font:12px ui-monospace,monospace}.muted{color:#9ca9c2}.warning{border-left:4px solid #e6aa42;padding:9px;background:#332716;border-radius:6px}.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+</style></head><body>
+<h1>Hami Peer Relay Tree</h1>
+<p class="muted">Experimental real-time broadcast. Publisher sends original encoded audio/video to relay-capable viewers; relays forward received tracks to their assigned children. Hami server coordinates authentication, presence and SDP only.</p>
+<section class="panel"><div class="grid">
+<label>Hami server URL<input id="server" placeholder="http://127.0.0.1:8080"></label>
+<label>Room<input id="room" value="default"></label><label>Your identity<input id="identity"></label>
+<label>Role<select id="role"><option value="publish">Publisher</option><option value="relay">Relay viewer (forwards)</option><option value="subscribe">Leaf viewer</option></select></label>
+<label>Max children<select id="fanout"><option>2</option><option selected>3</option><option>4</option></select></label>
+<label>Token (blank for same-origin local test)<input id="token" type="password" autocomplete="off"></label>
+</div><div class="row"><button id="connect">1. Connect</button><button id="start" disabled>2. Start broadcast</button><button id="leave" disabled>Disconnect</button></div>
+<p class="muted">Open this page in multiple browsers/devices in the same room. Connect everyone first. Use one Publisher, Relay for devices willing to upload to other viewers, and Subscribe for receive-only leaves. Start from the Publisher after everyone is connected.</p>
+<p class="warning">Experimental test only. Direct ICE can fail through NAT/firewalls; TURN fallback may carry media through a relay server. Each relay uploads one copy per child. Incoming offers require browser approval. Tree assignments are client-coordinated, not enforced server-side; there is no automatic churn repair or SFU fallback in this demo.</p></section>
+<section class="panel videos"><div><b>Local source</b><video id="local" autoplay muted playsinline></video></div><div><b>Received / relayed</b><video id="remote" autoplay playsinline></video></div></section>
+<section class="panel"><b>Status</b><pre id="status">Not connected.</pre><b>Peer link stats</b><pre id="links">No peer links.</pre><b>Events</b><pre id="log"></pre></section>
+<script src="/examples/browser-token.js"></script><script src="/sdk/web/hami.js"></script><script src="/sdk/web/livestate.js"></script><script src="/sdk/web/peertree.js"></script><script src="/sdk/web/hami-direct.js"></script>
+<script>
+(function(){
+'use strict';
+const $=id=>document.getElementById(id);
+if(!$('server').value)$('server').value=location.origin;
+$('identity').value='peer-'+Math.random().toString(36).slice(2,8);
+let client=null,direct=null,localStream=null,running=false,statsTimer=null;
+function log(s){$('log').textContent=(new Date().toLocaleTimeString()+' '+s+'\n'+$('log').textContent).slice(0,12000);}
+function status(s){$('status').textContent=s;}
+function buttons(){$('connect').disabled=!!client;$('start').disabled=!client||$('role').value!=='publish'||running;$('leave').disabled=!client;}
+function waitOpen(dc){if(!dc)return Promise.reject(Error('DataChannel missing'));if(dc.readyState==='open')return Promise.resolve();return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{clean();reject(Error('DataChannel open timeout'));},15000);const open=()=>{clean();resolve();},close=()=>{clean();reject(Error('DataChannel closed'));};function clean(){clearTimeout(timer);dc.removeEventListener('open',open);dc.removeEventListener('close',close);}dc.addEventListener('open',open,{once:true});dc.addEventListener('close',close,{once:true});if(dc.readyState==='open')open();});}
+function sendPlan(session,rootID,maxChildren){return waitOpen(session.dataChannel).then(()=>direct.sendState(session.id,{epoch:1,sequence:1,kind:HamiLiveState.KIND_SNAPSHOT,payload:new TextEncoder().encode(JSON.stringify({type:'hami-relay-tree/v1',rootID,maxChildren}))}));}
+async function offerChildren(stream,children,rootID,maxChildren){for(const child of children){if(!running)return;try{log('Offering source to '+child);const session=await direct.offer(child,stream);await sendPlan(session,rootID,maxChildren);}catch(e){log('Offer to '+child+' failed: '+e.message);}}}
+async function acceptPlan(session,frame){
+ let p;try{p=JSON.parse(new TextDecoder().decode(frame.payload));}catch(_){return;}
+ if(!p||p.type!=='hami-relay-tree/v1'||typeof p.rootID!=='string'||!Number.isInteger(p.maxChildren)||p.maxChildren<1||p.maxChildren>16)return;
+ try{
+  const roster=await client.getPeers(),plan=HamiPeerTree.planFanout(roster.peers,p.rootID,p.maxChildren);
+  const parent=plan.parentByPeer[$('identity').value];
+  if(parent!==session.peerID){log('Rejected topology: '+session.peerID+' is not my planned parent.');return;}
+  session.treeRoot=p.rootID;session.treeFanout=p.maxChildren;session.treeChildren=plan.children[$('identity').value]||[];
+  log('Topology accepted: parent='+parent+', children='+session.treeChildren.length);
+  maybeRelay(session);
+ }catch(e){log('Topology check failed: '+e.message);}
+}
+function onTrack(session,track,streams){
+ let stream=(streams&&streams[0])||session.relayStream;
+ if(!stream){if(typeof MediaStream!=='function')return;stream=new MediaStream();}
+ if(!stream.getTracks().some(t=>t.id===track.id))try{stream.addTrack(track);}catch(_){}
+ session.relayStream=stream;$('remote').srcObject=stream;$('remote').play().catch(()=>{});
+ log('Received '+track.kind+' from '+session.peerID+' ('+stream.getTracks().length+' tracks)');
+ if(session.relayTimer)clearTimeout(session.relayTimer);
+ session.relayTimer=setTimeout(()=>maybeRelay(session),350);
+}
+function maybeRelay(session){
+ if(!running||session.relayStarted||!session.treeRoot||!session.relayStream||!session.treeChildren||!session.treeChildren.length)return;
+ if(!session.relayStream.getTracks().some(t=>t.readyState==='live'))return;
+ session.relayStarted=true;log('Forwarding received tracks to '+session.treeChildren.length+' children.');
+ offerChildren(session.relayStream,session.treeChildren,session.treeRoot,session.treeFanout);
+}
+function pollStats(){
+ if(!direct)return;
+ for(const session of direct.sessions.values())if(session.pc)session.pc.getStats().then(reports=>{
+  const lines=[];reports.forEach(r=>{if(r.type==='candidate-pair'&&(r.selected||r.nominated&&r.state==='succeeded')){const l=reports.get(r.localCandidateId),v=reports.get(r.remoteCandidateId);lines.push(session.peerID+' '+session.pc.connectionState+' '+(l&&l.candidateType==='relay'||v&&v.candidateType==='relay'?'TURN':'direct')+' sent='+(r.bytesSent||0)+'B recv='+(r.bytesReceived||0)+'B RTT='+(r.currentRoundTripTime==null?'n/a':Math.round(r.currentRoundTripTime*1000)+'ms'));}});if(lines.length)$('links').textContent=lines.join('\n');
+ }).catch(()=>{});
+}
+$('connect').onclick=async()=>{
+ $('connect').disabled=true;
+ try{
+  const server=parseHamiServerURI($('server').value),room=$('room').value.trim(),id=$('identity').value.trim(),role=$('role').value;
+  if(!room||!id)throw Error('Room and identity required');
+  let token=$('token').value.trim();if(!token)token=await requestBrowserToken(role,id,server,room);
+  client=new HamiClient({serverUrl:server,token,room,publisherID:id,viewerID:id,onError:e=>log('Hami: '+e.message)});
+  direct=new HamiDirectPeer(client,{
+   authorizeIncomingOffer:async request=>role!=='publish'&&window.confirm('Accept direct media from '+request.peerID+'? This uses your download/upload bandwidth.'),
+   onTrack,onState:(session,frame)=>acceptPlan(session,frame),
+   onConnectionState:(session,state)=>log(session.peerID+' connection: '+state),
+   onError:e=>log('Peer error: '+e.message)
+  });
+  await direct.waitForSignalingReady();
+  status('Connected as '+id+' ('+role+') in '+room+'. Wait until all participants are connected, then start from the Publisher.');
+  statsTimer=setInterval(pollStats,1500);log('Signaling ready.');buttons();
+ }catch(e){if(direct)direct.closeAll();if(client)try{await client.leave();}catch(_){}client=null;direct=null;$('connect').disabled=false;status('Connect failed: '+e.message);log('Connect failed: '+e.message);}
+};
+$('start').onclick=async()=>{
+ $('start').disabled=true;
+ try{
+  const id=$('identity').value.trim(),fanout=Number($('fanout').value),roster=await client.getPeers();
+  if(!roster.peers.some(p=>p.id===id))throw Error('Publisher missing from live peer roster');
+  const plan=HamiPeerTree.planFanout(roster.peers,id,fanout),children=plan.children[id]||[],fallback=plan.fallback||[];
+  running=true;localStream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30}},audio:true});
+  $('local').srcObject=localStream;
+  status('Broadcast started\nParticipants: '+roster.peers.length+'\nRoot direct children: '+children.length+'\nFallback viewers: '+fallback.length+'\nMax children per relay: '+fanout+'\nAll media links should be direct ICE where possible; TURN is a relay fallback.');
+  log('Topology: '+roster.peers.length+' peers, '+children.length+' root children, '+fallback.length+' fallback viewers.');
+  if(fallback.length)log('Not placed in tree (no relay capacity): '+fallback.join(', '));
+  await offerChildren(localStream,children,id,fanout);
+ }catch(e){running=false;$('start').disabled=false;status('Start failed: '+e.message);log('Start failed: '+e.message);}
+};
+$('leave').onclick=async()=>{
+ running=false;if(statsTimer)clearInterval(statsTimer);statsTimer=null;
+ if(direct)direct.closeAll();if(client)try{await client.leave();}catch(_){}
+ if(localStream)localStream.getTracks().forEach(t=>t.stop());
+ localStream=null;client=null;direct=null;$('local').srcObject=null;$('remote').srcObject=null;$('links').textContent='No peer links.';
+ status('Disconnected.');log('Closed local peer connections.');buttons();
+};
+$('role').onchange=buttons;
+})();
+</script></body></html>
