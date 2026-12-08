@@ -42,7 +42,7 @@ flowchart TB
     ICE[ice.go + turn.go + platform_*.go]
     PROOF[main.go: pair / SFU / M7-H / M9-H / audio proof modes]
     OPS[capacity.go + profiles.go + observability.go + resources.go]
-    AUX[admin.go + peer_signal.go + recording.go + whip.go + multinode.go]
+    AUX[admin.go + peer_signal.go + recording_prototype_test.go + whip_prototype_test.go + multinode_prototype_test.go]
   end
 
   subgraph ADJ[Separate packages and adjacent products]
@@ -119,13 +119,13 @@ The live SFU, browser service, room manager, auth, TURN helpers, HTTP endpoints,
 |---|---|
 | `main.go` | Main CLI; all proof modes; M7-H remote server; Pion peer setup; central router, publisher tracks, viewer subscriptions, packet cache, queues, RTCP feedback, NACK recovery, frame assembly/diagnostics, audio-rung proof, scale/cascade/cell runners, remote management/metrics/profile handlers. This is the largest coupling point. |
 | `serve.go`, `peer_signal.go`, `signaling.go`, `sfu_mux.go` | Browser HTTP service, embedded browser assets, browser join/leave, SSE, chat, presence, peer SDP rendezvous, M7-H endpoint mux and signaling message parsing. |
-| `rooms.go`, `room_runtime.go`, `session_resume.go` | Room domain model and registry; per-room runtime factory; room operation leases and drain; process/room admission; reconnect/resume helper. |
+| `rooms.go`, `room_runtime.go`, `session_resume_helpers_test.go` | Room domain model and registry; per-room runtime factory; room operation leases and drain; process/room admission; reconnect/resume helper. |
 | `auth.go`, `security.go`, `limits.go`, `admin.go`, `client_errors.go` | HMAC token mint/verify; room/subject/role scopes; secret-file/TLS helpers; validation and rate limiting; admin API and webhook signing/delivery; safe client-error reporting. |
 | `ice.go`, `turn.go`, `platform_darwin.go`, `platform_linux.go`, `platform_unix.go`, `platform_windows.go`, `srtp_replay*.go` | ICE/TURN configuration and listeners; candidate classification; ICE restart/late-candidate state; host-specific socket/process observations; SRTP replay-protection build behavior. |
 | `adaptation.go`, `profiles.go`, `codecs.go`, `audio_ext.go`, `timing.go` | H.264 RID/layer adaptation; profile/bitrate selection; codec selection; Opus forwarding/active speaker/DTX/AV-sync helpers; RTP frame-rate/timestamp/jitter timing. |
 | `latency.go`, `latency_measure.go`, `stallgate.go`, `resources.go`, `observability.go`, `capacity.go` | Latency sample clocks and scoring; glass-to-glass/HLS latency report helpers; stall scoring; runtime resource samples; metrics/logging/readiness/shutdown framework; device-derived admission recommendations. |
-| `faultinject.go`, `impairment.go`, `cdn_sim.go`, `multinode.go` | Controlled loss/delay/impairment; synthetic CDN behavior; in-memory multi-node placement/worker/cascade model. These are not an independently deployed distributed SFU. |
-| `recording.go`, `whip.go` | Recording consent/segment bookkeeping/remux/retention helpers; standalone WHIP offer handler prototype. Neither is wired as a complete live room egress/ingest service. |
+| `faultinject.go`, `impairment.go`, `cdn_sim_test.go`, `multinode_prototype_test.go` | Controlled loss/delay/impairment; synthetic CDN behavior; in-memory multi-node placement/worker/cascade model. These are not an independently deployed distributed SFU. |
+| `recording_prototype_test.go`, `whip_prototype_test.go` | Recording consent/segment bookkeeping/remux/retention helpers; standalone WHIP offer handler prototype. Neither is wired as a complete live room egress/ingest service. |
 | `outputs/packager.go`, `cmd/hami-packager/main.go` | Offline Annex-B H.264 parsing, MP4/fMP4 box generation, media segments and HLS playlist generation. |
 | `internal/hamicore/*`, `cmd/hami-core/main.go` | Separate host observation, code/repository inspection, evidence classification, hypotheses, bounded experiments, operator runs, local direct-media worker, ledger. Not the SFU hot path. |
 | `internal/livestate/*`, `sdk/web/livestate.js`, `sdk/web/peertree.js`, `sdk/web/hami-direct.js` | Replaceable state frame and peer-to-peer/direct media signalling helpers; separate experimental side channel/path. |

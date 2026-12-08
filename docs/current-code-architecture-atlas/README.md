@@ -2,7 +2,7 @@
 
 **Repository:** [kn33r0s3/hami-media](https://github.com/kn33r0s3/hami-media)  
 **Branch:** `main`  
-**Source snapshot:** `c0ef1b9c8dc980ed2713683d124bbafb54787893`  
+**Source snapshot:** `31696d74668718e511f0847b2ed925b93a2153ed`  
 **Snapshot date:** 8 December 2026
 
 This is the one whole-repository architecture atlas, divided into linked Markdown chapters for navigation. Read it with the [master track](../MASTER-TRACK.md), which is the only execution roadmap. The atlas describes the source/repository inventory at the pinned commit, including the SFU, room/control lifecycles, feedback/recovery, proof system, packaged browser SDK, direct-peer/LiveState path, Hami Core, prototypes, declarations, tests, scripts, deployment assets, documentation, and evidence. It maps actual repository contents; it does not claim every prototype is production-wired or paraphrase every source statement.
@@ -21,6 +21,7 @@ This is the one whole-repository architecture atlas, divided into linked Markdow
 10. [Go test/benchmark/fuzz declaration inventory — part 2](10-go-test-inventory-part-2.md)
 11. [Browser JavaScript, Python and shell tool inventory](11-browser-and-scripts-inventory.md)
 12. [Repository assets, documentation, evidence, dependencies and source crosswalk](12-repository-assets-crosswalk-dependencies.md)
+13. [Full repository inventory, line counts, file dispositions and redundancy audit](13-repository-inventory-and-quality-audit.md)
 
 ## Important reading boundary
 

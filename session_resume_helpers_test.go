@@ -6,10 +6,10 @@
 // client re-joins with the same room + token, and session resume
 // restores its state inside the agreed window — see 9.6).
 //
-// This file is the client-side reconnect loop, tested in-process by
-// simulating a restart: the join function fails while the server is
-// "down" and succeeds once it is back. The test asserts the client
-// rejoins the same room automatically, within the attempt budget.
+// This test-only helper models a reconnect loop in-process; it is not the
+// browser SDK, PeerConnection lifecycle, or production server recovery path.
+// The test simulates a restart: join fails while the server is "down" and
+// succeeds once it is back, within the bounded attempt budget.
 
 package main
 

@@ -1,7 +1,7 @@
 # Hami-media master track
 
 **One canonical execution roadmap for this repository.**
-**Owner:** repository owner. **Branch:** main only. **Implementation baseline:** `c0ef1b9c8dc980ed2713683d124bbafb54787893`. **Roadmap/atlas refresh commit:** `e1e3e54b1509652495a1b7807aa8109b3d4d6a7e` (documentation-only after the implementation baseline).
+**Owner:** repository owner. **Branch:** main only. **Source/renamed-file baseline:** `31696d74668718e511f0847b2ed925b93a2153ed`. **Inventory review:** 8 December 2026.
 **Mission status:** active; reliability and production proof are incomplete.
 
 ## 1. Fixed mission
@@ -97,7 +97,7 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 
 **Purpose:** survive ordinary interruptions without ghost sessions, duplicate publishers, leaked admission, or manual repair.
 
-**Owners:** serve.go, session_resume.go, signaling.go, peer_signal.go, sdk/web/hami.js, and current tests. The proof-only reconnect helper is not the browser SDK lifecycle.
+**Owners:** serve.go, session_resume_helpers_test.go, signaling.go, peer_signal.go, sdk/web/hami.js, and current tests. The proof-only reconnect helper is not the browser SDK lifecycle.
 
 **Scope:** explicit leave vs unexpected loss; PeerConnection state; idempotent server cleanup; grace policy; ICE restart/rejoin; bounded backoff/jitter; safe renegotiation; preserve local tracks and identity; stale-callback suppression; concurrent-retry suppression; token refresh/expiry; publisher/viewer recovery; server restart behavior.
 
@@ -175,7 +175,7 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 
 **Purpose:** extend proven single-node service to multiple hosts without losing room correctness/recovery.
 
-**Owners:** multinode.go/tests, room_runtime.go, rooms.go, signaling, auth, observability. Current multinode code is an in-process model.
+**Owners:** multinode_prototype_test.go + multinode_test.go, room_runtime.go, rooms.go, signaling, auth, observability. Current multinode code is an in-process model.
 
 **Scope:** durable placement; shared/control state; node health/drain; cross-host signaling/media relay; ownership/fencing; failure detection; recovery/rejoin; capacity placement; rolling upgrade; regional routing.
 
@@ -221,6 +221,31 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 | T09 LiveKit | UNKNOWN / pre-benchmark | Pinned v1.13.11, prereg draft, comparison script | Comparable Linux host, matched trials/counters, honest decision |
 | T10 Research | PROTOTYPE | Hami Core, DirectPeer, LiveState, PeerTree, alternate media experiments | Graduate only after measured benefit and reliability; SFU fallback |
 
+### Repository and code inventory (source baseline `31696d74668718e511f0847b2ed925b93a2153ed`)
+
+The complete tracked-file and line inventory is maintained in the [architecture atlas, Appendix I](current-code-architecture-atlas/13-repository-inventory-and-quality-audit.md). Its counts were taken from the live `main` Git tree and fetched file contents, not estimated from directory names.
+
+| Inventory measure | Audited value | Interpretation |
+|---|---:|---|
+| Tracked files | 425 | Includes source, tests, docs, scripts, deployment assets and retained evidence |
+| Tracked directories | 48 | Git tree directories |
+| Total tracked bytes | 4,356,481 | Byte total, not runtime footprint |
+| Go files | 119 | All Go packages, test files and test-only prototypes |
+| Go lines (all files) | 70,576 | Counted as source lines with the final newline excluded by convention |
+| Non-`_test.go` Go files | 52 / 46,484 lines | Code included in ordinary package builds; not all of it is in the serve path |
+| `_test.go` files | 67 / 24,092 lines | Unit, integration, benchmark, fuzz and test-only prototype code |
+| Browser end-to-end harness | 1,300 lines | `test/browser_e2e.mjs`; not a native-device/WAN certification |
+| Main executable source | 18,422 lines | `main.go`; CLI, proof harness and SFU implementation are still concentrated here |
+| Hami Core | 23,268 Go lines | 18,297 implementation + 4,971 tests; separate experimental command/package, not the serving media path |
+| LiveState | 682 Go lines | 307 implementation + 375 tests; adjacent state-channel helper, not video transport |
+| Main research report | 1,904 lines | `REPORT.md`; evidence/history, not runtime code |
+
+Six files totaling **939 lines** were reclassified from ordinary Go source files into `_test.go` files because repository-wide usage checks found them only in tests: the CDN simulator (117), FFmpeg test helpers (31), in-process multi-node prototype (389), recording prototype (227), reconnect-loop fixture (63), and standalone WHIP prototype (112). Their contents and tests were preserved; this prevents those test-only types from being included in the ordinary production package build. The rename does **not** make these features production capabilities.
+
+The source manifest contains 347 non-result file hashes. The remaining tree accounting is 77 retained `results/` evidence files plus the manifest itself: 347 + 77 + 1 = 425. The manifest intentionally excludes `results/` and itself.
+
+Exact-blob comparison found no duplicated production-source blobs. Identical blobs were limited to zero-byte vet outputs and identical short leak-scan outputs repeated under different historical test-run IDs. Those run records remain separate for provenance. This proves byte identity only; it does not claim that semantically similar functions or overlapping abstractions are absent. Any further deduplication must be driven by call-graph and behavior review.
+
 ### Measured evidence — do not overgeneralize
 
 - Capacity docs record a separate single-logical-room H.264 proof path, including strict passes at 20 publishers × 8,000 viewers and a failure at 20 × 10,000 on the reference Mac loopback wall. This is not browser serve, multi-room, remote-device capacity, or a LiveKit match.
@@ -235,7 +260,7 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 
 T10 is downstream and cannot bypass any prior gate. Documentation maintenance and independent test work may run in parallel only when they do not change implementation order or collide in the same subsystem.
 
-**Immediate work:** T00's atlas refresh and repository scan rules are committed. The implementation snapshot is c0ef; e1e3 adds documentation/governance only and does not change runtime code. Complete the exact-head documentation/manifest CI check, then proceed through T01 in order. The recent server peer cleanup is a useful T02 step, not a completed reconnect system. When T02 is reached, inspect and extend the existing HamiClient publish/subscribe lifecycle; do not add a second SDK or treat session_resume.go's helper as browser reconnect.
+**Immediate work:** T00's atlas refresh and repository scan rules are committed. The implementation snapshot is c0ef; e1e3 adds documentation/governance only and does not change runtime code. Complete the exact-head documentation/manifest CI check, then proceed through T01 in order. The recent server peer cleanup is a useful T02 step, not a completed reconnect system. When T02 is reached, inspect and extend the existing HamiClient publish/subscribe lifecycle; do not add a second SDK or treat session_resume_helpers_test.go's helper as browser reconnect.
 
 ## 7. Definition of success
 

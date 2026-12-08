@@ -32,9 +32,9 @@ cloud service is needed. H.264 only; Opus audio on the audio rung.
 | Capacity detector | `capacity.go` + `platform_*.go` | Reads the device (cores, RAM, swap, disk, NICs) and recommends max publishers/viewers from measured anchors, scaled down for weaker machines |
 | Metrics | `main.go` (`/metrics`) | Prometheus `hami_sfu_rtp_*` metrics; loopback-only endpoint |
 | Latency / scoring | `latency.go` | Per-viewer latency stats, strict vs dissolve scoring, stall gate (p99-median > 50 ms, proven vs CPU starvation only) |
-| WHIP handler prototype | `whip.go` | SDP offer/answer handler with track callback; not wired to the live room router or production signaling path |
-| Multi-node prototype | `multinode.go` | In-memory node registry, logical room placement/recovery, and in-process worker cascade; no cross-host transport or durable shared state |
-| Recording helpers | `recording.go` | Consent, segment bookkeeping, MP4 remux, retention and deletion helpers; not connected to live room output |
+| WHIP handler prototype | `whip_prototype_test.go` | SDP offer/answer handler with track callback; not wired to the live room router or production signaling path |
+| Multi-node prototype | `multinode_prototype_test.go` | In-memory node registry, logical room placement/recovery, and in-process worker cascade; no cross-host transport or durable shared state |
+| Recording helpers | `recording_prototype_test.go` | Consent, segment bookkeeping, MP4 remux, retention and deletion helpers; not connected to live room output |
 | Offline HLS/CMAF packager | `cmd/hami-packager/main.go`, `outputs/` | Converts an Annex-B H.264 file to fMP4/HLS artifacts; not live Egress |
 
 ## Room isolation and lifecycle
@@ -95,7 +95,7 @@ advantage. Those experiments remain gated by the host admission rule.
 
 - No production cross-host multi-node data plane or durable shared state; the
   registry/cascade code is an in-memory prototype.
-- No live WHIP-to-room ingest; `whip.go` answers SDP but is not connected to
+- No live WHIP-to-room ingest; `whip_prototype_test.go` answers SDP but is not connected to
   the room router. RTMP/SRT ingest is absent.
 - No live room egress/recording API; the packager is offline file-based and
   recording helpers are not wired to the live media path.

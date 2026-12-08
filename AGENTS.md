@@ -90,6 +90,9 @@ Before proposing or writing an implementation:
 7. For a bug, add/extend a failing regression test first. For a feature, prove tests reach the production owner path.
 8. Update only affected implementation, tests, declarations, exports, OpenAPI, examples, docs, atlas, and source manifest. Keep roadmap order and acceptance gates fixed.
 9. Run applicable test layers and record exactly what did and did not run. Promote status only as far as evidence supports.
+10. Keep code used exclusively by tests, fixtures, or unintegrated prototypes in `_test.go` files or an explicitly separate package; do not compile it into the normal SFU package.
+11. For every add, move, rename, or deletion, update the file/function atlas, the relevant fixed-track owner/crosswalk, and the source manifest. Historical archive records retain their original path names and must not be mass-rewritten.
+12. Before deleting anything, prove that production call sites, tests, scripts, examples, package exports, documentation, and evidence workflows no longer depend on it. Byte-identical blobs are not sufficient grounds for deleting separate historical evidence.
 
 ## Change discipline
 
@@ -100,7 +103,8 @@ Before proposing or writing an implementation:
   CommonJS and ESM entry points, tests, docs/api.md, openapi.yaml,
   examples, and the developer/agent guides together.
 - After tracked source changes, run python3 scripts/source-manifest.py and
-  python3 scripts/source-manifest.py --check.
+  python3 scripts/source-manifest.py --check. Never hand-format or hand-sort
+  the manifest; its generator is the canonical byte-for-byte format.
 - Run browser SDK tests:
   node --test sdk/web/hami.test.js sdk/web/livestate.test.js sdk/web/hami-direct.test.js sdk/web/peertree.test.js sdk/web/index.test.js.
 - Run Go validation for Go changes: gofmt only on changed Go files,

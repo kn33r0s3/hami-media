@@ -113,19 +113,19 @@ runners. They are sandbox failures, not code failures.
   Existing per-subscription queues are bounded, but ingress/egress
   bandwidth, socket/file-descriptor pressure, and per-room CPU/memory
   budgets are not yet separately controlled or measured.
-- **No production cross-host multi-node service.** `multinode.go` contains
+- **No production cross-host multi-node service.** `multinode_prototype_test.go` contains
   an in-memory node registry, room-placement/heartbeat/recovery logic, and an
   in-process worker-cascade model. It has no cross-host media transport or
   durable shared state, and its recovery tests reassign logical room IDs; they
   do not restore live PeerConnections or media sessions on another machine.
-- **WHIP is a prototype, not a functioning room-ingest service.** `whip.go`
+- **WHIP is a prototype, not a functioning room-ingest service.** `whip_prototype_test.go`
   implements an SDP offer/answer handler and a track callback, but the source
   explicitly says the room-router integration is still pending. No end-to-end
   WHIP-to-room media forwarding is established. RTMP and SRT ingest are not
   implemented.
 - **Live egress and production recording are not integrated.** The standalone
   `cmd/hami-packager` converts a local Annex-B H.264 file into fMP4/HLS
-  artifacts. `recording.go` contains consent, segment bookkeeping, MP4 remux,
+  artifacts. `recording_prototype_test.go` contains consent, segment bookkeeping, MP4 remux,
   retention, and deletion helpers, but neither is wired to the live room media
   path or a running egress control API. These are useful prototypes, not a
   live Egress/recording service.

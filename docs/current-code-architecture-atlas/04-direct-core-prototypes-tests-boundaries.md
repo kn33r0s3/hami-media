@@ -64,17 +64,17 @@ flowchart LR
   SEG --> PLAY[HLS media playlist]
   INIT --> PLAY
 
-  CONSENT[recording consent store] --> REC[recording.go recorder]
+  CONSENT[recording consent store] --> REC[recording_prototype_test.go recorder]
   LIVE[Live SFU room] -. no current integration .-> REC
-  WHIP[whip.go: SDP offer + track callback] -. room-router wiring absent .-> LIVE
-  CDN[cdn_sim.go synthetic edge simulator] -. simulated measurements only .-> FILE
+  WHIP[whip_prototype_test.go: SDP offer + track callback] -. room-router wiring absent .-> LIVE
+  CDN[cdn_sim_test.go synthetic edge simulator] -. simulated measurements only .-> FILE
 ```
 
 - `outputs/packager.go` parses Annex-B NAL units, emits MP4 boxes, constructs AVC configuration, emits keyframe-aligned media segments and writes HLS playlists. `cmd/hami-packager` is the CLI wrapper.
-- `recording.go` has consent persistence, recording state, segment bookkeeping, MP4 finishing/remux and expiry/deletion helpers. It is not connected to live room output or a production egress HTTP API.
-- `whip.go` implements an SDP offer handler and track callback prototype; it is not integrated with room router admission and forwarding.
-- `cdn_sim.go` simulates edge/origin fetches and hit ratios; it is not a deployed CDN.
-- `multinode.go` maintains in-memory node/room state, heartbeat, placement, drain/recovery and worker cascade. It has no cross-host media relay or durable shared state; current recovery tests do not recreate live PeerConnections on another host.
+- `recording_prototype_test.go` has consent persistence, recording state, segment bookkeeping, MP4 finishing/remux and expiry/deletion helpers. It is not connected to live room output or a production egress HTTP API.
+- `whip_prototype_test.go` implements an SDP offer handler and track callback prototype; it is not integrated with room router admission and forwarding.
+- `cdn_sim_test.go` simulates edge/origin fetches and hit ratios; it is not a deployed CDN.
+- `multinode_prototype_test.go` maintains in-memory node/room state, heartbeat, placement, drain/recovery and worker cascade. It has no cross-host media relay or durable shared state; current recovery tests do not recreate live PeerConnections on another host.
 
 ## 16. Admin, observability, readiness and shutdown
 
@@ -157,12 +157,12 @@ These are not optional footnotes. They determine which arrows are real and which
 5. Slow-viewer behavior is bounded queue pressure, layer step-down and eventual stop; it is not a complete WAN congestion-control implementation.
 6. Multi-room routers and room-scoped tokens exist; sustained production noisy-neighbor capacity is not established. Short synthetic/browser/Pion tests are narrower claims.
 7. No independent per-track/subscription bandwidth, file-descriptor or per-room CPU/memory budgets are established by the current admission layer.
-8. `multinode.go` is in-memory and in-process; it is not a cross-host media data plane.
-9. `whip.go` does not provide a complete room-integrated WHIP ingest path; RTMP/SRT ingest is absent.
+8. `multinode_prototype_test.go` is in-memory and in-process; it is not a cross-host media data plane.
+9. `whip_prototype_test.go` does not provide a complete room-integrated WHIP ingest path; RTMP/SRT ingest is absent.
 10. Recording helpers and the file-based HLS packager are not live room egress/recording services.
 11. The browser JavaScript/TypeScript SDK is now packaged with CommonJS, ESM, and TypeScript entrypoints (`package.json` v0.5.0). Native Flutter/Swift/Kotlin/React Native SDKs remain absent. Direct-peer, LiveState, and PeerTree helpers remain experimental; packaging does not certify remote devices/networks or automatic media reconnect.
 12. The room `messageBus` is not a wired Pion DataChannel chat system. `internal/livestate` has a separate Pion state-channel helper, but that is not equivalent to a product-wide media/data-channel service.
-13. This atlas is pinned to `c0ef1b9c8dc980ed2713683d124bbafb54787893`. Review current source and tests when a later `main` commit changes implementation. The browser package additions and serve peer-lifecycle cleanup are included in this pin.
+13. This atlas is pinned to `31696d74668718e511f0847b2ed925b93a2153ed`. Review current source and tests when a later `main` commit changes implementation. The browser package additions and serve peer-lifecycle cleanup are included in this pin.
 14. A 19,000 participant selective topology configuration is a logical test contract; its construction does not establish 19,000 live peer media delivery capacity.
 15. Hami's router forwarding metric population does not yet match LiveKit's primary/retransmit telemetry population. Do not claim a matched CPU-per-packet win from incompatible counters.
 
