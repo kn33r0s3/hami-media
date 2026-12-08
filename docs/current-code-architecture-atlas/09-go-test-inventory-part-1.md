@@ -1,6 +1,6 @@
 ## Appendix B — Go test and benchmark function inventory
 
-All 67 Go `_test.go` files are accounted for. The table below lists the files with `Test*`, `Benchmark*`, and `Fuzz*` declarations; six additional files define test-only helpers/prototype fixtures and therefore have no test declaration of their own. Those six are listed after the function inventory in part 2. The former FFmpeg helper is now correctly named `clusterd_test_helpers_test.go` and belongs to the test build.
+All 70 Go `_test.go` files are accounted for. The table below lists the files with `Test*`, `Benchmark*`, and `Fuzz*` declarations; nine additional files define test-only helpers/prototype fixtures and therefore have no test declaration of their own. Those nine are listed after the function inventory in part 2. The former FFmpeg helper is now correctly named `clusterd_test_helpers_test.go` and belongs to the test build.
 
 | Test file | Test / benchmark / fuzz declarations |
 |---|---|

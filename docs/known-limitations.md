@@ -1,6 +1,6 @@
 # Known limitations
 
-Status: updated 6 Dec 2026 (source and exact-head CI review).
+Status: reviewed 8 Dec 2026 against source snapshot `2ac001d9fefe36487e94103027390260b41c9f18` for test/runtime file ownership. The validation snapshot below retains its original date and is not a new CI claim.
 Every failing test and every disabled feature is listed here. If a
 limitation is not in this file, it is either fixed or it was missed
 — report the miss, do not assume it away.
@@ -113,12 +113,12 @@ runners. They are sandbox failures, not code failures.
   Existing per-subscription queues are bounded, but ingress/egress
   bandwidth, socket/file-descriptor pressure, and per-room CPU/memory
   budgets are not yet separately controlled or measured.
-- **No production cross-host multi-node service.** `multinode_prototype_test.go` contains
+- **No production cross-host multi-node service.** `multinode_prototype_test.go` is test-only; it contains
   an in-memory node registry, room-placement/heartbeat/recovery logic, and an
   in-process worker-cascade model. It has no cross-host media transport or
   durable shared state, and its recovery tests reassign logical room IDs; they
   do not restore live PeerConnections or media sessions on another machine.
-- **WHIP is a prototype, not a functioning room-ingest service.** `whip_prototype_test.go`
+- **WHIP is a prototype, not a functioning room-ingest service.** `whip_prototype_test.go` is test-only;
   implements an SDP offer/answer handler and a track callback, but the source
   explicitly says the room-router integration is still pending. No end-to-end
   WHIP-to-room media forwarding is established. RTMP and SRT ingest are not

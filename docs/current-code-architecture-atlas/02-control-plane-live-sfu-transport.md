@@ -200,7 +200,7 @@ flowchart LR
   end
 ```
 
-The general SFU forwarding route can forward registered audio tracks. The `audio-rung1` measurement mode separately exercises Opus RTP sources/listeners and a mixer using the audio helper structures. `audio_ext.go` includes Opus listener forwarding, active-speaker event detection, DTX handling and AV-sync checks. Do not assume the experimental mixer is automatically inserted into every room's ordinary SFU media path.
+The general SFU forwarding route can forward registered audio tracks. The `audio-rung1` measurement mode separately exercises Opus RTP sources/listeners and a mixer using the audio helper structures. `audio_ext_prototype_test.go` contains test-only Opus listener forwarding, active-speaker event detection, DTX handling and AV-sync fixtures. These helpers are excluded from the ordinary SFU build and do not establish a live audio-extension service. Do not assume the experimental mixer is automatically inserted into every room's ordinary SFU media path.
 
 ## 9. Network transport, ICE, STUN, TURN, SRTP and platform-specific behavior
 

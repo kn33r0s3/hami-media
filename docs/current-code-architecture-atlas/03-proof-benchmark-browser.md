@@ -21,7 +21,7 @@ flowchart TB
 |---|---|---|
 | Frame/packet correctness | `main.go`, `assembler_test.go`, `layers_test.go`, `retransmit_test.go` | Frame completeness, marker/sequence tracking, duplicates, late retransmission completion, layer classification and NACK gap observation. |
 | RTP timing | `timing.go`, `timing_test.go` | RTP timestamp clock, rational frame-rate intervals, timestamp wrap, jitter estimator, H.264 source frame pacing. |
-| Latency | `latency.go`, `latency_measure.go`, `stallgate.go` | Capture clock, expected receiver fan-out, sample recording, percentile summary, glass-to-glass/HLS report and p99-median stall scoring. |
+| Latency | `latency.go`, `latency_measure_test.go (test-only)`, `stallgate.go` | Capture clock, expected receiver fan-out, sample recording, percentile summary, glass-to-glass/HLS report and p99-median stall scoring. |
 | Fault/impairment | `faultinject.go`, `impairment.go`, related tests | Drop by sequence/ordinal/frame/retransmit, write delay, and deterministic impairment matrix. |
 | Host safety | `capacity.go`, `platform_*.go`, `resources.go`, `main.go` | Device profile, measured anchor scaling, host preflight, process CPU/RSS/swap/disk readings, watchdog, heap budget. |
 | SFU scale modes | `main.go` | Single publisher/viewer scale, multiple publishers, cells, cascade, M7-H, M9-H event topology and audio rung. |

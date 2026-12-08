@@ -209,7 +209,7 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 
 | Subtrack | Current classification | Already present | Gap before exit |
 |---|---|---|---|
-| T00 Repository truth | IMPLEMENTED; atlas refreshed and pinned to code baseline c0ef | 12-chapter source/function/test/browser/script/evidence atlas; agent map; manifest; mandatory pre-change scan | Maintain the source pin and run the pre-change scan every time |
+| T00 Repository truth | IMPLEMENTED; atlas refreshed and pinned to code baseline `2ac001d9fefe36487e94103027390260b41c9f18` | 12-chapter source/function/test/browser/script/evidence atlas; agent map; manifest; mandatory pre-change scan | Maintain the source pin and run the pre-change scan every time |
 | T01 SFU correctness | IMPLEMENTED + UNIT-TESTED / LOCAL-LOOPBACK-TESTED | Pion router, room runtimes, isolation, bounded queues, NACK/retransmit, slow-viewer handling, local/browser tests | Remote media and sustained noisy-neighbour/failure tests |
 | T02 Session lifecycle | Partially IMPLEMENTED + UNIT-TESTED | c0ef serve peer cleanup; 15s disconnect grace; immediate Failed/Closed cleanup; admission/presence tests | Browser SDK reconnect, ICE restart/rejoin, token refresh, remote recovery |
 | T03 Public network | Partially IMPLEMENTED / UNKNOWN end-to-end | Public ICE settings, STUN/TURN code, credentials, relay config | Remote publish/watch, verified TURN and restrictive-network matrix |

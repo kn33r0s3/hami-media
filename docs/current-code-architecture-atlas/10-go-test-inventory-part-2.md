@@ -34,10 +34,13 @@
 
 ### Test-only supporting files without their own Test/Benchmark/Fuzz declarations
 
-These six files are part of the 67-file Go test build. They contain fixtures/helpers/prototype types used by the tests listed above; their contents are not production runtime capabilities.
+These nine files are part of the 70-file Go test build. They contain fixtures/helpers/prototype types used by the tests listed above; their contents are not production runtime capabilities.
 
 | Test-only file | Lines | Role |
 |---|---:|---|
+| `audio_ext_prototype_test.go` | 273 | Synthetic Opus forwarding, active-speaker, DTX and AV-sync fixtures used by `audio_ext_test.go` |
+| `client_errors_test.go` | 75 | Client-error validation and scrubbing fixture used by `clusterd_misc_test.go` |
+| `latency_measure_test.go` | 94 | Glass-to-glass/HLS latency measurement fixtures used by `clusterd_misc_test.go` |
 | `cdn_sim_test.go` | 117 | Synthetic CDN/edge-cache fixture used by `clusterd_misc_test.go` |
 | `clusterd_test_helpers_test.go` | 31 | FFmpeg/ffprobe fixture helpers used by `recording_test.go` |
 | `multinode_prototype_test.go` | 389 | In-memory node/room placement and worker-cascade fixture used by `multinode_test.go` |
