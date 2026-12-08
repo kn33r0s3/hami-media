@@ -59,14 +59,14 @@ export interface HamiClientOptions {
   }) => void;
 }
 
-export class HamiError extends Error {
+export interface HamiError extends Error {
   code: string;
 }
 export declare class HamiClient {
   static readonly VERSION: string;
   static readonly LAYERS: readonly HamiLayer[];
   static scrubDetail(detail: unknown): string;
-  static HamiError: typeof HamiError;
+  static readonly HamiError: (code: string, message: string) => HamiError;
   static setH264CodecPreference(transceiver: RTCRtpTransceiver): void;
   static simulcastEncodingParameters(): RTCRtpEncodingParameters[];
 

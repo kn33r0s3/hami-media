@@ -295,7 +295,7 @@
     "sdk/web/hami-direct.test.js": "71084b1e9e667f55d0b83b20dc51fa3196271b84b59b6ccc3ccce433ca5b712b",
     "sdk/web/hami.js": "670e05c0250db2bbe9bc829d5e567ea362c176aeb7d954b3ca6a7e6abb3cb95a",
     "sdk/web/hami.test.js": "58db3bd7328dff0f1fea9bf0305fc736d954239d732294374bf6f260e81fcd9f",
-    "sdk/web/index.d.ts": "bd63e5b32ae923141a972e35212795a02797d0c1cd715bafcfbbe2f372fd4a27",
+    "sdk/web/index.d.ts": "962f4e308f1e402fa1956466ffe17956976e011323ed8a4907780a09ab094638",
     "sdk/web/index.mjs": "7e165619cc1453ea4617912f129be51764a4a7666524d9f3c00e13704ba94376",
     "sdk/web/livestate.js": "e5b6e32ebf9f27540773698bdaf7ac37911f51c9da4250c7058295d4157cf202",
     "sdk/web/livestate.test.js": "bb8dde066e0c231df7716791a723a4776d3aba2b3a36091c69dd31dd0e42e6e3",
