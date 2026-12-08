@@ -9,6 +9,9 @@ Every tag gets an entry here before the tag is created (job 17.8).
 
 ### Added
 
+- Agent-oriented repository contract (AGENTS.md, llms.txt), application integration guide, and OpenAPI 3.1 serve-mode schema.
+- CommonJS/ESM/TypeScript package exports for HamiDirectPeer, HamiLiveState, and HamiPeerTree; peer relay helpers remain experimental.
+
 - Benchmark preregistration (16.1) and win bar (16.2) — frozen before
   the first comparison run (`docs/benchmark-preregistration.json`).
 - One benchmark runner with host preflight and R4-schema JSON output
