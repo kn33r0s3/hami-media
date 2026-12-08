@@ -23,7 +23,7 @@ const (
 	maxSDPBytes             = 64 << 10 // 64 KiB SDP — an SDP is text; larger is abuse
 	maxICECandidates        = 64       // per participant
 	maxTracksPerParticipant = 8
-	maxRoomsPerNode         = 1024
+	maxRoomsPerNode         = 5000
 	maxSignalingJSONBytes   = 64 << 10
 )
 

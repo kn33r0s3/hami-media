@@ -40,6 +40,58 @@ G2 remains open: no different-network viewer media receipt or TURN relay allocat
 
 Sync status: **not deployed**. This entry records local verification only and does not claim remote deployment or VM validation.
 
+## 2026-12-08 — Lazy room identities and forwarding checks (local working tree)
+
+Working copy: `main`, based on `f22459558af59cba1700884420c2b5679a28389a`.
+Go 1.27.4 (`darwin/arm64`), Apple M5, 10 cores, 24 GiB RAM. The local
+swap snapshot during validation showed 1,031.69 MiB used.
+
+| Change | Local verification evidence |
+|---|---|
+| Lazy per-room Pion runtime allocation; default room-identity ceiling raised to 5,000; stats no longer instantiate idle rooms | `TestRoomManagerStores5000LazyRoomIdentities` passed three repeated runs: 5,000 identities, zero runtime creations, concurrent create/delete, lookup/isolation/stats/reuse, with post-GC heap deltas of 2,704,856, 2,669,056, and 2,668,528 bytes (~534–541 bytes per identity). `TestRoomRuntimeScaleThrough100Rooms` passed with 100 empty Pion routers initialized and cleaned up in 2 ms; p50 2 us, p95 8 us, post-GC heap delta 190,936 bytes, cleanup 0 ms. Raw output is in `test/room_identity_scale_results.txt` and `test/multiroom_scale_results.txt`. |
+| Ordinary SFU compressed-payload and audio-mixer isolation regressions | `TestSFUPreservesEncodedH264AndOpusPayloads` passed over loopback Pion PeerConnections; received H.264 NAL and Opus frame payloads matched the publisher payload bytes. `TestAudioRTPMixerIsReachableOnlyFromExplicitProofMode` passed. |
+| Full local validation | `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`, all 45 required browser SDK tests, and source-manifest generation/check passed. |
+| Not run / blocked | Browser E2E was attempted: the Hami binary built, but the harness stopped at preflight because its configured Chrome executable was missing; no browser scenarios ran. Multi-room overload, slow-viewer/load, remote/TURN, 5,000-viewer, and LiveKit comparisons were not run; used swap exceeded the unchanged 512 MiB host-safety threshold, and no separate load-generator host was available. |
+
+This is local evidence only. The payload test does not certify browser
+hardware encoding/decoding, WAN behavior, or peer-relay passthrough. The
+5,000-room result covers empty identities only, not active media rooms. No
+VM run was available, so the change is not synced or production-certified.
+No commit, push, deployment, or service restart was performed.
+
+## 2026-12-09 — Multi-track subscription lifecycle (local working tree)
+
+Working copy: `main`, based on `f22459558af59cba1700884420c2b5679a28389a`.
+Go 1.27.4 (`darwin/arm64`). Changes remain uncommitted and include pre-existing
+staged work; no staged changes were altered or committed by this task.
+
+| Change | Local verification evidence |
+|---|---|
+| Preserve all selected tracks across video rendition switches; select the current video rendition by default; keep audio unlayered; request keyframe recovery for each selected video track; align OpenAPI, SDK declarations, and integration docs | Regression-first SDK test failed before the fix and passed afterward. Focused server tests and `TestSFUHTTPViewerReceivesAudioAndVideoOnOnePeerConnection` passed. `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`, the required browser SDK suite (46 tests), `go build -trimpath`, and source-manifest generation/check passed. `openapi.yaml` parsed as valid YAML. |
+| Not run / blocked | Browser E2E was attempted, but preflight found no executable at the configured Playwright Chrome path, so no browser scenarios ran. Remote/TURN, capacity/load, and matched LiveKit comparisons were not run. No VM run was available. |
+
+This is local correctness evidence only; it does not change the whole-platform
+score or establish remote browser delivery, production readiness, or a
+performance advantage. No commit, push, deployment, or service restart was
+performed.
+
+## 2026-12-09 — Main fast-forward reconciliation (local working tree)
+
+Working copy: `main`, base HEAD
+`66b9b191b5197ab20a7ff6a23bce8121c120d1ec`. Go 1.27.4 (`darwin/arm64`),
+Apple M5, 10 cores, 24 GiB RAM.
+
+| Change | Local verification evidence |
+|---|---|
+| Fast-forwarded `main` to upstream; restored local work with lazy room runtimes and manager lifecycle callbacks while keeping simulated room models test-only. Restored only the production startup validator/readiness helpers needed by `main.go`; aligned admin and architecture docs with room create/list/delete-only production routes. | `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`, `go build -trimpath`, 46 browser SDK tests, and source-manifest checks passed. |
+| Room/media evidence on the reconciled tree | 5,000 empty room identities: 0 runtime creations, 743,344-byte post-GC heap delta (~149 bytes/identity). 100 initialized room routers: creation p50/p95 1/7 µs, 159,392-byte post-GC heap delta, 0 ms cleanup. Loopback H.264/Opus payload equality and audio mixer path isolation tests passed. |
+| Not run / blocked | Browser E2E binary built, but preflight stopped because configured Chrome was missing; no browser scenarios ran. No VM, remote/TURN, external load-generator, 5,000-viewer, sustained capacity, or LiveKit run was performed. |
+
+This is local evidence only. `main` is aligned with `origin/main`, but the
+restored worktree is uncommitted and was not pushed because no VM run was
+available. Both recovery stashes are retained; no deployment or service
+restart was performed.
+
 
 ```
 ## YYYY-MM-DD — <short title>

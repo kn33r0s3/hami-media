@@ -1,9 +1,7 @@
 // The room manager owns the live room registry and per-room media runtimes.
-// The participant/profile model below remains a separate domain model; the
-// signaling runtime owns the active Pion peers and router state.
-// Test-only layer-switch, simulated track/subscription, metadata-fan-out,
-// session-resume and in-memory message-bus models live in
-// room_state_helpers_test.go. They are not wired into the live serve path.
+// Test-only layer-switch, participant, track, metadata, session-resume and
+// message-bus models live in room_state_helpers_test.go; they are not used by
+// the live serve path.
 package main
 
 import (
@@ -17,27 +15,30 @@ import (
 
 // room owns one live room runtime and its drain lifecycle.
 type room struct {
-	Name          string
-	runtime       *m7hRemoteSFUServer
-	lifecycleMu   sync.Mutex
-	activeOps     int
-	closing       bool
-	drained       chan struct{}
-	drainOnce     sync.Once
-	shutdownOnce  sync.Once
-	shutdownError error
+	Name           string
+	runtime        *m7hRemoteSFUServer
+	runtimeFactory func(string) (*m7hRemoteSFUServer, error)
+	lifecycleMu    sync.Mutex
+	activeOps      int
+	closing        bool
+	drained        chan struct{}
+	drainOnce      sync.Once
+	shutdownOnce   sync.Once
+	shutdownError  error
 }
 
-// roomManager holds all rooms on a node (bounded by maxRoomsPerNode, §8.4).
+// roomManager holds room identities on a node (bounded by maxRoomsPerNode).
 type roomManager struct {
-	mu       sync.RWMutex
-	rooms    map[string]*room
-	creating map[string]struct{}
-	deleting map[string]struct{}
-	maxRooms int
-	factory  func(string) (*m7hRemoteSFUServer, error)
-	closing  bool
-	created  *sync.Cond
+	mu            sync.RWMutex
+	rooms         map[string]*room
+	creating      map[string]struct{}
+	deleting      map[string]struct{}
+	maxRooms      int
+	factory       func(string) (*m7hRemoteSFUServer, error)
+	onRoomCreated func(string)
+	onRoomClosed  func(string)
+	closing       bool
+	created       *sync.Cond
 }
 
 func newRoomManager() *roomManager {
@@ -99,47 +100,26 @@ func (m *roomManager) createRoom(name, codec string, cfg profileConfig) (*room, 
 	m.creating[name] = struct{}{}
 	m.mu.Unlock()
 
-	var runtime *m7hRemoteSFUServer
-	if m.factory != nil {
-		var err error
-		runtime, err = m.factory(name)
-		if err != nil {
-			m.mu.Lock()
-			delete(m.creating, name)
-			m.created.Broadcast()
-			m.mu.Unlock()
-			return nil, fmt.Errorf("create room %q media runtime: %w", name, err)
-		}
-	}
-
 	r := &room{
-		Name:    name,
-		runtime: runtime,
-		drained: make(chan struct{}),
-	}
-	if runtime != nil && runtime.parent != nil && runtime.parent.onRoomCreated != nil {
-		runtime.parent.onRoomCreated(name)
+		Name:           name,
+		runtimeFactory: m.factory,
+		drained:        make(chan struct{}),
 	}
 	m.mu.Lock()
 	delete(m.creating, name)
 	m.created.Broadcast()
 	if m.closing {
 		m.mu.Unlock()
-		var closeErr error
-		if runtime != nil {
-			closeErr = runtime.closeRoom()
-		}
-		return nil, errors.Join(errors.New("room manager is closing"), closeErr)
+		return nil, errors.New("room manager is closing")
 	}
 	if _, exists := m.rooms[name]; exists {
 		m.mu.Unlock()
-		duplicateErr := fmt.Errorf("room %q already exists", name)
-		if runtime != nil {
-			duplicateErr = errors.Join(duplicateErr, runtime.closeRoom())
-		}
-		return nil, duplicateErr
+		return nil, fmt.Errorf("room %q already exists", name)
 	}
 	m.rooms[name] = r
+	if m.onRoomCreated != nil {
+		m.onRoomCreated(name)
+	}
 	m.mu.Unlock()
 	return r, nil
 }
@@ -177,6 +157,9 @@ func (m *roomManager) deleteRoom(name string) error {
 	m.deleting[name] = struct{}{}
 	m.mu.Unlock()
 	err := r.shutdown()
+	if m.onRoomClosed != nil {
+		m.onRoomClosed(name)
+	}
 	m.mu.Lock()
 	delete(m.deleting, name)
 	m.created.Broadcast()
@@ -203,6 +186,9 @@ func (m *roomManager) closeAll() error {
 		if err := r.shutdown(); err != nil {
 			errs = append(errs, fmt.Errorf("close room %q: %w", r.Name, err))
 		}
+		if m.onRoomClosed != nil {
+			m.onRoomClosed(r.Name)
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -214,14 +200,43 @@ func (r *room) acquireRuntime() (*m7hRemoteSFUServer, func(), error) {
 		return nil, nil, fmt.Errorf("room %q is closing", r.Name)
 	}
 	if r.runtime == nil {
-		r.lifecycleMu.Unlock()
-		return nil, nil, fmt.Errorf("room %q has no SFU runtime", r.Name)
+		if r.runtimeFactory == nil {
+			r.lifecycleMu.Unlock()
+			return nil, nil, fmt.Errorf("room %q has no SFU runtime", r.Name)
+		}
+		runtime, err := r.runtimeFactory(r.Name)
+		if err != nil {
+			r.lifecycleMu.Unlock()
+			return nil, nil, fmt.Errorf("create room %q media runtime: %w", r.Name, err)
+		}
+		if runtime == nil {
+			r.lifecycleMu.Unlock()
+			return nil, nil, fmt.Errorf("create room %q media runtime: factory returned nil", r.Name)
+		}
+		r.runtime = runtime
 	}
 	r.activeOps++
+	runtime := r.runtime
 	r.lifecycleMu.Unlock()
 
+	return runtime, r.runtimeRelease(), nil
+}
+
+func (r *room) acquireExistingRuntime() (*m7hRemoteSFUServer, func(), bool) {
+	r.lifecycleMu.Lock()
+	if r.closing || r.runtime == nil {
+		r.lifecycleMu.Unlock()
+		return nil, nil, false
+	}
+	r.activeOps++
+	runtime := r.runtime
+	r.lifecycleMu.Unlock()
+	return runtime, r.runtimeRelease(), true
+}
+
+func (r *room) runtimeRelease() func() {
 	var once sync.Once
-	release := func() {
+	return func() {
 		once.Do(func() {
 			r.lifecycleMu.Lock()
 			r.activeOps--
@@ -231,7 +246,6 @@ func (r *room) acquireRuntime() (*m7hRemoteSFUServer, func(), error) {
 			r.lifecycleMu.Unlock()
 		})
 	}
-	return r.runtime, release, nil
 }
 
 func (r *room) beginClose() {

@@ -32,3 +32,13 @@ other phases continue unless their own rule fires.
 Recorded: 2026-11-25, cluster A. Each rule is a starting rule;
 the owner may tighten any of them. Loosening a rule needs the
 owner's word and a dated note here.
+
+## 2026-12-09 — One-time owner-approved main sync exception
+
+The owner explicitly requested committing and pushing the current local
+`main` worktree to GitHub while requiring `main` to be the only branch.
+For this sync only, the owner authorizes proceeding without a fresh J7 VM
+run. This is not a VM pass and does not change the evidence status: local
+tests are recorded separately, and no remote delivery, capacity, or
+production claim is made. The leak scan and applicable local checks remain
+required; all other phase gates remain in force.

@@ -220,48 +220,46 @@ async function subscribeToMember(pubId, videoEl) {
     }
     if (!members.has(pubId) || client !== roomClient) return;
 
-    const subClients = mediaTracks.map(track => {
-      const subClient = new HamiClient({
-        serverUrl: window.parseHamiServerURI($('server').value),
-        token: roomClient.token,
-        room: $('room').value,
-        viewerID: $('viewer-id').value,
-        subscriberID: track.kind === 'video'
-          ? `${$('viewer-id').value}-${pubId}`
-          : `${$('viewer-id').value}-${pubId}-${track.kind}`,
-        viewerLeavePath: '/viewer/leave',
-        onConnectionState: state => {
-          if (state === 'failed') {
-            member.statusEl.textContent = `${member.name || pubId} (media path failed)`;
-            member.statusEl.title = 'Signalling succeeded, but ICE could not connect. The client needs a route to the advertised ICE address and UDP port range, or a reachable TURN relay.';
-          } else if (state === 'disconnected') {
-            member.statusEl.textContent = `${member.name || pubId} (media disconnected)`;
-            member.statusEl.title = 'The media path is temporarily disconnected. Check network connectivity and UDP access.';
-          } else if (state === 'connected') {
-            member.statusEl.textContent = member.name || pubId;
-            member.statusEl.title = 'Media path connected.';
-          }
-        },
-        onTrack: (track, streams) => {
-          const stream = videoEl.srcObject instanceof MediaStream
-            ? videoEl.srcObject
-            : (streams && streams[0]) || new MediaStream();
-          if (!stream.getTracks().includes(track)) stream.addTrack(track);
-          if (videoEl.srcObject !== stream) videoEl.srcObject = stream;
-          if (stream.getVideoTracks().length && videoEl.paused) {
-            videoEl.play().catch(err => {
-              member.statusEl.title = `Video playback failed: ${err.message}`;
-            });
-          }
+    const subClient = new HamiClient({
+      serverUrl: window.parseHamiServerURI($('server').value),
+      token: roomClient.token,
+      room: $('room').value,
+      viewerID: $('viewer-id').value,
+      subscriberID: `${$('viewer-id').value}-${pubId}`,
+      viewerLeavePath: '/viewer/leave',
+      onConnectionState: state => {
+        if (state === 'failed') {
+          member.statusEl.textContent = `${member.name || pubId} (media path failed)`;
+          member.statusEl.title = 'Signalling succeeded, but ICE could not connect. The client needs a route to the advertised ICE address and UDP port range, or a reachable TURN relay.';
+        } else if (state === 'disconnected') {
+          member.statusEl.textContent = `${member.name || pubId} (media disconnected)`;
+          member.statusEl.title = 'The media path is temporarily disconnected. Check network connectivity and UDP access.';
+        } else if (state === 'connected') {
+          member.statusEl.textContent = member.name || pubId;
+          member.statusEl.title = 'Media path connected.';
         }
-      });
-      return { client: subClient, track };
+      },
+      onTrack: (track, streams) => {
+        const stream = videoEl.srcObject instanceof MediaStream
+          ? videoEl.srcObject
+          : (streams && streams[0]) || new MediaStream();
+        if (!stream.getTracks().includes(track)) stream.addTrack(track);
+        if (videoEl.srcObject !== stream) videoEl.srcObject = stream;
+        if (stream.getVideoTracks().length && videoEl.paused) {
+          videoEl.play().catch(err => {
+            member.statusEl.title = `Video playback failed: ${err.message}`;
+          });
+        }
+      }
     });
-    member.subClients = subClients.map(item => item.client);
-    await Promise.all(subClients.map(item => item.client.subscribe(pubId, item.track.id)));
-    if (members.has(pubId) && member.subClients.every(subClient =>
-      subClient.pc.iceConnectionState !== 'failed' &&
-      subClient.pc.iceConnectionState !== 'disconnected')) {
+    member.subClients = [subClient];
+    await subClient.subscribeTracks(mediaTracks.map(track => ({
+      publisherID: pubId,
+      trackID: track.id,
+      kind: track.kind
+    })));
+    if (members.has(pubId) && subClient.pc.iceConnectionState !== 'failed' &&
+        subClient.pc.iceConnectionState !== 'disconnected') {
       member.statusEl.textContent = member.name || pubId;
     }
   } catch (err) {

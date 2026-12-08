@@ -1,8 +1,19 @@
 # Hami Media capability status
 
-**Reviewed:** 6 December 2026  
-**Reviewed main:** `5c6282ec15f74003d35832cfc9bd0730e92116a1`  
-**Exact-head CI:** [run 47557097787](https://github.com/kn33r0s3/hami-media/actions/runs/47557097787) — both jobs passed.
+**Reviewed:** 9 December 2026
+**Reviewed base HEAD:** `c0cb0b91160676894d4459c2f3c60a2b0f9f7bab` (local worktree contains restored changes on top).
+**Exact-head CI:** not run for this worktree. The previously recorded [run 47557097787](https://github.com/kn33r0s3/hami-media/actions/runs/47557097787) covered `5c6282ec15f74003d35832cfc9bd0730e92116a1` and is historical, not evidence for the current work.
+
+Local validation on an Apple M5 / macOS arm64 host with Go 1.27.4 passed
+`go vet ./...`, full Go tests, full Go race tests, production `go build`,
+46 browser SDK tests, and source-manifest checks. Browser E2E stopped at
+preflight because the configured Chrome executable was missing; no browser
+scenarios ran. No VM, remote-network, external load-generator, 5,000-viewer,
+or matched LiveKit run was performed. The latest focused run measured 5,000
+empty room identities with zero runtime creations and a 733,456-byte post-GC
+heap delta (~146.7 bytes/identity); a 100-router check measured 1/3 us p50/p95
+creation latency, 159,456-byte post-GC heap delta, and 0 ms cleanup. The owner
+approved a one-time sync exception without a fresh VM run; see [stop rules](./stop-rules.md).
 
 This matrix separates code presence from evidence maturity. A component may be implemented and unit-tested without being a working, remotely reachable or production-ready service.
 
@@ -20,15 +31,17 @@ This matrix separates code presence from evidence maturity. A component may be i
 | Area | Code status | Evidence status | Remaining truth |
 |---|---|---|---|
 | WebRTC SFU forwarding | IMPLEMENTED | TESTED_LOCAL | Local Pion and loopback tests exist. Remote browser delivery and matched WAN performance are not established. |
-| H.264 video / Opus audio | IMPLEMENTED | TESTED_LOCAL | This is the verified media profile. Do not imply broad VP8/VP9/AV1 support. |
+| H.264 video / Opus audio | IMPLEMENTED | TESTED_LOCAL | A loopback Pion test forwarded FFmpeg-generated H.264 NAL and Opus frame payloads byte-for-byte; it does not certify browser encoding/decoding or WAN behavior. Do not imply broad VP8/VP9/AV1 support. |
 | Room isolation and lifecycle | IMPLEMENTED | TESTED_LOCAL | Local browser and concurrency tests exist. Sustained remote noisy-neighbour capacity is unknown. |
+| 5,000 empty room identities | IMPLEMENTED | TESTED_LOCAL | Concurrent local create/list/lookup/stats/delete/reuse test passes with lazy Pion runtime allocation; the latest focused run observed 733,456 bytes post-GC heap delta and zero runtime creations. This does not establish 5,000 active media rooms. |
+| Encoded browser peer relay | NOT_IMPLEMENTED | BLOCKED | HamiDirectPeer uses `addTrack()` on a separate PeerConnection; no encoded-frame transform or cross-connection passthrough proof exists. Keep peer relay experimental and the SFU as the default media path. |
 | HMAC room/identity/role/expiry tokens | IMPLEMENTED | TESTED_LOCAL | Unit and local server tests exist. No pre-expiry revocation mechanism or external penetration test. |
 | SRTP replay protection | IMPLEMENTED | TESTED_LOCAL | ON in ordinary builds. Only the explicit test-only build tag disables it. |
 | NACK / packet recovery | IMPLEMENTED | TESTED_LOCAL | Local deterministic loss/recovery tests exist; real WAN loss and recovery quality remain unmeasured. |
 | TURN relay | IMPLEMENTED | TESTED_LOCAL | In-process relay tests exist. Public NAT and TURN/TLS operation are not remotely verified. |
 | Public ICE configuration | IMPLEMENTED | NOT TESTED_REMOTE | Advertised address and bounded UDP range are configurable; remote reachability is unverified. |
 | TLS termination / hardened public edge | NOT IMPLEMENTED in the media server | BLOCKED / external boundary required | Place signaling behind a separately configured HTTPS reverse proxy. Production deployment is not established. |
-| Browser client | IMPLEMENTED (experimental) | TESTED_LOCAL / partial | Not a supported, versioned SDK with a full browser matrix. |
+| Browser client | IMPLEMENTED (experimental) | TESTED_LOCAL / partial | Focused tests cover multi-track audio/video selection and rendition switching without dropping selected tracks; this worktree did not run browser E2E. It is not a supported, versioned SDK with a full browser matrix. |
 | Native iOS / Android / Flutter / React Native SDKs | NOT_IMPLEMENTED | NOT_IMPLEMENTED | No platform SDKs. |
 | Simulcast / RID selection | IMPLEMENTED (experimental) | TESTED_LOCAL | REMB-based H.264 path has deterministic tests; browser decode continuity and TWCC adaptation are not verified. |
 | WHIP handler | IMPLEMENTED (prototype) | TESTED_LOCAL handshake only | SDP handler exists, but it is not wired into the room router; no end-to-end WHIP media ingest. |
@@ -43,7 +56,7 @@ This matrix separates code presence from evidence maturity. A component may be i
 | Prometheus metrics / health | IMPLEMENTED | TESTED_LOCAL | Metrics and registered-dependency readiness code exist. This does not prove public reachability or SLOs. |
 | Systemd socket activation | IMPLEMENTED | TESTED_LOCAL | Deployment units exist; clean-machine deployment/upgrade/rollback evidence remains incomplete. |
 | Docker image / release pipeline | PARTIAL | NOT TESTED_PRODUCTION | Dockerfile exists; reproducible image build, digest pinning and production rollout are not proven by the current evidence. |
-| CI | IMPLEMENTED | TESTED_LOCAL / CI | Exact reviewed main commit passed both CI jobs, including full Go tests, race tests, fuzz smoke, browser SDK tests and loopback integration. |
+| CI | IMPLEMENTED | TESTED_LOCAL | The current local worktree passed vet, full Go tests, race tests, SDK tests, and source-manifest checks, but has not run in CI. The previously recorded exact-head CI for commit `5c6282ec15f74003d35832cfc9bd0730e92116a1` is historical. |
 | 20 publishers × 8,000 simulated viewers | IMPLEMENTED benchmark harness | TESTED_LOCAL | Six strict passes recorded on one Apple M5 loopback host; not remote viewers or an Internet capacity result. |
 | Physical Wi-Fi multicast/unicast comparison | IMPLEMENTED harness | BLOCKED | Requires dated owner approval and actual AP/receiver telemetry. No airtime advantage is claimed. |
 | Hami Core observer/discovery | IMPLEMENTED (experimental) | TESTED_LOCAL | Bounded source/host observation and experiments; not general autonomous scientific reasoning. |

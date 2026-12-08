@@ -110,10 +110,11 @@ budgets are exceeded. Their auto-capacity detector uses measured proof anchors;
 that recommendation is not a production deployment capacity guarantee.
 
 The browser-facing `serve` mode currently defaults to 100 process-wide
-publishers, 500 subscribers, and 1,024 rooms; per-room participant limits
-inherit the process limits unless configured. These are admission ceilings,
-not measured safe capacity. See [docs/configuration.md](docs/configuration.md)
-and [docs/capacity.md](docs/capacity.md).
+publishers, 500 subscribers, and 5,000 room identities; per-room participant
+limits inherit the process limits unless configured. Room media runtimes are
+created lazily. These are admission ceilings, not measured safe capacity, and
+the room-identity ceiling is not a claim about active media rooms. See
+[docs/configuration.md](docs/configuration.md) and [docs/capacity.md](docs/capacity.md).
 
 ## How to override limits
 

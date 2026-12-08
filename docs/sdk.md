@@ -93,19 +93,33 @@ const viewer = new HamiClient({
 
 const { members } = await viewer.getMembers();
 const member = members.find(item => item.id === publisherID);
-const videoTrack = member?.tracks.find(track => track.kind === 'video');
-if (!videoTrack) throw new Error('video track not found');
-await viewer.subscribe(member.id, videoTrack.id);
+if (!member) throw new Error('publisher is not active');
+const selectedTracks = member.tracks
+  .filter(track => track.kind === 'audio' || track.kind === 'video')
+  .map(track => ({
+    publisherID: member.id,
+    trackID: track.id,
+    kind: track.kind
+  }));
+if (!selectedTracks.some(track => track.kind === 'video')) {
+  throw new Error('publisher has no registered video track');
+}
+await viewer.subscribeTracks(selectedTracks);
 
 // Important: this posts /viewer/leave and closes the local PeerConnection.
 await viewer.leave();
 ```
 
 Each `HamiClient` owns one publishing or viewing PeerConnection. Use one
-client per active viewer subscription. Before changing feed items, call
-`leave()` on the prior client. `leave()` releases the server-side viewer
-subscription by default; pass `viewerLeavePath: false` only when a custom
-lifecycle owns server cleanup.
+client per active viewer subscription; a subscription may include multiple
+selected tracks from multiple publishers. `subscribeTracks()` is limited to
+16 unique tracks per connection and resolves omitted media kinds from the
+authenticated member list. Video tracks request the current rendition by
+default; audio remains unlayered. `switchLayer()` preserves the selected track
+set and changes video renditions without dropping its audio subscriptions.
+Before changing feed items, call `leave()` on the prior client. `leave()`
+releases the server-side viewer subscription by default; pass
+`viewerLeavePath: false` only when a custom lifecycle owns server cleanup.
 
 ## Other methods
 
@@ -113,11 +127,12 @@ lifecycle owns server cleanup.
 |---|---|
 | `publish(stream)` | Publish the tracks in a MediaStream. |
 | `subscribe(publisherID, trackID, options?)` | Subscribe to a published track. |
+| `subscribeTracks(tracks, options?)` | Subscribe to up to 16 selected tracks over one PeerConnection. Track `kind` is optional when member metadata is available. |
 | `getMembers(room?)` | List publishers and registered media tracks. |
 | `getPeers(room?)` | List authenticated peer identities and relay capability. |
 | `connectEvents(room?)` | Listen for publisher, chat and peer-signaling events via SSE. |
 | `sendChat(text)` | Send a room chat message. |
-| `switchLayer(layer)` | Leave and re-create a subscription for a selected RID. |
+| `switchLayer(layer)` | Re-create the selected track set at a video RID, preserving audio tracks. |
 | `replaceVideoTrack(track)` | Replace the publisher's outgoing video track. |
 | `muteAudio(muted)`, `muteVideo(muted)` | Toggle outgoing track enabled state. |
 | `shareScreen()`, `stopScreenShare()` | Replace the outgoing video track with/from display capture. |
@@ -130,7 +145,12 @@ lifecycle owns server cleanup.
 HamiDirectPeer opens separate browser-to-browser WebRTC connections using the
 room-scoped peer-signaling endpoint. Applications must provide an incoming
 offer authorization callback. The application, not the peer, decides whether
-to accept each request.
+to accept each request. Its `offer()` path adds `MediaStreamTrack`s to a new
+PeerConnection with `addTrack()`. The browser controls the media pipeline;
+this is not evidence of encoded-frame passthrough and may involve browser
+codec processing. No `RTCRtpScriptTransform` path or cross-PeerConnection
+encoded-payload test is implemented. Keep direct relay experimental and use
+the SFU as the managed media path.
 
 HamiLiveState transports bounded complete snapshots/replacements over an
 unordered, zero-retransmit DataChannel. It is for compact application state

@@ -1,26 +1,94 @@
 # Known limitations
 
-Status: reviewed 8 Dec 2026 against source snapshot `a8d94f5617a21d33fb2284a9f355cd721a1974ce` for test/runtime file ownership. The validation snapshot below retains its original date and is not a new CI claim.
+Status: reconciled 9 Dec 2026 against upstream HEAD
+`c0cb0b91160676894d4459c2f3c60a2b0f9f7bab` and the restored local changes.
+The validation snapshots below remain bound to their recorded source revisions
+and test runs; they are not new CI or VM claims.
 Every failing test and every disabled feature is listed here. If a
 limitation is not in this file, it is either fixed or it was missed
 — report the miss, do not assume it away.
 
-## Current local validation snapshot (2 Dec 2026)
+## Current local validation on c0cb0b9 (9 Dec 2026)
 
-On macOS arm64 with Go 1.27.4, `go test ./...`, `go test -race ./...`,
-and `go vet ./...` passed. The production browser E2E script also passed
-its S4–S11 and S13–S14 scenarios in headless Chromium using browser-generated
-audio/video sources, including two-room media, room isolation, and cleanup.
-Both rooms reported audio and video reception and zero queue drops in this
-short correctness run. This is local `TEST` evidence, not physical-device,
-remote-network, sustained-load, or capacity evidence.
+The restored worktree is based on `c0cb0b91160676894d4459c2f3c60a2b0f9f7bab`.
+On Apple M5 / macOS 26.6.2 arm64 (10 cores, 24 GiB RAM; Go 1.27.4,
+Node v26.8.1), `go vet ./...`, `go test -count=1 ./...`,
+`go test -race -count=1 ./...`, the 46 required browser SDK tests, build, and
+source-manifest generation/check passed.
+
+Focused checks passed: 5,000 empty room identities created zero media runtimes
+and measured 733,456 bytes post-GC heap delta (~146.7 bytes per identity).
+The 100-room router test measured p50/p95 creation latency 1/3 microseconds,
+159,456-byte post-GC heap delta, and 0 ms cleanup. Loopback H.264/Opus payload
+equality and ordinary-path audio-mixer isolation tests passed.
+
+The browser E2E binary built, but the harness stopped at preflight because its
+configured Chrome executable was absent; no browser scenario ran. No fresh VM,
+remote/TURN, external load-generator, 5,000-viewer, sustained capacity, or
+matched LiveKit run was performed. The owner approved a one-time main-sync
+exception to the fresh-VM prerequisite; see [stop rules](./stop-rules.md).
+This exception is not VM evidence and does not promote any capability status.
+
+## Local validation on 66b9b19 (9 Dec 2026)
+
+These results were collected on `66b9b191b5197ab20a7ff6a23bce8121c120d1ec`,
+before the latest upstream fast-forward. On an Apple M5 / macOS arm64 host
+(10 cores, 24 GiB RAM; Go 1.27.4),
+`go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`,
+`go build -trimpath`, all 46 required browser SDK tests, and source-manifest
+generation/check passed.
+
+Focused room and media checks passed. The 5,000-identity test created no media
+runtimes and measured a 743,344-byte post-GC heap delta (about 149 bytes per
+identity). The 100-room runtime test initialized and closed 100 room routers;
+it logged p50/p95 creation latency of 1/7 microseconds, a 159,392-byte
+post-GC heap delta, and 0 ms cleanup. The loopback Pion H.264/Opus payload
+equality test and the explicit audio-mixer-path isolation test passed.
+
+The browser E2E binary built, but the harness stopped at preflight because its
+configured Chrome executable was absent; no browser scenario ran. No VM,
+remote/TURN, external load-generator, 5,000-viewer, sustained capacity, or
+matched LiveKit run was performed. These results are local correctness and
+small-scale measurements only; they do not establish remote delivery or
+production capacity.
+
+## Pre-pull multi-track validation (9 Dec 2026)
+
+The browser SDK now preserves the complete selected audio/video track set
+when switching video renditions, and requests the current rendition for video
+tracks without assigning a video layer to audio. The SFU signaling handler
+marks every selected H.264 video track for keyframe recovery during a
+multi-track rendition switch. Focused SDK tests, server helper tests, the
+multi-track Pion signaling test, and the complete Go and required browser SDK
+test suites passed locally. This is not a browser E2E, remote-network,
+capacity, or LiveKit comparison result.
+
+## Historical local validation snapshot (8 Dec 2026)
+
+On an Apple M5 / macOS arm64 host with Go 1.27.4, `go vet ./...`,
+`go test -count=1 ./...`, and `go test -race -count=1 ./...` passed. All 45
+required browser SDK tests passed, and `go build -trimpath` succeeded. The
+current browser E2E attempt stopped at preflight because its configured Chrome
+executable was absent; no browser scenarios ran in this validation.
+`TestSFUPreservesEncodedH264AndOpusPayloads` passed over loopback Pion
+PeerConnections, and the 5,000-identity test passed three repeated runs. This
+is local `TESTED_LOCAL` evidence, not physical-device, remote-network,
+sustained-load, or capacity evidence.
+
+An earlier browser E2E run on 2 Dec passed its S4–S11 and S13–S14 scenarios in
+headless Chromium using browser-generated audio/video sources, including
+two-room media, room isolation, and cleanup. Both rooms reported audio and
+video reception and zero queue drops in that short correctness run. It remains
+local synthetic-browser evidence, not physical-device, remote-network,
+sustained-load, or capacity evidence.
 
 ## Historical verification snapshot (VM, 25 Nov 2026)
 
 The following failures describe that specific VM run, not the current test
 status. That environment blocked unconnected UDP sends, so six loopback ICE
-tests failed there with sent=0 and received=0. Use the current CI and local
-validation results for present status.
+tests failed there with sent=0 and received=0. Use the current local validation
+snapshot above for present status; no CI result for the current uncommitted
+worktree is available.
 
 Full suite: **150 pass, 6 fail** (`go test ./...`,
 `main.go` sha `9b253faf…`). All six fail for one reason: the VM
@@ -46,6 +114,17 @@ runners. They are sandbox failures, not code failures.
   (`readH264Frames`) — job 2.9, confirmed bug, fix owed.
 - **H.264 only** — VP8/VP9/AV1 neither tested nor listed as
   supported (job 6.9).
+- **Encoded media evidence is loopback-only.** A new Pion test sends actual
+  FFmpeg-generated H.264 NAL and Opus frame payloads through publisher-to-SFU-
+  to-viewer PeerConnections and verifies byte-for-byte payload equality.
+  RTP headers are allowed to change. This does not certify browser hardware
+  encoding, decoding quality, WAN behavior, or a zero-decode peer relay.
+- **Peer relay encoded-frame passthrough is unproven.** `HamiDirectPeer.offer()`
+  uses `RTCPeerConnection.addTrack()` on a separate connection. The repository
+  has no encoded-frame transform implementation or real browser test proving
+  receive-to-send passthrough across two PeerConnections. Peer-assisted media
+  remains experimental; do not claim zero relay-side codec processing or
+  silently substitute it for the SFU.
 - **Adaptive RID switching is not end-to-end certified.** The current
   implementation consumes receiver REMB, applies per-subscription
   hysteresis, and switches recognized H.264 RID sources at IDR boundaries.
@@ -66,16 +145,16 @@ runners. They are sandbox failures, not code failures.
   a WAN or browser measurement, but it does not support enabling shards as a
   slow-viewer performance improvement.
 - **Multi-room verification is incomplete.** The server now has a room
-  registry and distinct per-room media runtimes, room-scoped tokens, and
+  registry and distinct per-room media runtimes, allocated lazily on first
+  acquisition, room-scoped tokens, and
   process/per-room publisher and subscriber admission limits. An empty-room
   runtime smoke test created and cleaned up 1, 10, and 100 rooms in one
   process; it had zero participants and carried no media, so it is not a
-  capacity result. In the recorded run, 100 room runtimes took 1 ms
-  cumulatively to create, with 2 us p50 / 6 us p95 create latency and a
-  174,416-byte post-GC Go heap delta; cleanup took under 1 ms. The raw output is
-  `test/multiroom_scale_results.txt`, produced by
-  `go test -run '^TestRoomRuntimeScaleThrough100Rooms$' -count=1 -v .`
-  in an isolated copy with the current room sources overlaid.
+  capacity result. In the current local rerun, 100 empty Pion routers took 2 ms
+  cumulatively to create, with 2 us p50 / 8 us p95 create latency and a
+  190,936-byte post-GC Go heap delta; cleanup took 0 ms. The raw output in
+  `test/multiroom_scale_results.txt` includes this rerun. Reproduce it with
+  `go test -run '^TestRoomRuntimeScaleThrough100Rooms$' -count=1 -v .`.
   A two-room headless-browser test passed with synthetic audio/video sources:
   the default room carried two publishers and four media subscriptions, while
   the isolated room carried one publisher and two media subscriptions. Both
@@ -107,8 +186,18 @@ runners. They are sandbox failures, not code failures.
   The browser tests use generated media, not physical devices. Sustained,
   production-signaling, and remote-network noisy-neighbor behavior remain
   unverified. The short queue-pressure test does not measure CPU utilization,
-  process RSS, throughput, or matched old-vs-new performance. `-max-rooms`
-  remains a software ceiling, not a measured safe capacity.
+  process RSS, throughput, or matched old-vs-new performance. The current
+  local test also created 5,000 empty room identities concurrently, verified
+  lookup, per-room participant isolation, stats snapshots, concurrent deletion,
+  and identity reuse, and confirmed that neither creation nor stats snapshots
+  initialize any Pion runtime. Across three repeated runs on macOS arm64 with
+  Go 1.27.4, post-GC heap delta was 2,668,528–2,704,856 bytes
+  (~534–541 bytes per room identity). This measures empty registry entries
+  only: it is not 5,000 active
+  rooms, a process RSS/CPU measurement, or an active-media capacity result. The
+  100-room runtime smoke test now explicitly initializes one empty Pion runtime
+  per room.
+  `-max-rooms` remains a software ceiling, not a measured safe capacity.
 - **No independent track, subscription, or bandwidth admission limits.**
   Existing per-subscription queues are bounded, but ingress/egress
   bandwidth, socket/file-descriptor pressure, and per-room CPU/memory

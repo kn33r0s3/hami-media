@@ -81,12 +81,12 @@ func TestClusterCInputLimits(t *testing.T) {
 		t.Fatal("9 tracks accepted")
 	}
 	if err := validateRoomsPerNode(maxRoomsPerNode - 1); err != nil {
-		t.Fatalf("1023 rooms rejected: %v", err)
+		t.Fatalf("%d rooms rejected: %v", maxRoomsPerNode-1, err)
 	}
 	if err := validateRoomsPerNode(maxRoomsPerNode); err == nil {
-		t.Fatal("1024th room accepted past the node limit")
+		t.Fatalf("room count %d accepted past the node limit", maxRoomsPerNode)
 	}
-	t.Logf("8.4 limits: SDP 64KiB, candidates 64, tracks/participant 8, rooms/node 1024 — each exceed-test passes")
+	t.Logf("8.4 limits: SDP 64KiB, candidates 64, tracks/participant 8, rooms/node %d — each exceed-test passes", maxRoomsPerNode)
 }
 
 // 8.5: join + signaling rate limits per IP and per account.

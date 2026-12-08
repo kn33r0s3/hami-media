@@ -137,6 +137,36 @@ Subscribe to a publisher's tracks. Requires a subscribe token.
 optional unique connection ID used when one viewer subscribes to multiple
 publishers; older clients may omit it.
 
+For multiple tracks or publishers, send `keys` instead of `key`. The server
+uses one PeerConnection and one viewer lifecycle for the complete set. Keys
+are ordered to match the viewer's receive transceivers. The browser SDK
+requests its current rendition for each video track and leaves audio tracks
+unlayered; `switchLayer` rebuilds the same selected track set at the requested
+video rendition:
+```json
+{
+  "room_id": "team-a",
+  "viewer_id": "viewer-1",
+  "subscriber_id": "viewer-1-pk",
+  "keys": [
+    {"publisher_id": "host-1", "track_id": "video-track", "layer": "top"},
+    {"publisher_id": "host-1", "track_id": "audio-track"},
+    {"publisher_id": "host-2", "track_id": "video-track", "layer": "top"},
+    {"publisher_id": "host-2", "track_id": "audio-track"}
+  ],
+  "offer": "<SDP offer string>",
+  "token": "<HMAC subscribe token>"
+}
+```
+`keys` is bounded to 16 entries. Duplicate track keys are ignored. The legacy
+single `key` field remains supported for existing SDK and integration clients.
+Direct protocol clients must create one receive transceiver per unique key in
+the same order and with the corresponding audio/video kind; the answer's media
+sections follow that request order. The browser SDK can resolve omitted kinds
+from the authenticated room member list. When switching rendition, the SDK
+preserves every selected track; audio remains subscribed and is not assigned a
+video layer.
+
 **Response (200):**
 ```json
 {
@@ -358,8 +388,9 @@ latency percentiles or establish sustained media capacity by themselves.
   individual SDP/chat fields have stricter limits.
 - Chat messages are capped at 300 characters and rate-limited at
   10 messages/minute per IP.
-- The admin API supports room create/list/delete and participant kick/mute/
-  permission operations when the admin key is configured.
+- The production admin API supports room create/list/delete when the admin
+  key is configured. Participant kick/mute/permission controls and webhooks
+  are not exposed by the live admin handler.
 - Direct peer signaling is implemented; it is a rendezvous/control path, not
   an SFU subscription or a production relay-tree orchestration service.
 

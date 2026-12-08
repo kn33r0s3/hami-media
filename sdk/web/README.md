@@ -91,6 +91,12 @@ Use one `HamiClient` per active SFU subscription and a unique
 `subscriberID` for each one. Close feed subscriptions when the item scrolls
 off-screen.
 
+For a layout that needs multiple audio/video tracks, use
+`subscribeTracks([{ publisherID, trackID, kind }, ...])` on one client. It
+supports up to 16 unique tracks; omit `kind` only when the SDK can resolve it
+from `getMembers()`. Video tracks use the current rendition preference, audio
+tracks remain unlayered, and `switchLayer()` preserves the selected track set.
+
 ## Direct peer and relay helpers (experimental)
 
 `HamiDirectPeer` sets up a separate browser-to-browser WebRTC connection.
@@ -116,6 +122,12 @@ Incoming offers are denied unless the application supplies an authorization
 callback. The publisher or relay role can initiate offers; a subscribe-capable
 participant can answer after application approval. Use short-lived tokens and
 never approve arbitrary incoming offers.
+
+The direct offer path adds `MediaStreamTrack`s to a separate PeerConnection
+with `addTrack()`. The browser controls its media pipeline; this does not prove
+encoded-frame passthrough and may involve codec processing. No
+`RTCRtpScriptTransform` implementation or cross-PeerConnection passthrough
+test is provided. Do not treat this helper as a zero-processing relay.
 
 `HamiPeerTree.planFanout(peers, rootID, maxChildren)` is a deterministic
 topology-planning helper. It does not establish peer connections, authenticate

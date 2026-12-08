@@ -352,6 +352,7 @@ func testSFUHTTPServerWithLimits(t *testing.T, limits capacityLimits) (*httptest
 	m := http.NewServeMux()
 	m.HandleFunc("/publisher", server.handlePublisher("test-bearer"))
 	m.HandleFunc("/viewer", server.handleViewer("test-bearer"))
+	m.HandleFunc("/cleanup", server.handleCleanup("test-bearer"))
 	httpServer := httptest.NewServer(m)
 	t.Cleanup(httpServer.Close)
 	return httpServer, verifier

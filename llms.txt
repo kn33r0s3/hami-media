@@ -51,7 +51,8 @@
 - The npm package is browser JavaScript/TypeScript; native mobile SDKs are not
   implemented.
 - Default serve admission ceilings: 100 publishers, 500 subscribers, and
-  1,024 rooms per process. These are software limits, not measured safe capacity.
+  5,000 room identities per process. Room media runtimes are lazy; the room
+  identity limit is not a measured active-room capacity guarantee.
 - Publisher/subscriber limits are shared process-wide across rooms.
 - No production cross-host media data plane is implemented.
 - Public ICE/NAT/TURN, mobile WebView, sustained capacity, and direct peer-tree

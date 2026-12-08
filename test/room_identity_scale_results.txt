@@ -1,0 +1,18 @@
+Base HEAD: f22459558af59cba1700884420c2b5679a28389a
+Host: macOS 26.6.2 arm64; Apple M5, 10 cores, 24 GiB RAM; Go 1.27.4
+Command: go test . -run ^TestRoomManagerStores5000LazyRoomIdentities$ -count=3 -v
+b1f52435210efe12d07fc5b57a79460664e929cfbfd328d094ebd23583a972cc  limits.go
+d84c826bed0df789f300692bbfb7f880ffca5ed785793b7e37c3fcc9ba0afafd  rooms.go
+b9173ede13dc4916ca76c922e1df3917e2b22be52297607b0d3989c8ded00435  room_runtime.go
+89bac08871280de1892994dbfc5806a97437350a98401d6fcb08328fb92e47a4  room_capacity_test.go
+=== RUN   TestRoomManagerStores5000LazyRoomIdentities
+    room_capacity_test.go:92: ROOM_IDENTITIES rooms=5000 runtime_creations=0 heap_delta_after_gc_bytes=2704856 heap_bytes_per_room=541.0
+--- PASS: TestRoomManagerStores5000LazyRoomIdentities (0.02s)
+=== RUN   TestRoomManagerStores5000LazyRoomIdentities
+    room_capacity_test.go:92: ROOM_IDENTITIES rooms=5000 runtime_creations=0 heap_delta_after_gc_bytes=2669056 heap_bytes_per_room=533.8
+--- PASS: TestRoomManagerStores5000LazyRoomIdentities (0.02s)
+=== RUN   TestRoomManagerStores5000LazyRoomIdentities
+    room_capacity_test.go:92: ROOM_IDENTITIES rooms=5000 runtime_creations=0 heap_delta_after_gc_bytes=2668528 heap_bytes_per_room=533.7
+--- PASS: TestRoomManagerStores5000LazyRoomIdentities (0.02s)
+PASS
+ok  	github.com/kn33r0s3/hami-media	0.480s

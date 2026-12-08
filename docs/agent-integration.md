@@ -13,12 +13,14 @@ video, live events, group calls, creator feeds, watch rooms, and other apps.
 | Persistent product rooms, audience lists, feed ranking and business metadata | Application backend |
 | Signed media credentials and room/role verification | Hami-media, called by trusted backend |
 | WebRTC publishing, subscriptions, tracks, RTP routing and media cleanup | Hami-media |
-| Hami room creation/deletion and operational moderation endpoints | Hami admin API, called by trusted backend |
+| Hami room creation/deletion | Hami admin API, called by trusted backend |
 | Gifts, likes, comments, product chat policy, moderation workflow, billing | Application |
 
 A Hami room is a media-isolation boundary. It is not a user account, tenant
 database, or persistent membership list. The application must still check
 whether the signed-in user is allowed to enter before issuing a Hami token.
+The current production admin HTTP API supports room create/list/delete; it
+does not expose participant kick/mute/permission controls or webhooks.
 
 ## 2. Recommended room model
 
@@ -196,6 +198,9 @@ Use one HamiClient per active subscription. For a scrolling feed, leave
 the old subscription before subscribing to the next visible publisher. For
 multi-view layouts, use a distinct subscriberID per active subscription
 and enforce your own product-level concurrent-view policy in the backend.
+When one layout needs several audio/video tracks, use `subscribeTracks()` to
+request up to 16 selected tracks over one PeerConnection; `switchLayer()`
+preserves that set and changes video renditions without dropping audio.
 
 ## 7. Events, chat and direct peers
 
@@ -216,6 +221,10 @@ carries media through TURN. The current relay-tree demo is experimental:
 assignments are client-coordinated, not server-enforced, and disconnect repair
 and upload admission are not production-ready. Keep the normal SFU path as
 the supported baseline.
+The direct helper uses `addTrack()` on a separate PeerConnection; this does not
+prove encoded-frame passthrough across connections. Do not claim that a relay
+avoids browser codec processing until a real cross-connection encoded-frame
+test passes.
 
 HamiLiveState is for small, complete application states such as avatar poses,
 cursor positions, scene transforms and metadata. It is not a video codec and
@@ -224,11 +233,13 @@ bounded fanout but does not create connections or enforce topology itself.
 
 ## 8. Room scale and deployment constraints
 
-The serve defaults are 100 publishers, 500 subscribers, and 1,024 rooms per
-process. The room count is a software ceiling. Publisher and subscriber limits
-are shared across all rooms in that process; optional per-room ceilings can
-only make individual rooms more restrictive. They are admission controls, not
-proof that all ceilings can be reached simultaneously or safely.
+The serve defaults are 100 publishers, 500 subscribers, and 5,000 room
+identities per process. Room media runtimes are created lazily when first
+acquired; the room identity limit does not certify 5,000 active media rooms.
+Publisher and subscriber limits are shared across all rooms in that process;
+optional per-room ceilings can only make individual rooms more restrictive.
+They are admission controls, not proof that all ceilings can be reached
+simultaneously or safely.
 
 There is no production cross-host media data plane. Do not deploy a multi-node
 fleet expecting a live PeerConnection or room media session to migrate between

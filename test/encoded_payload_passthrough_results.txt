@@ -1,0 +1,12 @@
+Base HEAD: f22459558af59cba1700884420c2b5679a28389a
+Host: macOS 26.6.2 arm64; Apple M5, 10 cores, 24 GiB RAM; Go 1.27.4
+Command: go test . -run ^TestSFUPreservesEncodedH264AndOpusPayloads$ -count=1 -v
+f8ecd85679f2ad31b18b6b48cc0330373071c6e0452342fd1e00b330f6dcb676  main.go
+d1e7b34a2f4220459f720657cb4c8f62c4cc5367392fa594459c9f72d5b08c75  encoded_payload_passthrough_test.go
+=== RUN   TestSFUPreservesEncodedH264AndOpusPayloads
+hami SFU egress shards: count=0
+2026/12/08 23:43:05 OnTrack publisher=publisher-encoded kind=video id=video-h264 streamID=publisher-encoded
+2026/12/08 23:43:05 OnTrack publisher=publisher-encoded kind=audio id=audio-opus streamID=publisher-encoded
+--- PASS: TestSFUPreservesEncodedH264AndOpusPayloads (0.05s)
+PASS
+ok  	github.com/kn33r0s3/hami-media	0.479s

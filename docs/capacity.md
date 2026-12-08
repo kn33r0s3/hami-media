@@ -144,6 +144,21 @@ Strict scoring: every frame must arrive, and the p99 delivered-frame latency mus
 
 ## What is not measured yet
 
+- **Room identity availability is distinct from active media capacity.** A
+  local test created 5,000 empty room identities concurrently, verified lookup,
+  isolation, stats snapshots, concurrent deletion, and identity reuse, and
+  observed zero Pion runtime creations. Across three repeated runs on the local
+  macOS arm64 / Go 1.27.4 host, post-GC heap delta was 2,668,528–2,704,856 bytes
+  (~534–541 bytes per identity) on the earlier room model. Focused runs after
+  upstream's test-only model separation measured 743,344 bytes on the previous
+  base and 733,456 bytes (~146.7 bytes per identity) on the current reconciled
+  worktree, each with zero runtime creations. This is an empty-registry heap
+  observation, not an RSS, CPU, or active-room capacity guarantee. A separate
+  short test initialized 100 room routers with no participants; the latest run
+  measured p50/p95 creation latency of 1/3 microseconds, 159,456-byte post-GC
+  heap delta, and 0 ms cleanup. It is not a sustained media or safe-capacity
+  result. Each room's media runtime is created on first acquisition; multi-room
+  media capacity remains unmeasured.
 - Viewers on real networks instead of loopback. All big runs so far are loopback on one Mac.
 - A second machine. The 20 x 10,000 wall is a one-machine loopback wall. It says nothing about two machines.
 - The 10 x 6,000 run. See the placeholder above.

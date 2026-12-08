@@ -7,6 +7,11 @@
 
 This is the one whole-repository architecture atlas, divided into linked Markdown chapters for navigation. Read it with the [master track](../MASTER-TRACK.md), which is the only execution roadmap. The atlas describes the source/repository inventory at the pinned commit, including the SFU, room/control lifecycles, feedback/recovery, proof system, packaged browser SDK, direct-peer/LiveState path, Hami Core, prototypes, declarations, tests, scripts, deployment assets, documentation, and evidence. It maps actual repository contents; it does not claim every prototype is production-wired or paraphrase every source statement.
 
+**Selected ownership corrections (9 December 2026):** Chapters 1, 2, 4 and 5
+were reconciled against main commit
+`c0cb0b91160676894d4459c2f3c60a2b0f9f7bab` and the restored local work.
+Other chapters remain an inventory of the original pinned snapshot.
+
 ## Chapters
 
 1. [System context, repository topology, startup and room ownership](01-system-process-room.md)

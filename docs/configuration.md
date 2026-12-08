@@ -53,7 +53,7 @@ The server process is started by the harness, not by hand. It inherits its liste
 | `-auto-capacity` | true | Detect the device at startup and use it for the default limits. If CPU/RAM detection fails, use a 1-publisher / 1-viewer starter cap rather than assuming a high-end machine. `false` uses the highest measured anchor instead. |
 | `-max-publishers` | 0 | Maximum concurrent publishers. 0 means use the auto-detected limit. An explicit number is never lowered. An explicit 0 means unlimited. |
 | `-max-subscribers` | 0 | Maximum concurrent viewers. Same rules as `-max-publishers`. |
-| `-max-rooms` | 1024 | Maximum concurrently managed rooms (software ceiling, not a measured scale guarantee). |
+| `-max-rooms` | 5000 | Maximum concurrently managed room identities (software ceiling, not a measured scale guarantee). |
 | `-max-room-publishers` | 0 | Per-room publisher limit; 0 inherits the process limit. |
 | `-max-room-subscribers` | 0 | Per-room subscriber limit; 0 inherits the process limit. |
 | `-max-heap-bytes` | derived | M7-H service mode derives a heap guard from its viewer limit. An explicit value overrides it; 0 disables the heap guard. |
@@ -94,7 +94,7 @@ experimental direct-peer path.
 | `-serve-public-ip` | — | Explicit public ICE candidate address (IPv4 or IPv6); equivalent to `HAMI_SFU_ICE_PUBLIC_IP`. Configure the matching UDP port range and firewall separately. |
 | `-max-publishers` | 100 | Process-wide publisher admission cap. |
 | `-max-subscribers` | 500 | Process-wide subscriber admission cap. |
-| `-max-rooms` | 1024 | Maximum room count. This is a software ceiling, not a measured safe capacity. |
+| `-max-rooms` | 5000 | Maximum room identity count. This is a software ceiling, not a measured safe capacity or active-media-room guarantee. |
 | `-max-room-publishers` | inherit | Optional per-room publisher cap. |
 | `-max-room-subscribers` | inherit | Optional per-room subscriber cap. |
 

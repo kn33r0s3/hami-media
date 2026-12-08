@@ -208,9 +208,18 @@ func TestRoomRuntimeScaleThrough100Rooms(t *testing.T) {
 	targets := map[int]bool{1: true, 10: true, 100: true}
 	for count := 1; count <= 100; count++ {
 		createStarted := time.Now()
-		if _, err := server.rooms.createRoom(fmt.Sprintf("room-%03d", count), "H264", cfg); err != nil {
+		room, err := server.rooms.createRoom(fmt.Sprintf("room-%03d", count), "H264", cfg)
+		if err != nil {
 			t.Fatalf("create room %d: %v", count, err)
 		}
+		roomRuntime, release, err := room.acquireRuntime()
+		if err != nil {
+			t.Fatalf("initialize room runtime %d: %v", count, err)
+		}
+		if roomRuntime.router == nil {
+			t.Fatalf("room runtime %d has no SFU router", count)
+		}
+		release()
 		creationLatencies = append(creationLatencies, time.Since(createStarted))
 		if !targets[count] {
 			continue
@@ -223,8 +232,8 @@ func TestRoomRuntimeScaleThrough100Rooms(t *testing.T) {
 		p50 := ordered[(len(ordered)*50+99)/100-1]
 		p95 := ordered[(len(ordered)*95+99)/100-1]
 		stats := server.statsSnapshot()
-		if stats.RoomCount != count {
-			t.Fatalf("active rooms at scale point %d = %d", count, stats.RoomCount)
+		if stats.RoomCount != count || len(stats.Rooms) != count {
+			t.Fatalf("active room stats at scale point %d = %d rooms/%d entries", count, stats.RoomCount, len(stats.Rooms))
 		}
 		heapDelta := int64(current.HeapAlloc) - int64(baseline.HeapAlloc)
 		t.Logf("ROOM_SCALE rooms=%d participants=0 elapsed_ms=%d create_p50_us=%d create_p95_us=%d heap_delta_after_gc_bytes=%d",

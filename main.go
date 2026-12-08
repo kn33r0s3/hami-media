@@ -1269,7 +1269,7 @@ func main() {
 	autoCapacity := flag.Bool("auto-capacity", true, "detect device capability at startup and use it for the default -max-publishers / -max-subscribers limits")
 	maxPublishers := flag.Int("max-publishers", 0, "maximum concurrent publishers for the m7h-sfu server; 0 means use the auto-detected limit (or the highest measured anchor when -auto-capacity=false); an explicit 0 means unlimited")
 	maxSubscribers := flag.Int("max-subscribers", 0, "maximum concurrent subscribers (viewers) for the m7h-sfu server; 0 means use the auto-detected limit (or the highest measured anchor when -auto-capacity=false); an explicit 0 means unlimited")
-	maxRooms := flag.Int("max-rooms", maxRoomsPerNode, "maximum concurrently managed rooms for the SFU process (1-1024)")
+	maxRooms := flag.Int("max-rooms", maxRoomsPerNode, "maximum concurrently managed rooms for the SFU process (1-5000 room identities)")
 	maxRoomPublishers := flag.Int("max-room-publishers", 0, "maximum publishers per room; 0 inherits the process publisher limit")
 	maxRoomSubscribers := flag.Int("max-room-subscribers", 0, "maximum subscribers per room; 0 inherits the process subscriber limit")
 	flag.Parse()
@@ -4212,8 +4212,8 @@ func (server *m7hRemoteSFUServer) publisherReceiveStatsSnapshot() []*m7hPublishe
 		if !exists {
 			continue
 		}
-		runtime, release, err := room.acquireRuntime()
-		if err != nil {
+		runtime, release, acquired := room.acquireExistingRuntime()
+		if !acquired {
 			continue
 		}
 		runtime.router.mu.RLock()
@@ -6502,6 +6502,7 @@ type viewerEndpoint struct {
 	id               string
 	viewerID         string
 	key              sfuTrackKey
+	keys             []sfuTrackKey
 	client           *webrtc.PeerConnection
 	capture          *sfuViewerCapture
 	recorder         *LatencyRecorder
@@ -7380,13 +7381,14 @@ type m7hRemoteSDPRequest struct {
 }
 
 type m7hRemoteViewerRequest struct {
-	RoomID                  string      `json:"room_id,omitempty"`
-	ViewerID                string      `json:"viewer_id"`
-	SubscriberID            string      `json:"subscriber_id,omitempty"`
-	Key                     sfuTrackKey `json:"key"`
-	Offer                   string      `json:"offer"`
-	Switching               bool        `json:"switching,omitempty"`
-	CheckUnauthorizedAccess bool        `json:"check_unauthorized_access"`
+	RoomID                  string        `json:"room_id,omitempty"`
+	ViewerID                string        `json:"viewer_id"`
+	SubscriberID            string        `json:"subscriber_id,omitempty"`
+	Key                     sfuTrackKey   `json:"key"`
+	Keys                    []sfuTrackKey `json:"keys,omitempty"`
+	Offer                   string        `json:"offer"`
+	Switching               bool          `json:"switching,omitempty"`
+	CheckUnauthorizedAccess bool          `json:"check_unauthorized_access"`
 	// Part 3: HMAC token granting the subscribe role in the SFU room.
 	Token string `json:"token,omitempty"`
 }
@@ -7405,6 +7407,37 @@ func (request m7hRemoteViewerRequest) subscriberID() string {
 		return id
 	}
 	return strings.TrimSpace(request.ViewerID)
+}
+
+const maxM7HRemoteViewerKeys = 16
+
+func (request m7hRemoteViewerRequest) trackKeys() ([]sfuTrackKey, error) {
+	keys := request.Keys
+	if len(keys) == 0 {
+		keys = []sfuTrackKey{request.Key}
+	}
+	if len(keys) > maxM7HRemoteViewerKeys {
+		return nil, fmt.Errorf("keys is limited to %d tracks", maxM7HRemoteViewerKeys)
+	}
+	normalized := make([]sfuTrackKey, 0, len(keys))
+	seen := make(map[sfuTrackKey]struct{}, len(keys))
+	for _, key := range keys {
+		key.PublisherID = strings.TrimSpace(key.PublisherID)
+		key.TrackID = strings.TrimSpace(key.TrackID)
+		key.Layer = strings.TrimSpace(key.Layer)
+		if key.PublisherID == "" || key.TrackID == "" {
+			return nil, errors.New("each key requires publisher_id and track_id")
+		}
+		if _, duplicate := seen[key]; duplicate {
+			continue
+		}
+		seen[key] = struct{}{}
+		normalized = append(normalized, key)
+	}
+	if len(normalized) == 0 {
+		return nil, errors.New("at least one track key is required")
+	}
+	return normalized, nil
 }
 
 type m7hRemoteSDPResponse struct {
@@ -8891,8 +8924,6 @@ type m7hRemoteSFUServer struct {
 	roomID          string
 	parent          *m7hRemoteSFUServer
 	admission       *sfuProcessAdmission
-	onRoomCreated   func(string)
-	onRoomClosed    func(string)
 	endpointLocksMu sync.Mutex
 	endpointLocks   map[string]*endpointOperationLock
 	stateOps        sync.RWMutex
@@ -9360,9 +9391,13 @@ func (server *m7hRemoteSFUServer) handleViewer(token string) http.HandlerFunc {
 		}
 		subscriberID := request.subscriberID()
 		viewerID = subscriberID
-		if strings.TrimSpace(request.ViewerID) == "" || subscriberID == "" || request.Key.PublisherID == "" ||
-			request.Key.TrackID == "" || request.Offer == "" {
-			writeM7HJSONError(w, http.StatusBadRequest, errors.New("viewer, track identity, and SDP offer are required"))
+		requestKeys, err := request.trackKeys()
+		if err != nil {
+			writeM7HJSONError(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(request.ViewerID) == "" || subscriberID == "" || request.Offer == "" {
+			writeM7HJSONError(w, http.StatusBadRequest, errors.New("viewer, key or keys, and SDP offer are required"))
 			return
 		}
 		// Part 3: a subscribe token is required; without a valid one
@@ -9381,19 +9416,36 @@ func (server *m7hRemoteSFUServer) handleViewer(token string) http.HandlerFunc {
 		unlockEndpoint := server.lockEndpoint("viewer", subscriberID)
 		defer unlockEndpoint()
 		setPhase("wait-tracks")
-		selectedKey, renditionDecision, err := server.router.waitForPreferredRendition(r.Context(), request.Key)
-		if err != nil {
-			writeM7HJSONError(w, http.StatusRequestTimeout, err)
-			return
+		selectedKeys := make([]sfuTrackKey, 0, len(requestKeys))
+		var renditionDecision *hamicore.VideoRenditionSelection
+		for _, key := range requestKeys {
+			selectedKey, decision, waitErr := server.router.waitForPreferredRendition(r.Context(), key)
+			if waitErr != nil {
+				writeM7HJSONError(w, http.StatusRequestTimeout, waitErr)
+				return
+			}
+			selectedKeys = append(selectedKeys, selectedKey)
+			if decision != nil {
+				renditionDecision = decision
+			}
 		}
-		request.Key = selectedKey
+		request.Key = selectedKeys[0]
 		setPhase("lookup-publisher")
 		server.mu.RLock()
-		publisher, exists := server.publishers[request.Key.PublisherID]
+		publisher, exists := server.publishers[selectedKeys[0].PublisherID]
 		server.mu.RUnlock()
 		if !exists {
-			writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("publisher %s is not registered", request.Key.PublisherID))
+			writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("publisher %s is not registered", selectedKeys[0].PublisherID))
 			return
+		}
+		for _, key := range selectedKeys {
+			server.mu.RLock()
+			_, exists = server.publishers[key.PublisherID]
+			server.mu.RUnlock()
+			if !exists {
+				writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("publisher %s is not registered", key.PublisherID))
+				return
+			}
 		}
 		setPhase("create-peer")
 		var routerSocketConn *packetReadCountingConn
@@ -9443,23 +9495,40 @@ func (server *m7hRemoteSFUServer) handleViewer(token string) http.HandlerFunc {
 		}
 		unauthorizedDenied := false
 		if request.CheckUnauthorizedAccess {
-			if err := server.router.subscribe(subscriberID, request.Key); !errors.Is(err, errSFUUnauthorized) {
-				_ = server.router.removeViewer(subscriberID)
-				writeM7HJSONError(w, http.StatusInternalServerError,
-					fmt.Errorf("unauthorized subscription was not denied: %v", err))
-				return
+			for _, key := range selectedKeys {
+				if err := server.router.subscribe(subscriberID, key); !errors.Is(err, errSFUUnauthorized) {
+					_ = server.router.removeViewer(subscriberID)
+					writeM7HJSONError(w, http.StatusInternalServerError,
+						fmt.Errorf("unauthorized subscription was not denied for track %s: %v", key.TrackID, err))
+					return
+				}
 			}
 			unauthorizedDenied = true
 		}
-		if err := server.router.authorizeSubscription(subscriberID, request.Key); err != nil {
-			_ = server.router.removeViewer(subscriberID)
-			writeM7HJSONError(w, http.StatusInternalServerError, err)
-			return
+		for _, key := range selectedKeys {
+			if err := server.router.authorizeSubscription(subscriberID, key); err != nil {
+				_ = server.router.removeViewer(subscriberID)
+				writeM7HJSONError(w, http.StatusInternalServerError, err)
+				return
+			}
 		}
-		if err := server.router.subscribe(subscriberID, request.Key); err != nil {
+		subscribedKeys := make([]sfuTrackKey, 0, len(selectedKeys))
+		for _, key := range selectedKeys {
+			if err := server.router.subscribe(subscriberID, key); err != nil {
+				for _, subscribed := range subscribedKeys {
+					_ = server.router.unsubscribe(subscriberID, subscribed)
+				}
+				_ = server.router.removeViewer(subscriberID)
+				writeM7HJSONError(w, http.StatusInternalServerError, err)
+				return
+			}
+			subscribedKeys = append(subscribedKeys, key)
+		}
+		cleanupSubscriptions := func() {
+			for _, key := range subscribedKeys {
+				_ = server.router.unsubscribe(subscriberID, key)
+			}
 			_ = server.router.removeViewer(subscriberID)
-			writeM7HJSONError(w, http.StatusInternalServerError, err)
-			return
 		}
 		if request.Switching {
 			server.router.mu.RLock()
@@ -9480,16 +9549,14 @@ func (server *m7hRemoteSFUServer) handleViewer(token string) http.HandlerFunc {
 		setPhase("answer-gather")
 		answer, err := answerM7HRemoteOffer(r.Context(), serverPeer, request.Offer)
 		if err != nil {
-			_ = server.router.unsubscribe(subscriberID, request.Key)
-			_ = server.router.removeViewer(subscriberID)
+			cleanupSubscriptions()
 			writeM7HJSONError(w, http.StatusBadRequest, err)
 			return
 		}
 		server.mu.Lock()
 		if _, exists := server.viewers[subscriberID]; exists {
 			server.mu.Unlock()
-			_ = server.router.unsubscribe(subscriberID, request.Key)
-			_ = server.router.removeViewer(subscriberID)
+			cleanupSubscriptions()
 			writeM7HJSONError(w, http.StatusConflict, fmt.Errorf("viewer %q already exists", subscriberID))
 			return
 		}
@@ -9499,21 +9566,20 @@ func (server *m7hRemoteSFUServer) handleViewer(token string) http.HandlerFunc {
 		// already-exists branch.
 		if server.subscriberLimitReached() {
 			server.mu.Unlock()
-			_ = server.router.unsubscribe(subscriberID, request.Key)
-			_ = server.router.removeViewer(subscriberID)
+			cleanupSubscriptions()
 			writeM7HJSONError(w, http.StatusServiceUnavailable, fmt.Errorf("subscriber limit reached: max %d subscribers", server.maxSubscribers))
 			return
 		}
 		if !server.admission.reserveSubscriber() {
 			server.mu.Unlock()
-			_ = server.router.unsubscribe(subscriberID, request.Key)
-			_ = server.router.removeViewer(subscriberID)
+			cleanupSubscriptions()
 			writeM7HJSONError(w, http.StatusServiceUnavailable, errors.New("process subscriber limit reached"))
 			return
 		}
 		server.viewers[subscriberID] = viewerEndpoint{
 			id:               subscriberID,
 			key:              request.Key,
+			keys:             append([]sfuTrackKey(nil), subscribedKeys...),
 			routerSocketConn: routerSocketConn,
 		}
 		server.mu.Unlock()
@@ -16134,8 +16200,14 @@ func runLocalSFUProofWithConfig(
 		}
 	} else {
 		for _, viewer := range viewers {
-			if err := router.unsubscribe(viewer.id, viewer.key); err != nil {
-				return sfuProofResult{}, fmt.Errorf("unsubscribe viewer %s: %w", viewer.id, err)
+			keys := viewer.keys
+			if len(keys) == 0 {
+				keys = []sfuTrackKey{viewer.key}
+			}
+			for _, key := range keys {
+				if err := router.unsubscribe(viewer.id, key); err != nil {
+					return sfuProofResult{}, fmt.Errorf("unsubscribe viewer %s track %s: %w", viewer.id, key.TrackID, err)
+				}
 			}
 		}
 		for _, source := range sources {

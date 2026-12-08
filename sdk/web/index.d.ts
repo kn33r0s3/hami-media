@@ -97,6 +97,13 @@ export declare class HamiClient {
     layer?: HamiLayer;
     switching?: boolean;
   }): Promise<HamiSubscribeResult>;
+  subscribeTracks(tracks: Array<{
+    publisherID: string;
+    trackID: string;
+    kind?: 'audio' | 'video';
+  }>, options?: {
+    layer?: HamiLayer;
+  }): Promise<HamiSubscribeResult>;
   join(): Promise<{ room: string; layer: HamiLayer | 'single' }>;
   muteAudio(muted: boolean): void;
   muteVideo(muted: boolean): void;
@@ -110,7 +117,8 @@ export declare class HamiClient {
   sendChat(text: string): Promise<unknown>;
   getMembers(room?: string): Promise<HamiMembersResponse>;
   getPeers(room?: string): Promise<HamiPeersResponse>;
-  switchLayer(layer: HamiLayer): Promise<{ layer: HamiLayer; switchMs: number }>;
+  /** Recreate the current subscription at a video rendition, preserving its selected tracks. */
+  switchLayer(layer: HamiLayer): Promise<{ layer: HamiLayer | 'single'; switchMs: number }>;
   getState(): string;
   leave(): Promise<void>;
 }

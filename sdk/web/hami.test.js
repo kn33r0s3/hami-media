@@ -120,6 +120,93 @@ test('subscribe requests one exact rendition and rejects unknown layers', async 
   );
 });
 
+test('subscribeTracks sends bounded unique track keys on one viewer connection', async () => {
+  const posts = [];
+  const { client, peers } = newClient();
+  client._post = async (path, body) => {
+    posts.push({ path, body });
+    return { answer: 'answer-sdp' };
+  };
+
+  await client.subscribeTracks([
+    { publisherID: 'host-1', trackID: 'video-track', kind: 'video' },
+    { publisherID: 'host-1', trackID: 'audio-track', kind: 'audio' },
+    { publisherID: 'host-1', trackID: 'video-track', kind: 'video' }
+  ]);
+
+  assert.equal(peers.length, 1);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].path, '/viewer');
+  assert.deepEqual(posts[0].body.keys, [
+    { publisher_id: 'host-1', track_id: 'video-track', layer: 'top' },
+    { publisher_id: 'host-1', track_id: 'audio-track' }
+  ]);
+  assert.equal(posts[0].body.key, undefined);
+});
+
+test('subscribeTracks resolves media kinds from the existing member roster', async () => {
+  const { client, calls } = newClient();
+  client.getMembers = async () => ({
+    members: [{
+      id: 'host-1',
+      tracks: [
+        { id: 'arbitrary-video-id', kind: 'video' },
+        { id: 'arbitrary-audio-id', kind: 'audio' }
+      ]
+    }]
+  });
+
+  await client.subscribeTracks([
+    { publisherID: 'host-1', trackID: 'arbitrary-audio-id' },
+    { publisherID: 'host-1', trackID: 'arbitrary-video-id' }
+  ]);
+
+  assert.deepEqual(calls.slice(0, 2).map(call => call.track), ['audio', 'video']);
+});
+
+test('subscribeTracks rejects tracks absent from the member roster', async () => {
+  const { client, calls } = newClient();
+  client.getMembers = async () => ({ members: [] });
+  await assert.rejects(
+    client.subscribeTracks([{ publisherID: 'host-1', trackID: 'unknown-track' }]),
+    error => error.code === 'INVALID_TRACK'
+  );
+  assert.equal(calls.length, 0);
+});
+
+test('switchLayer preserves every selected track and applies rendition only to video', async () => {
+  const { client, peers, posts } = newClient();
+  client._post = async (path, body) => {
+    posts.push({ path, body });
+    const videoKey = body.keys?.find(key => key.track_id === 'video-track') || body.key;
+    return { answer: 'answer-sdp', layer: path === '/viewer' ? videoKey?.layer : undefined };
+  };
+
+  const tracks = [
+    { publisherID: 'host-1', trackID: 'audio-track', kind: 'audio' },
+    { publisherID: 'host-1', trackID: 'video-track', kind: 'video' }
+  ];
+  await client.subscribeTracks(tracks);
+
+  assert.deepEqual(posts[0].body.keys, [
+    { publisher_id: 'host-1', track_id: 'audio-track' },
+    { publisher_id: 'host-1', track_id: 'video-track', layer: 'top' }
+  ]);
+
+  const result = await client.switchLayer('middle');
+
+  assert.equal(peers.length, 2);
+  assert.equal(peers[0].closed, true);
+  assert.equal(posts[1].path, '/viewer/leave');
+  assert.equal(posts[2].path, '/viewer');
+  assert.deepEqual(posts[2].body.keys, [
+    { publisher_id: 'host-1', track_id: 'audio-track' },
+    { publisher_id: 'host-1', track_id: 'video-track', layer: 'middle' }
+  ]);
+  assert.equal(posts[2].body.switching, true);
+  assert.equal(result.layer, 'middle');
+});
+
 test('switchLayer leaves the old subscription and renegotiates the selected RID', async () => {
   const posts = [];
   const { client, peers } = newClient();
@@ -300,6 +387,7 @@ test('subscribe waits for ICE gathering and sends the gathered local SDP', async
   await client.subscribe('publisher-1', 'video-1');
 
   assert.equal(posts[0].path, '/viewer');
+  assert.equal(posts[0].body.key.layer, 'top');
   assert.match(posts[0].body.offer, /a=candidate:/);
 });
 

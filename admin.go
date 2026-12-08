@@ -1,19 +1,4 @@
-// Production admin endpoints are limited to room create/list/delete.
-//
-// 9.4 Admin API: create/list/delete rooms, kick, mute, permission
-// change. Each operation is an HTTP handler on adminServer with a
-// documented JSON schema (docs/cluster-c-admin-api.md) and a test in
-// cluster_c_section9_test.go. Admin calls require an admin token:
-// the same HMAC verifier with role "admin" is NOT in the token roles
-// (publish/subscribe only), so admin auth is a separate bearer secret
-// checked by requireSecret-style comparison — see adminAuth.
-//
-// 9.5 Webhooks: joined/left/track-published/room-ended events deliver
-// to a configured URL with HMAC-SHA256 signatures; failed deliveries
-// retry with backoff; a receiver verifies the signature and rejects
-// bad ones (verifyWebhookSignature). The dispatcher is in-process and
-// testable with httptest servers; the retry schedule is stated:
-// 3 attempts, 1s / 2s / 4s backoff.
+// The production admin API provides authenticated room create/list/delete.
 package main
 
 import (

@@ -106,3 +106,117 @@ hami SFU egress shards: count=0
 --- PASS: TestRoomRuntimeScaleThrough100Rooms (0.00s)
 PASS
 ok  	github.com/kn33r0s3/hami-media	0.705s
+
+=== Local rerun 2026-12-08; base HEAD f22459558af59cba1700884420c2b5679a28389a; Go 1.27.4 darwin/arm64; Apple M5, 10 cores, 24 GiB RAM ===
+Command: go test . -run ^TestRoomRuntimeScaleThrough100Rooms$ -count=1 -v
+d84c826bed0df789f300692bbfb7f880ffca5ed785793b7e37c3fcc9ba0afafd  rooms.go
+b9173ede13dc4916ca76c922e1df3917e2b22be52297607b0d3989c8ded00435  room_runtime.go
+296020427854cc7e906f5376cf77de78d2d97ef1dc8ee547b70a7d83a4ed7b1d  room_runtime_test.go
+=== RUN   TestRoomRuntimeScaleThrough100Rooms
+hami SFU egress shards: count=0
+    room_runtime_test.go:239: ROOM_SCALE rooms=1 participants=0 elapsed_ms=0 create_p50_us=106 create_p95_us=106 heap_delta_after_gc_bytes=6048
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+    room_runtime_test.go:239: ROOM_SCALE rooms=10 participants=0 elapsed_ms=1 create_p50_us=3 create_p95_us=106 heap_delta_after_gc_bytes=23080
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+hami SFU egress shards: count=0
+    room_runtime_test.go:239: ROOM_SCALE rooms=100 participants=0 elapsed_ms=2 create_p50_us=2 create_p95_us=8 heap_delta_after_gc_bytes=190936
+    room_runtime_test.go:250: ROOM_SCALE cleanup_rooms=100 cleanup_ms=0
+--- PASS: TestRoomRuntimeScaleThrough100Rooms (0.00s)
+PASS
+ok  	github.com/kn33r0s3/hami-media	0.408s

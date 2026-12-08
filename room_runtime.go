@@ -298,10 +298,6 @@ func (server *m7hRemoteSFUServer) closeRoom() error {
 	if server.router != nil {
 		err = server.router.close()
 	}
-	root := server.rootServer()
-	if root.onRoomClosed != nil {
-		root.onRoomClosed(server.roomID)
-	}
 	return err
 }
 
@@ -323,8 +319,14 @@ func (server *m7hRemoteSFUServer) cleanupRoomState() (m7hRemoteCleanupResponse, 
 
 	var errs []error
 	for _, viewer := range viewers {
-		if err := server.router.unsubscribe(viewer.id, viewer.key); err != nil {
-			errs = append(errs, err)
+		keys := viewer.keys
+		if len(keys) == 0 {
+			keys = []sfuTrackKey{viewer.key}
+		}
+		for _, key := range keys {
+			if err := server.router.unsubscribe(viewer.id, key); err != nil {
+				errs = append(errs, err)
+			}
 		}
 		if err := server.router.removeViewer(viewer.id); err != nil {
 			errs = append(errs, err)
@@ -530,8 +532,9 @@ func (server *m7hRemoteSFUServer) statsSnapshot() sfuServerStats {
 		if !ok {
 			continue
 		}
-		runtime, release, err := room.acquireRuntime()
-		if err != nil {
+		runtime, release, acquired := room.acquireExistingRuntime()
+		if !acquired {
+			result.Rooms = append(result.Rooms, sfuRoomStats{RoomID: name})
 			continue
 		}
 		runtime.mu.RLock()

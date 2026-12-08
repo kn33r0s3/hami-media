@@ -124,6 +124,8 @@
     this.simulcast = opts.simulcast === true;
     this.pc = null;
     this.publishPC = null; // separate PC for publishing
+    this._subscriptionTracks = null;
+    this._subscriptionUsesLegacyTransceivers = false;
     this.layer = 'top';
     this.renditionDecision = null;
     this.onTrack = opts.onTrack || null;
@@ -253,20 +255,68 @@
     return { replaced: true };
   };
 
-  // subscribe() creates a PeerConnection and negotiates a subscribe
-  // offer (recvonly). The token must grant "subscribe" role.
-  HamiClient.prototype.subscribe = async function (publisherID, trackID, options) {
+  // subscribeTracks() creates one recv-only PeerConnection for a bounded set
+  // of publisher tracks. subscribe() uses the same path with one track.
+  HamiClient.prototype.subscribeTracks = async function (tracks, options) {
     options = options || {};
     if (!this.viewerID) throw HamiError('INVALID_CONFIG', 'viewerID is required before subscribe()');
-    if (typeof publisherID !== 'string' || !publisherID) throw HamiError('INVALID_CONFIG', 'publisherID is required before subscribe()');
-    if (typeof trackID !== 'string' || !trackID) throw HamiError('INVALID_CONFIG', 'trackID is required before subscribe()');
+    if (!Array.isArray(tracks) || tracks.length === 0) throw HamiError('INVALID_CONFIG', 'tracks must contain at least one track');
+    if (tracks.length > 16) throw HamiError('INVALID_CONFIG', 'tracks is limited to 16 entries');
     if (this.pc) throw HamiError('ALREADY_SUBSCRIBED', 'this client already has an active viewer connection');
     var requestedLayer = options.layer || this.layer;
     if (LAYERS.indexOf(requestedLayer) === -1) throw HamiError('INVALID_LAYER', 'layer must be one of ' + LAYERS.join(', '));
+    tracks.forEach(function (entry) {
+      if (!entry || typeof entry.publisherID !== 'string' || !entry.publisherID ||
+          typeof entry.trackID !== 'string' || !entry.trackID) {
+        throw HamiError('INVALID_CONFIG', 'each track requires publisherID and trackID');
+      }
+    });
+    var memberTracks = null;
+    if (tracks.some(function (entry) { return !entry || !entry.kind; }) &&
+        options._legacyTransceivers !== true) {
+      if (typeof this.getMembers !== 'function') {
+        throw HamiError('INVALID_CONFIG', 'track kind is required when room member metadata is unavailable');
+      }
+      var members = await this.getMembers();
+      memberTracks = [];
+      (members.members || []).forEach(function (member) {
+        (member.tracks || []).forEach(function (track) {
+          memberTracks.push({ publisherID: member.id, trackID: track.id, kind: track.kind });
+        });
+      });
+    }
+
+    var keys = [];
+    var seen = {};
+    for (var i = 0; i < tracks.length; i++) {
+      var entry = tracks[i];
+      if (!entry || typeof entry.publisherID !== 'string' || !entry.publisherID ||
+          typeof entry.trackID !== 'string' || !entry.trackID) {
+        throw HamiError('INVALID_CONFIG', 'each track requires publisherID and trackID');
+      }
+      var kind = entry.kind;
+      if (!kind && memberTracks) {
+        var metadata = memberTracks.find(function (item) {
+          return item.publisherID === entry.publisherID && item.trackID === entry.trackID;
+        });
+        kind = metadata && metadata.kind;
+      }
+      if (options._legacyTransceivers !== true && kind !== 'audio' && kind !== 'video') {
+        throw HamiError('INVALID_TRACK', 'track kind must be audio or video and match room member metadata');
+      }
+      var key = { publisher_id: entry.publisherID, track_id: entry.trackID };
+      if (kind === 'video' || options._legacyTransceivers === true) key.layer = requestedLayer;
+      var identity = key.publisher_id + '\u0000' + key.track_id + '\u0000' + (key.layer || '');
+      if (!seen[identity]) {
+        seen[identity] = true;
+        keys.push({ key: key, kind: kind });
+      }
+    }
+    if (keys.length === 0) throw HamiError('INVALID_CONFIG', 'tracks must contain at least one unique track');
 
     this.subscriberID = this.subscriberID || this.viewerID;
-    this._publisherID = publisherID;
-    this._trackID = trackID;
+    this._publisherID = keys[0].key.publisher_id;
+    this._trackID = keys[0].key.track_id;
     var pc = this._pcFactory(this.getRTCConfiguration());
     this.pc = pc;
     var self = this;
@@ -277,20 +327,26 @@
     };
 
     try {
-      pc.addTransceiver('video', { direction: 'recvonly' });
-      pc.addTransceiver('audio', { direction: 'recvonly' });
+      if (options._legacyTransceivers === true) {
+        pc.addTransceiver('video', { direction: 'recvonly' });
+        pc.addTransceiver('audio', { direction: 'recvonly' });
+      } else {
+        for (var ti = 0; ti < keys.length; ti++) {
+          pc.addTransceiver(keys[ti].kind, { direction: 'recvonly' });
+        }
+      }
       var offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       await waitForIceGatheringComplete(pc, this.iceGatheringTimeoutMs);
       var localSDP = pc.localDescription && pc.localDescription.sdp;
       if (!localSDP) throw HamiError('SDP_ERROR', 'local SDP offer is missing after ICE gathering');
 
-      var key = { publisher_id: publisherID, track_id: trackID, layer: requestedLayer };
       var ans = await this._post('/viewer', {
         room_id: this.room,
         viewer_id: this.viewerID,
         subscriber_id: this.subscriberID,
-        key: key,
+        key: keys.length === 1 ? keys[0].key : undefined,
+        keys: keys.length > 1 ? keys.map(function (item) { return item.key; }) : undefined,
         offer: localSDP,
         token: this.token,
         switching: options.switching === true
@@ -301,6 +357,14 @@
       this._state = 'watching';
       this.layer = ans.layer || 'single';
       this.renditionDecision = ans.rendition_decision || null;
+      this._subscriptionTracks = keys.map(function (item) {
+        return {
+          publisherID: item.key.publisher_id,
+          trackID: item.key.track_id,
+          kind: item.kind
+        };
+      });
+      this._subscriptionUsesLegacyTransceivers = options._legacyTransceivers === true;
       return { room: this.room, layer: this.layer, renditionDecision: this.renditionDecision };
     } catch (error) {
       if (registered) {
@@ -312,6 +376,14 @@
       this._state = this.publishPC ? 'live' : 'idle';
       throw error;
     }
+  };
+
+  // Legacy one-track API delegates to the shared multi-track lifecycle.
+  HamiClient.prototype.subscribe = async function (publisherID, trackID, options) {
+    if (typeof publisherID !== 'string' || !publisherID) throw HamiError('INVALID_CONFIG', 'publisherID is required before subscribe()');
+    if (typeof trackID !== 'string' || !trackID) throw HamiError('INVALID_CONFIG', 'trackID is required before subscribe()');
+    var legacyOptions = Object.assign({}, options || {}, { _legacyTransceivers: true });
+    return this.subscribeTracks([{ publisherID: publisherID, trackID: trackID }], legacyOptions);
   };
 
   // For backward compatibility: join() now calls subscribe() on a default track.
@@ -536,6 +608,8 @@
     if (!this.pc || !this._publisherID || !this._trackID) throw HamiError('NOT_JOINED', 'subscribe() first');
     if (this.layer === layer) return { layer: this.layer, switchMs: 0 };
     var started = Date.now();
+    var tracks = this._subscriptionTracks && this._subscriptionTracks.slice();
+    var usesLegacyTransceivers = this._subscriptionUsesLegacyTransceivers === true;
     await this._post('/viewer/leave', {
       room_id: this.room,
       viewer_id: this.viewerID,
@@ -545,8 +619,18 @@
     this.pc.close();
     this.pc = null;
     this._state = 'idle';
-    await this.subscribe(this._publisherID, this._trackID, { layer: layer, switching: true });
-    return { layer: layer, switchMs: Date.now() - started };
+    this._subscriptionTracks = null;
+    this._subscriptionUsesLegacyTransceivers = false;
+    if (tracks && tracks.length > 0) {
+      await this.subscribeTracks(tracks, {
+        layer: layer,
+        switching: true,
+        _legacyTransceivers: usesLegacyTransceivers
+      });
+    } else {
+      await this.subscribe(this._publisherID, this._trackID, { layer: layer, switching: true });
+    }
+    return { layer: this.layer, switchMs: Date.now() - started };
   };
 
   // S11: state accessor.
@@ -584,6 +668,8 @@
       this.pc = null;
     }
     if (this._eventSource) { this._eventSource.close(); this._eventSource = null; }
+    this._subscriptionTracks = null;
+    this._subscriptionUsesLegacyTransceivers = false;
     this._state = 'left';
   };
 

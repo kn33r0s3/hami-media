@@ -55,7 +55,10 @@ service. Keep the core platform-neutral.
   default room is created at startup.
 - Publisher and subscriber admission limits are process-wide across rooms;
   optional per-room limits can be lower. The default serve ceilings are
-  100 publishers, 500 subscribers, and 1,024 rooms per process.
+  100 publishers, 500 subscribers, and 5,000 room identities per process.
+- Empty room identities are cheap registry entries; each room's Pion runtime
+  is created lazily when first acquired. The 5,000 identity ceiling is not a
+  claim that 5,000 active media rooms are supported.
 - These are admission ceilings, not measured safe capacity. Never multiply
   per-room ceilings into a claimed process capacity. There is no production
   cross-host media data plane yet.

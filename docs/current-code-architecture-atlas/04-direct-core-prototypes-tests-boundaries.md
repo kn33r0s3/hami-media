@@ -84,8 +84,6 @@ flowchart TB
   AUTH --> ROOMOPS[production room create/list/delete]
   ROOMOPS --> REG[roomManager + runtime leases]
   AUTH -. test only .-> TESTOPS[admin_test_helpers_test.go: moderation + webhook simulation]
-  EVT --> SIGN[HMAC webhook signing]
-  SIGN --> DEST[configured webhook destination]
 
   SERVER[server components] --> METRICS[Prometheus / metrics snapshots]
   SERVER --> LOG[structured logger]
@@ -96,7 +94,7 @@ flowchart TB
   READY --> ALERT[observability/alerts.yaml]
 ```
 
-`observability_prototype_test.go` defines test-only in-process metrics, Prometheus text formatting, structured logging, alert rule evaluation, dependency readiness and shutdown coordination. It is not wired into the serving path. `room_runtime.go` and `main.go` separately expose the actual SFU room/process stats, counters and `/metrics` handler. Do not present the test-only prototype as a production operations subsystem. `admin.go` contains production admin auth and room create/list/delete only. Participant kick/mute/permission handling and webhook HMAC/retry simulation live only in `admin_test_helpers_test.go`; no webhook or moderation endpoint is mounted by the live server.
+`observability_prototype_test.go` defines test-only in-process metrics, Prometheus text formatting, structured logging, alert rule evaluation, dependency readiness and shutdown coordination. It is not wired into the serving path. `observability.go` contains the production startup validator and readiness helper used by the M7-H health path; `room_runtime.go` and `main.go` expose SFU stats, counters and `/metrics`. Do not present the test-only prototype as a production operations subsystem. `admin.go` exposes authenticated room create/list/delete only; moderation and webhook behavior is test-only and not mounted by the live server.
 
 ## 17. Existing tests and what they validate
 

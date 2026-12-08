@@ -115,14 +115,18 @@ paths:
   /viewer:
     post:
       tags: [media]
-      summary: Subscribe to one publisher track
+      summary: Subscribe to selected publisher tracks
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [viewer_id, key, offer, token]
+              required: [viewer_id, offer, token]
+              description: Use exactly one of key or keys. Keys are ordered to match receive transceivers. Browser SDK requests its current rendition for video tracks and does not layer audio.
+              oneOf:
+                - required: [key]
+                - required: [keys]
               properties:
                 room_id: { type: string }
                 viewer_id: { type: string }
@@ -133,9 +137,29 @@ paths:
                   properties:
                     publisher_id: { type: string }
                     track_id: { type: string }
-                    layer: { type: string, enum: [base, middle, top] }
+                    layer:
+                      type: string
+                      enum: [base, middle, top]
+                      description: Optional video rendition preference; audio tracks are not layered.
+                keys:
+                  type: array
+                  minItems: 1
+                  maxItems: 16
+                  description: Ordered track selection for one viewer PeerConnection. Create one receive transceiver per key in the same order and media kind.
+                  items:
+                    type: object
+                    required: [publisher_id, track_id]
+                    properties:
+                      publisher_id: { type: string }
+                      track_id: { type: string }
+                      layer:
+                        type: string
+                        enum: [base, middle, top]
+                        description: Optional video rendition preference; audio tracks are not layered.
                 offer: { type: string }
-                switching: { type: boolean }
+                switching:
+                  type: boolean
+                  description: Request keyframe recovery for selected tracks during a rendition switch.
                 check_unauthorized_access: { type: boolean }
                 token: { type: string, description: Subscribe token whose subject must equal viewer_id. }
       responses:
@@ -148,7 +172,7 @@ paths:
                 required: [answer]
                 properties:
                   answer: { type: string }
-                  layer: { type: string }
+                  layer: { type: string, description: Selected video rendition when a video track was requested. }
                   rendition_decision: {}
         '401': { description: Invalid or expired subscribe token. }
         '404': { description: Publisher or track not found. }

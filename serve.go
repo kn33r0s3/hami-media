@@ -37,6 +37,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kn33r0s3/hami-media/internal/hamicore"
 	"github.com/pion/ice/v4"
 	"github.com/pion/webrtc/v4"
 )
@@ -686,9 +687,16 @@ func runServeMode(
 	if err != nil {
 		return fmt.Errorf("load default room profile: %w", err)
 	}
+	state := newServeState()
 	if err := server.initializeRooms(authVerifier.room, maxRooms, profile); err != nil {
 		return fmt.Errorf("initialize room manager: %w", err)
 	}
+	if server.rooms == nil {
+		return errors.New("room manager was not initialized")
+	}
+	server.rooms.onRoomCreated = state.openRoom
+	server.rooms.onRoomClosed = state.closeRoom
+	state.openRoom(authVerifier.room)
 	defer func() {
 		_ = server.closeRooms()
 		for _, m := range server.muxes {
@@ -705,9 +713,6 @@ func runServeMode(
 		return errors.New("managed runtime controls require a loopback listener")
 	}
 
-	state := newServeState()
-	server.onRoomCreated = state.openRoom
-	server.onRoomClosed = state.closeRoom
 	httpMux := newBrowserServeMux(server, state, authVerifier, isLoopbackListener(listener.Addr()))
 
 	// Add CORS middleware
@@ -1220,9 +1225,13 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			return
 		}
 		subscriberID := request.subscriberID()
-		if strings.TrimSpace(request.ViewerID) == "" || subscriberID == "" || request.Key.PublisherID == "" ||
-			request.Key.TrackID == "" || request.Offer == "" {
-			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("viewer_id, key (publisher_id, track_id), and offer are required"))
+		requestKeys, err := request.trackKeys()
+		if err != nil {
+			writeM7HJSONError(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(request.ViewerID) == "" || subscriberID == "" || request.Offer == "" {
+			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("viewer_id, key or keys (publisher_id, track_id), and offer are required"))
 			return
 		}
 		scoped, _, releaseRoom, err := root.acquireRoomForBrowserToken(
@@ -1238,18 +1247,35 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 		defer server.stateOps.RUnlock()
 		unlockEndpoint := server.lockEndpoint("viewer", subscriberID)
 		defer unlockEndpoint()
-		selectedKey, renditionDecision, err := server.router.waitForPreferredRendition(r.Context(), request.Key)
-		if err != nil {
-			writeM7HJSONError(w, http.StatusRequestTimeout, err)
-			return
+		selectedKeys := make([]sfuTrackKey, 0, len(requestKeys))
+		var renditionDecision *hamicore.VideoRenditionSelection
+		for _, key := range requestKeys {
+			selectedKey, decision, waitErr := server.router.waitForPreferredRendition(r.Context(), key)
+			if waitErr != nil {
+				writeM7HJSONError(w, http.StatusRequestTimeout, waitErr)
+				return
+			}
+			selectedKeys = append(selectedKeys, selectedKey)
+			if decision != nil {
+				renditionDecision = decision
+			}
 		}
-		request.Key = selectedKey
+		request.Key = preferredViewerResponseTrackKey(server.router, selectedKeys)
 		server.mu.RLock()
-		publisher, exists := server.publishers[request.Key.PublisherID]
+		publisher, exists := server.publishers[selectedKeys[0].PublisherID]
 		server.mu.RUnlock()
 		if !exists {
 			writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("publisher %s is not registered", request.Key.PublisherID))
 			return
+		}
+		for _, key := range selectedKeys {
+			server.mu.RLock()
+			_, exists = server.publishers[key.PublisherID]
+			server.mu.RUnlock()
+			if !exists {
+				writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("publisher %s is not registered", key.PublisherID))
+				return
+			}
 		}
 		routerPeerAPI := server.apis[publisher.shard]
 		serverPeer, err := routerPeerAPI.NewPeerConnection(webrtc.Configuration{})
@@ -1262,58 +1288,60 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			writeM7HJSONError(w, http.StatusConflict, err)
 			return
 		}
-		if err := server.router.authorizeSubscription(subscriberID, request.Key); err != nil {
-			_ = server.router.removeViewer(subscriberID)
-			writeM7HJSONError(w, http.StatusInternalServerError, err)
-			return
-		}
-		if err := server.router.subscribe(subscriberID, request.Key); err != nil {
-			_ = server.router.removeViewer(subscriberID)
-			writeM7HJSONError(w, http.StatusInternalServerError, err)
-			return
-		}
-		if request.Switching {
-			server.router.mu.RLock()
-			viewer := server.router.viewers[subscriberID]
-			var subscription *sfuSubscription
-			if viewer != nil {
-				subscription = viewer.subscriptions[request.Key]
-			}
-			server.router.mu.RUnlock()
-			if subscription == nil {
+		for _, key := range selectedKeys {
+			if err := server.router.authorizeSubscription(subscriberID, key); err != nil {
 				_ = server.router.removeViewer(subscriberID)
-				writeM7HJSONError(w, http.StatusInternalServerError, errors.New("rendition switch subscription is missing"))
+				writeM7HJSONError(w, http.StatusInternalServerError, err)
 				return
 			}
-			subscription.markNeedsKeyframe()
-			server.router.requestRecoveryKeyframe(subscription)
+		}
+		subscribedKeys := make([]sfuTrackKey, 0, len(selectedKeys))
+		for _, key := range selectedKeys {
+			if err := server.router.subscribe(subscriberID, key); err != nil {
+				for _, subscribed := range subscribedKeys {
+					_ = server.router.unsubscribe(subscriberID, subscribed)
+				}
+				_ = server.router.removeViewer(subscriberID)
+				writeM7HJSONError(w, http.StatusInternalServerError, err)
+				return
+			}
+			subscribedKeys = append(subscribedKeys, key)
+		}
+		cleanupSubscriptions := func() {
+			for _, key := range subscribedKeys {
+				_ = server.router.unsubscribe(subscriberID, key)
+			}
+			_ = server.router.removeViewer(subscriberID)
+		}
+		if request.Switching {
+			if err := server.router.requestViewerRenditionRecovery(subscriberID, selectedKeys); err != nil {
+				cleanupSubscriptions()
+				writeM7HJSONError(w, http.StatusInternalServerError, err)
+				return
+			}
 		}
 		answer, err := answerM7HRemoteOffer(r.Context(), serverPeer, request.Offer)
 		if err != nil {
-			_ = server.router.unsubscribe(subscriberID, request.Key)
-			_ = server.router.removeViewer(subscriberID)
+			cleanupSubscriptions()
 			writeM7HJSONError(w, http.StatusBadRequest, err)
 			return
 		}
 		server.mu.Lock()
 		if _, exists := server.viewers[subscriberID]; exists {
 			server.mu.Unlock()
-			_ = server.router.unsubscribe(subscriberID, request.Key)
-			_ = server.router.removeViewer(subscriberID)
+			cleanupSubscriptions()
 			writeM7HJSONError(w, http.StatusConflict, fmt.Errorf("viewer %q already exists", subscriberID))
 			return
 		}
 		if server.subscriberLimitReached() {
 			server.mu.Unlock()
-			_ = server.router.unsubscribe(subscriberID, request.Key)
-			_ = server.router.removeViewer(subscriberID)
+			cleanupSubscriptions()
 			writeM7HJSONError(w, http.StatusServiceUnavailable, fmt.Errorf("subscriber limit reached"))
 			return
 		}
 		if !server.admission.reserveSubscriber() {
 			server.mu.Unlock()
-			_ = server.router.unsubscribe(subscriberID, request.Key)
-			_ = server.router.removeViewer(subscriberID)
+			cleanupSubscriptions()
 			writeM7HJSONError(w, http.StatusServiceUnavailable, fmt.Errorf("process subscriber limit reached"))
 			return
 		}
@@ -1321,6 +1349,7 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			id:       subscriberID,
 			viewerID: request.ViewerID,
 			key:      request.Key,
+			keys:     append([]sfuTrackKey(nil), subscribedKeys...),
 		}
 		server.mu.Unlock()
 		watchServePeerLifecycle(serverPeer, func() {
@@ -1332,6 +1361,45 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			RenditionDecision: renditionDecision,
 		})
 	}
+}
+
+func preferredViewerResponseTrackKey(router *sfuRouter, keys []sfuTrackKey) sfuTrackKey {
+	if len(keys) == 0 {
+		return sfuTrackKey{}
+	}
+	router.mu.RLock()
+	defer router.mu.RUnlock()
+	for _, key := range keys {
+		if source := router.tracks[key]; source != nil && source.kind == "video" {
+			return key
+		}
+	}
+	return keys[0]
+}
+
+func (r *sfuRouter) requestViewerRenditionRecovery(subscriberID string, keys []sfuTrackKey) error {
+	r.mu.RLock()
+	viewer := r.viewers[subscriberID]
+	if viewer == nil {
+		r.mu.RUnlock()
+		return errors.New("rendition switch viewer is missing")
+	}
+	subscriptions := make([]*sfuSubscription, 0, len(keys))
+	for _, key := range keys {
+		subscription := viewer.subscriptions[key]
+		if subscription == nil {
+			r.mu.RUnlock()
+			return errors.New("rendition switch subscription is missing")
+		}
+		subscriptions = append(subscriptions, subscription)
+	}
+	r.mu.RUnlock()
+
+	for _, subscription := range subscriptions {
+		subscription.markNeedsKeyframe()
+		r.requestRecoveryKeyframe(subscription)
+	}
+	return nil
 }
 
 type serveViewerLeaveRequest struct {

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -89,6 +90,40 @@ func TestRemoteViewerRequestSubscriberID(t *testing.T) {
 				t.Fatalf("subscriberID() = %q, want %q", got, test.want)
 			}
 		})
+	}
+}
+
+func TestRemoteViewerRequestTrackKeys(t *testing.T) {
+	request := m7hRemoteViewerRequest{
+		Key: sfuTrackKey{PublisherID: "legacy", TrackID: "video"},
+		Keys: []sfuTrackKey{
+			{PublisherID: "host-1", TrackID: "video"},
+			{PublisherID: "host-1", TrackID: "audio"},
+			{PublisherID: "host-1", TrackID: "video"},
+		},
+	}
+	keys, err := request.trackKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 2 {
+		t.Fatalf("deduplicated keys = %d, want 2", len(keys))
+	}
+
+	legacy, err := (m7hRemoteViewerRequest{Key: sfuTrackKey{PublisherID: "host-1", TrackID: "video"}}).trackKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(legacy) != 1 || legacy[0].TrackID != "video" {
+		t.Fatalf("legacy key normalization = %+v", legacy)
+	}
+
+	tooMany := make([]sfuTrackKey, maxM7HRemoteViewerKeys+1)
+	for i := range tooMany {
+		tooMany[i] = sfuTrackKey{PublisherID: "host", TrackID: fmt.Sprintf("track-%d", i)}
+	}
+	if _, err := (m7hRemoteViewerRequest{Keys: tooMany}).trackKeys(); err == nil {
+		t.Fatal("expected track-key bound to reject excess tracks")
 	}
 }
 
@@ -189,6 +224,60 @@ func TestWaitForTracksIgnoresFeedbackErrorsWhenSourceIsRegistered(t *testing.T) 
 	}
 	if err := router.waitForTracks(context.Background(), []sfuMediaSource{{key: key}}); err != nil {
 		t.Fatalf("waitForTracks rejected a registered source due to an unrelated feedback error: %v", err)
+	}
+}
+
+func TestPreferredViewerResponseTrackKeyUsesVideoBeforeAudio(t *testing.T) {
+	audioKey := sfuTrackKey{PublisherID: "host-1", TrackID: "audio"}
+	videoKey := sfuTrackKey{PublisherID: "host-1", TrackID: "video"}
+	router := &sfuRouter{
+		tracks: map[sfuTrackKey]*sfuPublishedTrack{
+			audioKey: {kind: "audio"},
+			videoKey: {kind: "video"},
+		},
+	}
+	if got := preferredViewerResponseTrackKey(router, []sfuTrackKey{audioKey, videoKey}); got != videoKey {
+		t.Fatalf("preferred response key = %+v, want video key %+v", got, videoKey)
+	}
+	if got := preferredViewerResponseTrackKey(router, []sfuTrackKey{audioKey}); got != audioKey {
+		t.Fatalf("audio-only response key = %+v, want %+v", got, audioKey)
+	}
+}
+
+func TestRequestViewerRenditionRecoveryMarksAllSelectedVideoTracks(t *testing.T) {
+	audioKey := sfuTrackKey{PublisherID: "host-1", TrackID: "audio"}
+	videoKey := sfuTrackKey{PublisherID: "host-1", TrackID: "video"}
+	otherVideoKey := sfuTrackKey{PublisherID: "host-2", TrackID: "video"}
+	audio := &sfuSubscription{key: audioKey}
+	video := &sfuSubscription{key: videoKey, h264Video: true}
+	otherVideo := &sfuSubscription{key: otherVideoKey, h264Video: true}
+	router := &sfuRouter{
+		viewers: map[string]*sfuViewer{
+			"subscriber-1": {
+				subscriptions: map[sfuTrackKey]*sfuSubscription{
+					audioKey:      audio,
+					videoKey:      video,
+					otherVideoKey: otherVideo,
+				},
+			},
+		},
+	}
+
+	if err := router.requestViewerRenditionRecovery("subscriber-1", []sfuTrackKey{
+		audioKey, videoKey, otherVideoKey,
+	}); err != nil {
+		t.Fatalf("requestViewerRenditionRecovery: %v", err)
+	}
+	if video.keyframeNeededAt.Load() == 0 || otherVideo.keyframeNeededAt.Load() == 0 {
+		t.Fatal("rendition recovery did not mark every selected H.264 video track")
+	}
+	if audio.keyframeNeededAt.Load() != 0 {
+		t.Fatal("rendition recovery marked an audio track for keyframe recovery")
+	}
+	if err := router.requestViewerRenditionRecovery("subscriber-1", []sfuTrackKey{
+		videoKey, {PublisherID: "host-3", TrackID: "video"},
+	}); err == nil {
+		t.Fatal("missing selected subscription was accepted")
 	}
 }
 
