@@ -1,0 +1,63 @@
+# Hami-media
+
+> Hami-media is a platform-neutral, self-hosted WebRTC media engine. It exposes
+> rooms, publishing, subscriptions, audio/video tracks, signaling, authorization,
+> and operational controls for applications that own their own users and product
+> logic.
+
+## Start here
+
+- [Developer and AI-agent integration guide](docs/agent-integration.md)
+- [Architecture and component map](docs/architecture.md)
+- [HTTP API guide](docs/api.md)
+- [Machine-readable HTTP API contract](openapi.yaml)
+- [API authentication](docs/api-auth.md)
+- [SDK guide](docs/sdk.md)
+- [Browser SDK README](sdk/web/README.md)
+- [Capability status](docs/capability-status.md)
+- [Known limitations and evidence boundaries](docs/known-limitations.md)
+- [Configuration and admission limits](docs/configuration.md)
+
+## Product boundary
+
+- Hami owns media transport and media-resource lifecycle.
+- The embedding application owns user authentication, business authorization,
+  persistent room/member state, UI, feeds, social features, chat policy,
+  moderation policy, billing, and application data.
+- A Hami room is a media-isolation scope, not an application account database.
+- The application backend decides whether a user may enter, then issues a
+  short-lived Hami token bound to room, subject, roles, and expiry.
+
+## Code map
+
+- main.go and serve.go: server and browser-facing signaling.
+- rooms.go and room_runtime.go: per-room lifecycle, isolation, admission.
+- auth.go: signed room/identity/role/expiry tokens.
+- sdk/web/hami.js: browser publisher/viewer SDK.
+- sdk/web/hami-direct.js: experimental direct peer connections.
+- sdk/web/livestate.js and internal/livestate/: bounded replaceable state
+  frames for poses/scene state; not a video codec.
+- sdk/web/peertree.js: deterministic topology planner, not a production
+  relay scheduler.
+- admin.go: admin-only room and participant management.
+- openapi.yaml: current serve-mode HTTP contract.
+
+## Important constraints
+
+- The npm package is browser JavaScript/TypeScript; native mobile SDKs are not
+  implemented.
+- Default serve admission ceilings: 100 publishers, 500 subscribers, and
+  1,024 rooms per process. These are software limits, not measured safe capacity.
+- Publisher/subscriber limits are shared process-wide across rooms.
+- No production cross-host media data plane is implemented.
+- Public ICE/NAT/TURN, mobile WebView, sustained capacity, and direct peer-tree
+  operation must not be described as production-certified without their own
+  evidence.
+- Keep HMAC and admin secrets on trusted servers. Never expose them in clients.
+
+## Agent instructions
+
+Read [AGENTS.md](AGENTS.md) before modifying this repository. Use the
+[agent integration guide](docs/agent-integration.md) before changing an
+application to consume the SDK. If documentation and code disagree, verify
+the current handler and tests, fix both contracts, and report the discrepancy.
