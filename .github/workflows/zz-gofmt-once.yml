@@ -1,0 +1,34 @@
+name: one-time gofmt
+
+on:
+  push:
+    paths:
+      - ".github/workflows/zz-gofmt-once.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: true
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - name: format only the flagged files
+        run: gofmt -w admin.go admin_test_helpers_test.go room_state_helpers_test.go rooms.go
+      - name: commit formatting
+        run: |
+          if git diff --quiet; then
+            echo "No formatting changes."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add admin.go admin_test_helpers_test.go room_state_helpers_test.go rooms.go
+          git commit -m "style: gofmt test-only room and admin helpers"
+          git push origin HEAD:main

@@ -3,6 +3,7 @@
     ".devcontainer/devcontainer.json": "61e9d418d100ed6bdd12612146d62335d3a625712b4b14f821b0bf8e1a3c58bb",
     ".githooks/pre-commit": "64b152b8d6a0f500d11b60fee8492181eb807ec440a9d4891affe0279296773a",
     ".github/workflows/ci.yml": "3287c509b6e941586b35e5e85db66bdc4fca1bfa2e309c3a9c6d104625582c72",
+    ".github/workflows/zz-gofmt-once.yml": "bbc0e75ac8685d0158186b78d36fefa1a96ea7817954a398af007cd7bc29f45c",
     ".gitignore": "836f16cf34631eab45a8bb3239e209aa428cf4e759064cf19f6e26c58f5573e4",
     "AGENTS.md": "591d2fc415b5f6c4c36f18ef360c38bc35c12aab561aba39de2c1f3c9ced40e6",
     "CHANGELOG.md": "bf227c8ed795a7a55077a6a7bb9c503f99c9938a37d0700a85b711366c2f09b8",
