@@ -267,7 +267,7 @@ func TestSecurityFixesRegression(t *testing.T) {
 	if _, err := rm.createRoom("room-a", "h264", cfg); err != nil {
 		t.Fatal(err)
 	}
-	srv := newAdminServer(rm, []byte("admin-secret-key"), nil)
+	srv := newAdminServer(rm, []byte("admin-secret-key"))
 	req := httptest.NewRequest(http.MethodDelete, "/admin/rooms/room-a/participants/p1", nil)
 	req.Header.Set("Authorization", "Bearer admin-secret-key")
 	rec := httptest.NewRecorder()

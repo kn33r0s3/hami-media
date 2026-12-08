@@ -78,7 +78,7 @@ func TestManagedSubscriberControlRouteIsOptInAdminAndLoopbackOnly(t *testing.T) 
 	auth := testSFUAuthVerifier(t)
 	makeServer := func(enabled bool) *m7hRemoteSFUServer {
 		server := &m7hRemoteSFUServer{allowManagedRuntimeControls: enabled}
-		server.admin = newAdminServer(nil, []byte(adminKey), nil)
+		server.admin = newAdminServer(nil, []byte(adminKey))
 		return server
 	}
 	path := "/admin/operator/subscriber-control?room_id=room&subscriber_id=subscriber"

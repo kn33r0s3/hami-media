@@ -196,7 +196,7 @@ func (server *m7hRemoteSFUServer) initializeRooms(defaultRoom string, maxRooms i
 	root.router = runtime.router
 	root.publishers = runtime.publishers
 	root.viewers = runtime.viewers
-	root.admin = newAdminServer(root.rooms, adminKey, nil)
+	root.admin = newAdminServer(root.rooms, adminKey)
 	return nil
 }
 

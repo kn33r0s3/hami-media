@@ -71,8 +71,8 @@ func TestClusterCRoomModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create room: %v", err)
 	}
-	if room.Profile.byName()["top"].MaxKbps != 1200 {
-		t.Fatal("room did not get its own profile")
+	if err := cfg.validate(); err != nil {
+		t.Fatalf("room config must validate before registry creation: %v", err)
 	}
 	// Duplicate room rejected; unknown codec rejected; empty name rejected.
 	if _, err := mgr.createRoom("room-1", "H264", cfg); err == nil {
@@ -139,7 +139,7 @@ func TestClusterCAdminAPI(t *testing.T) {
 	mgr := newRoomManager()
 	webhooks := newWebhookDispatcher("http://127.0.0.1:9/nope", []byte("webhook-secret"))
 	webhooks.sleep = func(time.Duration) {}
-	srv := newAdminServer(mgr, []byte("admin-secret"), webhooks)
+	srv := &adminTestServer{admin: newAdminServer(mgr, []byte("admin-secret")), webhooks: webhooks}
 	call := func(method, path, body string, auth bool) *httptest.ResponseRecorder {
 		var rdr *strings.Reader
 		if body == "" {
@@ -187,13 +187,13 @@ func TestClusterCAdminAPI(t *testing.T) {
 	if rec := call(http.MethodPost, "/admin/rooms/room-1/participants/viewer-1/permissions", `{"can_publish":true}`, true); rec.Code != http.StatusOK {
 		t.Fatalf("permissions = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
-	if !room.participants["viewer-1"].CanPublish {
+	if !roomModelStateFor(room).participants["viewer-1"].CanPublish {
 		t.Fatal("permission change did not grant publish")
 	}
 	if rec := call(http.MethodPost, "/admin/rooms/room-1/participants/viewer-1/kick", ``, true); rec.Code != http.StatusOK {
 		t.Fatalf("kick = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
-	if _, ok := room.participants["viewer-1"]; ok {
+	if _, ok := roomModelStateFor(room).participants["viewer-1"]; ok {
 		t.Fatal("kicked participant still in room")
 	}
 	if rec := call(http.MethodPost, "/admin/rooms/room-1/participants/ghost/kick", ``, true); rec.Code != http.StatusNotFound {

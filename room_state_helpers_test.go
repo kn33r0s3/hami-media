@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -138,123 +139,159 @@ func authorizeLayerSwitch(verifier *sfuAuthVerifier, token, identity, trackID st
 	return nil
 }
 
-// --- test-only room track, subscription and metadata models ------------------
+// --- test-only room participant, track, and metadata models ------------------
 
-// publishTrack registers a track published by a participant.
+type roomParticipant struct {
+	ID         string
+	Role       string
+	Metadata   map[string]string
+	JoinedAt   time.Time
+	Muted      bool
+	CanPublish bool
+}
+
+type roomTrack struct {
+	TrackID     string
+	PublisherID string
+	Codec       string
+	Layers      []string
+}
+
+type roomModelState struct {
+	mu           sync.RWMutex
+	participants map[string]*roomParticipant
+	tracks       map[string]*roomTrack
+	subscribers  map[string]map[string]bool
+}
+
+var roomModelStates sync.Map
+
+func roomModelStateFor(r *room) *roomModelState {
+	if existing, ok := roomModelStates.Load(r); ok {
+		return existing.(*roomModelState)
+	}
+	state := &roomModelState{participants: make(map[string]*roomParticipant), tracks: make(map[string]*roomTrack), subscribers: make(map[string]map[string]bool)}
+	actual, _ := roomModelStates.LoadOrStore(r, state)
+	return actual.(*roomModelState)
+}
+
+func (r *room) join(p *roomParticipant) error {
+	if p == nil || strings.TrimSpace(p.ID) == "" { return errors.New("participant needs an ID") }
+	if p.Role != "publish" && p.Role != "subscribe" { return fmt.Errorf("unknown participant role %q", p.Role) }
+	state := roomModelStateFor(r)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if _, exists := state.participants[p.ID]; exists { return fmt.Errorf("participant %q already in room %q", p.ID, r.Name) }
+	if p.Metadata == nil { p.Metadata = map[string]string{} }
+	p.JoinedAt = time.Now()
+	p.CanPublish = p.Role == "publish"
+	state.participants[p.ID] = p
+	return nil
+}
+
+func (r *room) leave(id string) error {
+	state := roomModelStateFor(r)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if _, ok := state.participants[id]; !ok { return fmt.Errorf("participant %q is not in room %q", id, r.Name) }
+	delete(state.participants, id)
+	for trackID, subs := range state.subscribers {
+		delete(subs, id)
+		if len(subs) == 0 { delete(state.subscribers, trackID) }
+	}
+	return nil
+}
+
+func (r *room) setParticipantMuted(id string, muted bool) error {
+	state := roomModelStateFor(r)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	p, ok := state.participants[id]
+	if !ok { return fmt.Errorf("participant %q is not in room %q", id, r.Name) }
+	p.Muted = muted
+	return nil
+}
+
+func (r *room) setParticipantPermissions(id string, canPublish bool) error {
+	state := roomModelStateFor(r)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	p, ok := state.participants[id]
+	if !ok { return fmt.Errorf("participant %q is not in room %q", id, r.Name) }
+	p.CanPublish = canPublish
+	if canPublish { p.Role = "publish" }
+	return nil
+}
+
 func (r *room) publishTrack(publisherID, trackID, codec string, layers []string) error {
-	if _, err := codecForRoom(r.Name, codec); err != nil {
-		return err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	p, ok := r.participants[publisherID]
-	if !ok {
-		return fmt.Errorf("publisher %q is not in room %q", publisherID, r.Name)
-	}
-	if !p.CanPublish {
-		return fmt.Errorf("participant %q may not publish in room %q", publisherID, r.Name)
-	}
-	if r.tracks == nil {
-		r.tracks = map[string]*roomTrack{}
-	}
+	if _, err := codecForRoom(r.Name, codec); err != nil { return err }
+	state := roomModelStateFor(r)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	p, ok := state.participants[publisherID]
+	if !ok { return fmt.Errorf("publisher %q is not in room %q", publisherID, r.Name) }
+	if !p.CanPublish { return fmt.Errorf("participant %q may not publish in room %q", publisherID, r.Name) }
 	n := 0
-	for _, t := range r.tracks {
-		if t.PublisherID == publisherID {
-			n++
-		}
-	}
-	if err := validateTracksPerParticipant(n + 1); err != nil {
-		return err
-	}
-	if _, exists := r.tracks[trackID]; exists {
-		return fmt.Errorf("track %q already published in room %q", trackID, r.Name)
-	}
-	r.tracks[trackID] = &roomTrack{TrackID: trackID, PublisherID: publisherID, Codec: codec, Layers: layers}
+	for _, track := range state.tracks { if track.PublisherID == publisherID { n++ } }
+	if err := validateTracksPerParticipant(n + 1); err != nil { return err }
+	if _, exists := state.tracks[trackID]; exists { return fmt.Errorf("track %q already published in room %q", trackID, r.Name) }
+	state.tracks[trackID] = &roomTrack{TrackID: trackID, PublisherID: publisherID, Codec: codec, Layers: layers}
 	return nil
 }
 
-// subscribe records a participant subscribing to a track.
 func (r *room) subscribe(participantID, trackID string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, ok := r.participants[participantID]; !ok {
-		return fmt.Errorf("participant %q is not in room %q", participantID, r.Name)
-	}
-	if _, ok := r.tracks[trackID]; !ok {
-		return fmt.Errorf("track %q is not published in room %q", trackID, r.Name)
-	}
-	if r.subscribers == nil {
-		r.subscribers = map[string]map[string]bool{}
-	}
-	if r.subscribers[trackID] == nil {
-		r.subscribers[trackID] = map[string]bool{}
-	}
-	r.subscribers[trackID][participantID] = true
+	state := roomModelStateFor(r)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if _, ok := state.participants[participantID]; !ok { return fmt.Errorf("participant %q is not in room %q", participantID, r.Name) }
+	if _, ok := state.tracks[trackID]; !ok { return fmt.Errorf("track %q is not published in room %q", trackID, r.Name) }
+	if state.subscribers[trackID] == nil { state.subscribers[trackID] = map[string]bool{} }
+	state.subscribers[trackID][participantID] = true
 	return nil
 }
 
-// subscriberCount returns how many participants subscribe to a track
-// (dynacast input, §6.8).
 func (r *room) subscriberCount(trackID string) int {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return len(r.subscribers[trackID])
+	state := roomModelStateFor(r)
+	state.mu.RLock()
+	defer state.mu.RUnlock()
+	return len(state.subscribers[trackID])
 }
 
-// participantCount returns the number of participants in the room.
 func (r *room) participantCount() int {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return len(r.participants)
+	state := roomModelStateFor(r)
+	state.mu.RLock()
+	defer state.mu.RUnlock()
+	return len(state.participants)
 }
 
-// --- 9.7 metadata propagation -------------------------------------------------
-
-// metadataUpdate is one metadata change fanned out to subscribers.
 type metadataUpdate struct {
-	RoomID        string
+	RoomID string
 	ParticipantID string
-	Metadata      map[string]string
-	At            time.Time
+	Metadata map[string]string
+	At time.Time
 }
 
-// setMetadata updates a participant's metadata and returns the update
-// to propagate to every subscriber of the room.
 func (r *room) setMetadata(participantID string, metadata map[string]string) (metadataUpdate, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	p, ok := r.participants[participantID]
-	if !ok {
-		return metadataUpdate{}, fmt.Errorf("participant %q is not in room %q", participantID, r.Name)
-	}
-	merged := map[string]string{}
-	for k, v := range p.Metadata {
-		merged[k] = v
-	}
-	for k, v := range metadata {
-		merged[k] = v
-	}
+	state := roomModelStateFor(r)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	p, ok := state.participants[participantID]
+	if !ok { return metadataUpdate{}, fmt.Errorf("participant %q is not in room %q", participantID, r.Name) }
+	merged := make(map[string]string, len(p.Metadata)+len(metadata))
+	for key, value := range p.Metadata { merged[key] = value }
+	for key, value := range metadata { merged[key] = value }
 	p.Metadata = merged
 	return metadataUpdate{RoomID: r.Name, ParticipantID: participantID, Metadata: merged, At: time.Now()}, nil
 }
 
-// subscribersOf returns every participant ID subscribed to any track
-// in the room (the metadata fan-out audience), plus publishers.
 func (r *room) subscribersOf() []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	seen := map[string]bool{}
-	for _, subs := range r.subscribers {
-		for id := range subs {
-			seen[id] = true
-		}
-	}
-	for id := range r.participants {
-		seen[id] = true
-	}
+	state := roomModelStateFor(r)
+	state.mu.RLock()
+	defer state.mu.RUnlock()
+	seen := make(map[string]bool)
+	for _, subscribers := range state.subscribers { for id := range subscribers { seen[id] = true } }
+	for id := range state.participants { seen[id] = true }
 	out := make([]string, 0, len(seen))
-	for id := range seen {
-		out = append(out, id)
-	}
+	for id := range seen { out = append(out, id) }
 	return out
 }

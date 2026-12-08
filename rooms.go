@@ -11,39 +11,13 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"time"
 )
 
 // --- 9.2 room model -----------------------------------------------------------
 
-// roomParticipant is one participant in a room.
-type roomParticipant struct {
-	ID         string
-	Role       string // "publish" | "subscribe"
-	Metadata   map[string]string
-	JoinedAt   time.Time
-	Muted      bool
-	CanPublish bool
-}
-
-// roomTrack is a published-track record used by test-only room-model helpers.
-type roomTrack struct {
-	TrackID     string
-	PublisherID string
-	Codec       string
-	Layers      []string // simulcast layers present, e.g. ["top","middle","base"]
-}
-
-// room owns a managed room's participants, profile and media runtime.
+// room owns one live room runtime and its drain lifecycle.
 type room struct {
-	mu           sync.RWMutex
-	Name         string
-	Profile      profileConfig
-	participants map[string]*roomParticipant
-	tracks       map[string]*roomTrack      // test-only model state; nil in live rooms
-	subscribers  map[string]map[string]bool // test-only model state; nil in live rooms
-	createdAt    time.Time
-
+	Name          string
 	runtime       *m7hRemoteSFUServer
 	lifecycleMu   sync.Mutex
 	activeOps     int
@@ -140,9 +114,6 @@ func (m *roomManager) createRoom(name, codec string, cfg profileConfig) (*room, 
 
 	r := &room{
 		Name:         name,
-		Profile:      cfg,
-		participants: map[string]*roomParticipant{},
-		createdAt:    time.Now(),
 		runtime:      runtime,
 		drained:      make(chan struct{}),
 	}
@@ -283,68 +254,3 @@ func (r *room) shutdown() error {
 	return r.shutdownError
 }
 
-// join adds a participant to a room.
-func (r *room) join(p *roomParticipant) error {
-	if p == nil || strings.TrimSpace(p.ID) == "" {
-		return errors.New("participant needs an ID")
-	}
-	if p.Role != "publish" && p.Role != "subscribe" {
-		return fmt.Errorf("unknown participant role %q", p.Role)
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, exists := r.participants[p.ID]; exists {
-		return fmt.Errorf("participant %q already in room %q", p.ID, r.Name)
-	}
-	if p.Metadata == nil {
-		p.Metadata = map[string]string{}
-	}
-	p.JoinedAt = time.Now()
-	p.CanPublish = p.Role == "publish"
-	r.participants[p.ID] = p
-	return nil
-}
-
-// leave removes a participant and all its subscriptions.
-func (r *room) leave(id string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, ok := r.participants[id]; !ok {
-		return fmt.Errorf("participant %q is not in room %q", id, r.Name)
-	}
-	delete(r.participants, id)
-	for trackID, subs := range r.subscribers {
-		delete(subs, id)
-		if len(subs) == 0 {
-			delete(r.subscribers, trackID)
-		}
-	}
-	return nil
-}
-
-// setParticipantMuted updates a participant's mute flag under the room lock.
-func (r *room) setParticipantMuted(id string, muted bool) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	p, ok := r.participants[id]
-	if !ok {
-		return fmt.Errorf("participant %q is not in room %q", id, r.Name)
-	}
-	p.Muted = muted
-	return nil
-}
-
-// setParticipantPermissions updates a participant's publish permission under the room lock.
-func (r *room) setParticipantPermissions(id string, canPublish bool) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	p, ok := r.participants[id]
-	if !ok {
-		return fmt.Errorf("participant %q is not in room %q", id, r.Name)
-	}
-	p.CanPublish = canPublish
-	if canPublish {
-		p.Role = "publish"
-	}
-	return nil
-}
