@@ -1,9 +1,13 @@
 # VM-first change log (job 0.2)
 
-Rule: every synced change lists the VM run IDs that passed before
-the sync. A change with no passing VM run listed here is not synced.
-Run IDs resolve through the external J7 log manifest; raw logs are kept
-outside the repository and are not part of a clone.
+Rule: every runtime/code sync lists the VM run IDs that passed before
+the sync; a runtime change without a passing VM run is not synced unless
+the repository owner records an explicit exception. Documentation-only
+governance changes may sync without a VM run only when no runtime behavior,
+performance, security, or capacity claim changes; they must update the source
+manifest, pass the repository CI/documentation checks, and explicitly state
+that no VM/media test was run. Run IDs resolve through the external J7 log
+manifest; raw logs are kept outside the repository and are not part of a clone.
 or the working notes they cite. No host names appear in this log.
 Historical log references that could not be recovered are listed in
 [the archive evidence register](archive/log-evidence-status.md).
@@ -121,3 +125,28 @@ Working copy / code sha / Go + Pion versions.
 | ... | <evidence file + run ID> |
 Sync status: not synced / synced <where, when>.
 ```
+
+
+## 2026-12-09 — Owner-directed track discipline and hardware-qualified capacity targets (documentation-only)
+
+Base source: `main` at `3c7487b10606828f4ac57a160487c3d3ebf3e5fe`.
+This change codifies execution rules in the existing `AGENTS.md` and
+`docs/MASTER-TRACK.md`; it does not change runtime code, dependencies,
+public APIs, or benchmark behavior.
+
+| Change | Verification / limitation |
+|---|---|
+| Required T00–T10 task anchor, full pre-edit inspection, main-only safe writes, explicit diff/tree review, existing-owner reuse, test/prototype boundaries, and end-of-milestone tree-delta audit | Documentation-only governance. No Go/SDK/runtime tests were run by this change. |
+| Preserve shared immutable RTP payloads, bounded independent queues, default SRTP replay protection, H.264 picture-level frame counting, and idempotent publisher retry/rejoin as regression invariants | Existing tests and owners were referenced; no implementation was modified and no new test result is claimed. |
+| Clarify capacity profile: at least 5,000 managed room identities on the reference Apple M5 MacBook and at least 1,024 on a named normal/low-end PC; retain 10 publishers + 5,000 viewers as the separate per-room media target | Existing M5 empty-identity evidence is not upgraded to active-media capacity. The low-end PC gate and real media gates remain open. |
+| Matched LiveKit benchmark discipline and preregistration mismatch | Frozen preregistration remains unchanged. The 5-fps frame gate / 720p30 1.2 Mbps top-layer conflict and separate 2.5 Mbps draft must be amended before any comparison run. |
+| Source manifest | Updated the existing generated hashes for the three edited Markdown files; the manifest itself remains excluded by its generator. GitHub CI on this new commit is the post-change check. |
+
+GitHub reported `main` as unprotected at the base commit. This documentation
+change does not alter repository settings; an owner/admin must enable and
+verify force-push/deletion protection and restricted write access. No local
+Mac working tree was available to inspect from this session; no claim is made
+that local uncommitted or untracked changes were checked.
+
+No VM, browser, network, capacity, or LiveKit benchmark was run for this
+documentation-only change. No runtime or production capability is claimed.

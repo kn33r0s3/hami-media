@@ -23,11 +23,12 @@ The objective is **developer dependence through reliability**—not a narrow ben
 
 These are product requirements, not current certified capacities:
 
-1. **Room availability:** one server must provision and maintain at least **5,000 available rooms**.
-2. **Per-room target:** a room must support **10 concurrent publishers and 5,000 viewers**.
-3. **Aggregate active capacity:** support as many simultaneously active rooms as the actual machine and network safely sustain. Derive this from CPU, memory, sockets, file descriptors, UDP buffers, bandwidth/egress, packet rates, queue depth, and measured tail latency. Do not invent a permanent arbitrary product ceiling.
-4. Room availability and active media capacity are different measurements. 5,000 empty rooms do not prove 5,000 active rooms. One room at 10 publishers and 5,000 viewers does not prove all rooms can run at that load simultaneously.
-5. Aggregate load is a measured capacity curve, not a guessed multiplication of per-room limits. Every test records provisioned rooms, active rooms, publishers, subscribers, traffic profile, and duration.
+1. **MacBook room-identity target:** provision and maintain at least **5,000 managed room identities** on the reference Apple M5 MacBook (10 cores, 24 GiB RAM). This is a mandatory test target, not a claim of 5,000 active media rooms.
+2. **Normal/low-end PC minimum:** provision and maintain at least **1,024 managed room identities** on a normal or low-end supported server. Before certification, name the actual reference PC and record CPU, RAM, OS/kernel, Go version, and storage/network context; do not substitute an invented machine profile.
+3. **Per-room media target:** one room must support **10 concurrent publishers and 5,000 viewers** with the agreed media profile and receiver-visible quality gates.
+4. **Aggregate active capacity:** support as many simultaneously active rooms as the actual machine and network safely sustain. Derive this from CPU, memory, sockets, file descriptors, UDP buffers, bandwidth/egress, packet rates, queue depth, and measured tail latency. Do not invent a permanent arbitrary product ceiling.
+5. Room identity availability and active media capacity are different measurements. Empty identities do not prove active media capacity. One room at 10 publishers and 5,000 viewers does not prove all rooms can run at that load simultaneously.
+6. Aggregate load is a measured capacity curve, not a guessed multiplication of per-room limits. Every test records hardware, provisioned rooms, active rooms, publishers, subscribers, traffic profile, and duration.
 
 ## 2. Fixed roadmap governance
 
@@ -37,6 +38,8 @@ The mission and ordered subtracks below are fixed. Work progresses in order beca
 - Do not reorder, delete, rename, or weaken a subtrack or acceptance gate because a test is difficult or a result is inconvenient.
 - Status, evidence, blockers, outcomes, and task-level implementation notes may be appended without changing the track.
 - A scope, order, or gate change requires the repository owner's explicit decision, a dated change-log entry, and preservation of the previous wording.
+- Before each implementation task, name the exact active `Txx` item, its order (T00=1/11 through T10=11/11), the exact scope clause, existing source/test owner, current implementation classification, and acceptance evidence. Carry this anchor into the change record/commit.
+- If an idea does not fit the active item, park it in the deferred-idea table under T10 below with its earliest eligible existing track and entry condition. Parking an idea does not authorize early implementation.
 - Existing archive/job-list docs remain historical evidence; they do not create parallel current execution tracks.
 - Source and tests at current main are authoritative for what exists. The architecture atlas is the navigable whole-repository map. This document is the one route from current repository to mission success.
 - A passing test proves only the behavior and environment it exercised. Unit tests do not become remote-device, network, capacity, soak, security, or production certification.
@@ -87,7 +90,7 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 
 **Owners:** main.go, rooms.go, room_runtime.go, serve.go, sfu_mux.go, adaptation.go, and existing router, isolation, room-runtime, forwarding, slow-viewer, and media tests.
 
-**Scope:** publisher/track registration and removal; room-local router/runtime; subscriptions; packet fan-out; independent bounded subscriber queues; RTP ownership/copying; peer/room admission; concurrent join/leave/delete; room draining; publisher/viewer lifecycle cleanup; no cross-room packet, presence, or feedback leakage.
+**Scope:** publisher/track registration and removal; room-local router/runtime; subscriptions; packet fan-out; independent bounded subscriber queues; immutable shared RTP payload fan-out with header/extension copies only where mutation requires isolation; RTP ownership/copying; peer/room admission; concurrent join/leave/delete; room draining; publisher/viewer lifecycle cleanup; no cross-room packet, presence, or feedback leakage. Preserve the compressed-RTP fast path and the existing per-subscriber bounded queue model while fixing correctness.
 
 **Exit:** concurrent room churn is correct; every exit path cleans endpoints and releases admission; one slow viewer cannot stall a healthy viewer; no cross-room tracks/RTCP; shutdown leaves no orphan tracks, queues, peers, or goroutines; normal forwarding remains compressed RTP without mandatory decode/transcode/mix. Test proof-server and browser serve paths separately where both exist.
 
@@ -99,7 +102,7 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 
 **Owners:** serve.go, session_resume_helpers_test.go, signaling.go, peer_signal.go, sdk/web/hami.js, and current tests. The proof-only reconnect helper is not the browser SDK lifecycle.
 
-**Scope:** explicit leave vs unexpected loss; PeerConnection state; idempotent server cleanup; grace policy; ICE restart/rejoin; bounded backoff/jitter; safe renegotiation; preserve local tracks and identity; stale-callback suppression; concurrent-retry suppression; token refresh/expiry; publisher/viewer recovery; server restart behavior.
+**Scope:** explicit leave vs unexpected loss; PeerConnection state; idempotent server cleanup; grace policy; ICE restart/rejoin; bounded backoff/jitter; safe renegotiation; preserve local tracks and identity; stale-callback suppression; concurrent-retry suppression; token refresh/expiry; publisher/viewer recovery; server restart behavior. Publisher rejoin with the same identity must not leave stale registrations/tracks or duplicate admission, and every cleanup/retry path must be idempotent. The existing failed-registration retry regression is not a substitute for a real HamiClient/browser rejoin test.
 
 **Exit:** actual HamiClient integration tests cover loss/recovery/terminal failure; no duplicate session/admission; client retry agrees with server grace/identity; explicit leave never reconnects; token expiry/refresh is safe; reconnect works against real server and second device/network. Fakes alone do not close this track.
 
@@ -123,29 +126,29 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 
 **Owners:** main.go, adaptation.go, profiles.go, codecs.go, timing.go, latency.go, stallgate.go, faultinject.go, impairment.go, plus test-only fixtures `audio_ext_prototype_test.go` and `latency_measure_test.go`; forwarding/assembler/retransmit/NACK/slow-viewer/layer/audio/timing tests.
 
-**Scope:** RTP order/sequence/timestamp/frame boundaries; packet cache/horizon; NACK/PLI/FIR and upstream write correctness; keyframe recovery; late/reordered packets; RID/layer switching at safe frame boundaries; bitrate adaptation; queue deadlines; slow-viewer containment; H.264 profiles/parameter sets; Opus continuity; A/V sync; equivalent original/retransmitted packet accounting.
+**Scope:** RTP order/sequence/timestamp/frame boundaries; packet cache/horizon; NACK/PLI/FIR and upstream write correctness; keyframe recovery; late/reordered packets; RID/layer switching at safe frame boundaries; bitrate adaptation; queue deadlines; slow-viewer containment; H.264 profiles/parameter sets; H.264 multi-slice picture grouping (count one picture/access unit, not one frame per slice/NAL); Opus continuity; A/V sync; equivalent original/retransmitted packet accounting. SRTP replay protection stays enabled in ordinary production builds.
 
 **Exit:** repeatable loss/delay/jitter/reorder/bandwidth matrices; missing frames recovered or explicitly shed with bounded impact; stale frame never blocks later frames; healthy viewers remain healthy when one slows; measured layer-switch continuity; A/V and audio meet preregistered limits; decoded-frame/playout browser evidence supplements packet tests.
 
 **Today:** broad local packet/frame/NACK/queue/adaptation coverage exists. WAN quality, real decoded-frame continuity under loss, and complete congestion control are not certified. Verified codec scope remains documented H.264/Opus; do not infer VP8/VP9/AV1.
 
-### T05 — Resource model, 5,000-room availability, active multi-room capacity
+### T05 — Resource model, 5,000 MacBook rooms, 1,024 low-end PC rooms, active multi-room capacity
 
 **Purpose:** make room availability and active media capacity measurable, predictable, and safely admitted.
 
 **Owners:** rooms.go, room_runtime.go, limits.go, capacity.go, resources.go, platform_*.go, main.go, host preflight, capacity/room tests, load/soak scripts. The test-only `observability_prototype_test.go` is not part of live capacity/metrics wiring.
 
 **Measurement ladder:**
-1. Registry/runtime create-delete with zero participants: 1, 10, 100, 1,000, then at least 5,000 rooms.
-2. Active idle signaling/presence/SSE connections measured separately from empty room records.
-3. One room at target: 10 publishers + 5,000 viewers, with real media and realistic track/subscription behavior.
+1. Registry/runtime create/list/stats/use/delete/recreate with zero participants: at least 5,000 identities on the reference M5 MacBook and at least 1,024 on the named normal/low-end PC. Record heap, RSS, goroutines, file descriptors, create/list/delete latency, concurrency, and cleanup.
+2. Active idle signaling/presence/SSE connections measured separately from empty room records on both hardware classes.
+3. One room at target: 10 publishers + 5,000 viewers, with real media and receiver-visible frame/audio quality.
 4. Multiple media-active rooms at increasing aggregate load, recording per-room and process totals.
-5. Noisy-neighbour/failure runs: high-rate next to low-rate room, slow subscribers, mass join/leave, publisher restart, room deletion, network impairment, soak.
-6. Repeat on at least two hardware classes and a remote network before general claims.
+5. Noisy-neighbour/failure runs: high-rate next to low-rate room, slow subscribers, mass join/leave, publisher restart/rejoin, room deletion, network impairment, and soak.
+6. Repeat on both hardware classes and a remote network before making general capacity claims.
 
-**Exit:** 5,000 rooms create/list/use/delete without leaks or cross-room contamination; clear per-room policy; per-room target passes on named hardware; aggregate capacity curve has safe headroom and abort limits; CPU/RAM/RSS/goroutines/FDs/socket/UDP pressure/packet rates/egress/queue/drop/p95/p99/recovery stay within preregistered gates. Defaults derive from evidence and operator configuration, not an arbitrary product maximum.
+**Exit:** at least 5,000 room identities create/list/use/delete on the named M5 MacBook and at least 1,024 on the named normal/low-end PC without leaks or cross-room contamination; clear per-room policy; the 10-publisher/5,000-viewer per-room media target passes on named hardware; aggregate capacity curve has safe headroom and abort limits; CPU/RAM/RSS/goroutines/FDs/socket/UDP pressure/packet rates/egress/queue/drop/p95/p99/recovery stay within preregistered gates. Empty-room success and active-media success are separate evidence rows.
 
-**Today:** browser serve defaults are 1,024 rooms, 100 process-wide publishers, 500 process-wide subscribers. These are admission ceilings, not capacity results. Small multi-room tests and 100 empty-room test do not prove 5,000 rooms. High-viewer proof is a different single-room path, not browser serve or multi-room capacity.
+**Today:** code sets a 5,000 room-identity ceiling and creates Pion room runtimes lazily. A local M5 test recorded 5,000 empty identities, zero Pion runtime creations while idle, and concurrent create/list/lookup/stats/delete/reuse. This does not establish 5,000 active media rooms. The 1,024-identity low-end PC run has not been certified. Current serve process defaults remain 100 publishers and 500 subscribers, with per-room limits inheriting those caps when unset; they do not yet satisfy the 10+5,000 per-room target. Single-room high-viewer proof is not browser serve or multi-room capacity proof.
 
 ### T06 — Developer SDK, integration, and importability
 
@@ -187,11 +190,13 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 
 **Owners:** docs/benchmark-preregistration.json, docs/livekit-comparison-oss.md, campaign status, scripts/compare-livekit.py, benchmark runner, validated result artifacts, release docs.
 
-**Scope:** preserve preregistered claims/win bars; preregister expanded comparison before testing. Pin LiveKit release and Hami commit; same Linux host/OS/kernel/NIC/network/codec/resolution/fps/bitrate/packet profile/publishers/viewers/rooms/duration/instrumentation. Repeat with raw logs/uncertainty. Compare CPU per packet/Mbps, memory per peer/track/subscription, egress, p95/p99, loss, recovery, isolation, reconnect, soak, deployment, SDK/API, operations.
+**Scope:** preserve preregistered claims/win bars; preregister expanded comparison before testing. Pin LiveKit release and Hami commit; same Linux host/OS/kernel/NIC/network/load-generator, codec and profile, resolution, actual encoded FPS, bitrate, keyframe interval, packet profile, publishers/viewers/rooms, ramp, duration, warm-up, and instrumentation. The media file's actual FPS/frame count/bitrate must match the declared profile and delivery gate; a mismatch blocks the experiment. Repeat with raw logs and run-to-run uncertainty. Compare CPU and RSS normalized by successfully receiver-delivered Mbps, plus raw CPU/RSS, delivered bitrate, p95/p99, frames, drops, recovery, isolation, reconnect, soak, deployment, SDK/API, and operations.
 
-**Exit:** matched/reproducible; counters semantically equivalent; at least three stable trials or preregistered design; no changing win bar after results; publish wins and losses; test developer product requirements, not only single-room density. Claim only a specific advantage against a specific version/workload.
+**Benchmark integrity blocker:** the frozen `docs/benchmark-preregistration.json` currently describes a 302/302 frame gate for a 5-fps clip while labeling the top layer 720p30 at 1.2 Mbps; `docs/livekit-comparison-oss.md` contains a separate 720p30 / 2.5 Mbps draft workload. These specifications must not be blended or run as if they match. Keep the frozen JSON and win bar unchanged. Before any comparison, add a dated, append-only amendment in the existing T09 comparison record that reconciles the source clip metadata, FPS/frame-count gate, bitrate, resolution, and trial settings. Freeze that amendment before collecting results.
 
-**Today:** LiveKit OSS v1.13.11 is pinned in reference material, but comparison remains pre-benchmark and campaign records a Linux/amd64 hardware blocker. Existing Hami high-viewer results are not matched runs. No overall win is established.
+**Exit:** matched/reproducible; counters and delivery denominators semantically equivalent; at least three stable trials or the exact preregistered design; no changing win bar after results; publish wins and losses; test developer product requirements, not only single-room density. Claim only a specific advantage against a specific version/workload. Never call lower CPU/RSS a win when delivered media quality or successful receiver throughput is lower.
+
+**Today:** LiveKit OSS v1.13.11 is pinned in reference material, but comparison remains pre-benchmark and campaign records a Linux/amd64 hardware blocker. Existing Hami high-viewer results are not matched runs. The protocol mismatch above is an additional stop condition. No overall win is established.
 
 ### T10 — Optional differentiators and research (downstream only)
 
@@ -202,6 +207,15 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 **Scope:** Hami Core discovery/ledger; direct peer; bounded state replication; peer-tree/relay scheduling; alternate packet-copy/forwarding; codec-specific improvements. Candidates for investigation, not promises.
 
 **Exit:** prior-art/architecture review; falsifiable hypothesis; bounded experiment; explicit authorization; independent control/baseline; resource/failure analysis; measured benefit after network/CPU costs; default SFU fallback; production safeguards/rollback. Research cannot weaken T01–T09.
+
+**Deferred idea backlog (parked candidates, not implementation authorization):**
+
+| Candidate | Earliest eligible existing track | Status / entry condition |
+|---|---|---|
+| Signed over-the-air update and staged rollout mechanism | T07 — security, operations, deployment | PARKED. Do not start before T07. Reuse the existing release/deploy owners; require signed artifacts, health gates, staged rollout, rollback, and operator control. |
+| IP multicast transport or multicast-assisted delivery | T10 — optional differentiators and research | PARKED. Do not start before T10. First prove supported network reachability, group membership, encryption/isolation, receiver compatibility, failure behavior, and an explicit SFU fallback. It must not silently replace the default SFU. |
+
+Add other out-of-track ideas to this table only, with a falsifiable hypothesis, earliest eligible track, existing owner, and entry condition. Do not create a separate backlog or roadmap.
 
 **Today:** prototypes/local experiments exist. No peer-tree or direct-media result is production reliability or matched LiveKit SFU proof.
 
@@ -214,7 +228,7 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 | T02 Session lifecycle | Partially IMPLEMENTED + UNIT-TESTED | c0ef serve peer cleanup; 15s disconnect grace; immediate Failed/Closed cleanup; admission/presence tests | Browser SDK reconnect, ICE restart/rejoin, token refresh, remote recovery |
 | T03 Public network | Partially IMPLEMENTED / UNKNOWN end-to-end | Public ICE settings, STUN/TURN code, credentials, relay config | Remote publish/watch, verified TURN and restrictive-network matrix |
 | T04 Media quality | UNIT-TESTED / LOCAL-LOOPBACK-TESTED | RTP/frame, NACK/cache, keyframe recovery, simulcast, slow-viewer queues; Opus helpers remain test-only fixtures, not a wired production audio service | Decoded-frame WAN quality, impairment matrix, A/V and long-session evidence |
-| T05 Capacity | UNKNOWN against target | Registry/runtime; defaults 1,024 rooms, 100 process publishers, 500 process subscribers; single-room proof anchors | 5,000-room provision test; 10+5,000 serve profile; active-room capacity curve |
+| T05 Capacity | UNKNOWN against hardware-qualified targets | 5,000 room-identity ceiling with lazy runtime allocation; recorded 5,000-empty-identity M5 test; process defaults 100 publishers / 500 subscribers; separate single-room proof anchors | 5,000 identities on M5, 1,024 on a named low-end PC, 10+5,000 real serve profile, and aggregate active-room curve |
 | T06 SDK/integration | IMPLEMENTED browser package / PROTOTYPE helpers | v0.5.0 package, CJS/ESM/types, feed example, integration docs | Version reconciliation; clean external install; browser matrix; reconnect; no native/Go library |
 | T07 Security/ops | Partially IMPLEMENTED | HMAC roles, admin, limits, metrics/readiness, deployment examples/docs | Independent review/approved pen test, remote deploy, runbooks/SLO evidence |
 | T08 Multi-node | PROTOTYPE | In-memory placement/recovery/cascade model/tests | Separate-process cross-host transport, durable state, live-media failover |
