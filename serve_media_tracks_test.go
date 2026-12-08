@@ -266,7 +266,6 @@ func TestServeHandleViewerLeaveRemovesOwnedViewer(t *testing.T) {
 	}
 }
 
-
 func waitForServeLifecycleCondition(t *testing.T, condition func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -296,7 +295,7 @@ func TestServePublisherPeerCloseReleasesPublisherAndRoomPresence(t *testing.T) {
 		t.Fatal("could not reserve publisher admission")
 	}
 	server := &m7hRemoteSFUServer{
-		router: router,
+		router:    router,
 		admission: admission,
 		publishers: map[string]m7hRemotePublisherState{
 			"publisher-1": {peer: peer},
@@ -346,8 +345,8 @@ func TestServeViewerPeerCloseReleasesSubscriptionAndAdmission(t *testing.T) {
 		t.Fatal("could not reserve subscriber admission")
 	}
 	server := &m7hRemoteSFUServer{
-		router: router,
-		admission: admission,
+		router:     router,
+		admission:  admission,
 		publishers: make(map[string]m7hRemotePublisherState),
 		viewers: map[string]viewerEndpoint{
 			"viewer-1:publisher-1": {

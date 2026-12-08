@@ -170,7 +170,6 @@ func cleanupServeViewerPeer(
 	}
 }
 
-
 // sseEvent is one event pushed to connected SSE clients.
 type sseEvent struct {
 	Type string `json:"type"` // publisher-joined, publisher-left, chat
