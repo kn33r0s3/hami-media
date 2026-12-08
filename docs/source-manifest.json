@@ -309,9 +309,9 @@
     "sdk/web/peertree.js": "0584973f7a6d81d2e2c135923c6efcbccc24497be56aacc80d9faee2cf016b31",
     "sdk/web/peertree.test.js": "1c2a34fa1b51fb3bad46b0e15bfcc795b96a753ab52045a81855bee2ef094496",
     "security.go": "013cba72e479d48de81d83c05868179b75a4b2682260f57bca56fa9c907d2feb",
-    "serve.go": "b3ddf9c35bdf3da9a2c76ba2bf4abd0b38868e5e8296e8038e21b09bfa3a04fa",
+    "serve.go": "ca5f8d1938fba4872ce87115c30c99ff44aaeaff86a9b890ba6c921c81aaebb4",
     "serve_browser_token_test.go": "9aafd9ea661fe5e5d63db143580806a0d9943300fa71dc522355a27d659d3a6d",
-    "serve_media_tracks_test.go": "9b37f8057599e0007f1ee672076a7996143f4c1cc2bec40d2f3f7f734fbc5ea4",
+    "serve_media_tracks_test.go": "c34aa0f5a462ce29e6316017f2b9aab56c2279bd8f1ae7058088d82bef8ad925",
     "session_resume.go": "72cc2e336d785009126c8fc936a939dc907660a3a0308d8062ae0bc87bddf662",
     "session_resume_test.go": "1e573ba8a1a042c15de0e28d8a9e6957115423c34719dfafe5cfc8c9f9974d7c",
     "sfu_mux.go": "ec95b00715a71284918b34257df6c18b7adc5b7335eb531ff89a9495b731bf5d",
@@ -347,7 +347,5 @@
     "turn_test.go": "966e3b7adf4c4241433b176602f2756ef6fd2381a2d2aa97e4bad50b2faf1e1f",
     "whip.go": "5a27708390c6271ca4f7458dec58400858c0f760e52714f3b4cc9cdfa0d88c61"
   },
-  "schema": "hami-media-source-manifest/v1",
-  "serve.go": "ca5f8d1938fba4872ce87115c30c99ff44aaeaff86a9b890ba6c921c81aaebb4",
-  "serve_media_tracks_test.go": "c34aa0f5a462ce29e6316017f2b9aab56c2279bd8f1ae7058088d82bef8ad925"
+  "schema": "hami-media-source-manifest/v1"
 }
