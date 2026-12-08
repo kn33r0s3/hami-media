@@ -19,7 +19,7 @@ The function/declaration inventories in chapters 05–08 and 11, Go test invento
 | Tracked files | 428 |
 | Tracked bytes | 4,381,974 | Git tree byte total at the pinned source snapshot; not runtime memory use |
 | Tracked directories | 48 |
-| Go files | 119 |
+| Go files | 121 |
 | Total Go lines | 70,684 |
 | Ordinary (non-`_test.go`) Go files | 48 |
 | Ordinary Go lines | 45,107 |
