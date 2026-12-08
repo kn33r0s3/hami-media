@@ -1,33 +1,40 @@
-`hami-media-client`
+# hami-media-client
 
-Browser WebRTC client for the self-hosted Hami-media SFU.
+Browser WebRTC SDK for the self-hosted Hami-media server. The package also
+exports the repository's direct-peer, replaceable-state, and peer-tree helper
+primitives. The direct-peer and peer-tree features remain experimental.
 
-## Install from this repository
+## Install
 
 ```sh
 npm install github:kn33r0s3/hami-media#main
 ```
 
-The package exposes CommonJS, ECMAScript modules, and TypeScript declarations:
+## Import
+
+ESM / TypeScript:
 
 ```ts
-import HamiClient from 'hami-media-client';
+import HamiClient, {
+  HamiDirectPeer,
+  HamiLiveState,
+  HamiPeerTree
+} from 'hami-media-client';
 ```
 
-Without a bundler, load the browser build from a Hami server or serve the
-repository's SDK file as a static asset:
+CommonJS preserves the historical constructor default. Named helpers are
+attached to that constructor:
 
-```html
-<script src="/sdk/web/hami.js"></script>
-<script>
-  // window.HamiClient is now available.
-</script>
+```js
+const HamiClient = require('hami-media-client');
+const { HamiDirectPeer, HamiLiveState, HamiPeerTree } = HamiClient;
 ```
 
-## Publish a live stream
+## Publish
 
-Your application backend must authenticate the user and issue a short-lived
-Hami token. Never put the HMAC signing key or the admin key in browser code.
+Your backend authenticates the application user and issues a short-lived,
+room-scoped publish token. Never put the HMAC signing key or admin key in
+browser code.
 
 ```ts
 const stream = await navigator.mediaDevices.getUserMedia({
@@ -38,99 +45,116 @@ const stream = await navigator.mediaDevices.getUserMedia({
 const publisher = new HamiClient({
   serverUrl: 'https://media.example.com',
   token: publishToken,
-  room: 'live',
+  room: 'live-event-123',
   publisherID: currentUser.id,
   viewerID: currentUser.id,
-  displayName: currentUser.displayName,
-  onConnectionState: state => console.log('publisher ICE:', state)
+  displayName: currentUser.displayName
 });
 
 await publisher.publish(stream);
 
-// When the user ends the live session:
+// On stop/unmount:
 await publisher.leave();
 stream.getTracks().forEach(track => track.stop());
 ```
 
-## Watch a live stream
+## Subscribe
+
+Track IDs are assigned by WebRTC at runtime. Discover the publisher's video
+track through `getMembers()`; do not hard-code track IDs.
 
 ```ts
 const viewer = new HamiClient({
   serverUrl: 'https://media.example.com',
   token: viewerToken,
-  room: 'live',
+  room: 'live-event-123',
   viewerID: currentUser.id,
-  subscriberID: currentUser.id + ':' + publisher.id,
+  subscriberID: currentUser.id + ':' + publisherID,
   onTrack: (track, streams) => {
     videoElement.srcObject = streams[0] ?? new MediaStream([track]);
-    videoElement.play().catch(() => {
-      // Show a play control when the browser requires a user gesture.
-    });
+    videoElement.play().catch(() => showPlayButton());
   }
 });
 
 const { members } = await viewer.getMembers();
-const publisher = members.find(member => member.id === publisherID);
-const videoTrack = publisher?.tracks.find(track => track.kind === 'video');
+const publisher = members.find(item => item.id === publisherID);
+const videoTrack = publisher?.tracks.find(item => item.kind === 'video');
 if (!videoTrack) throw new Error('Publisher has no registered video track');
 
 await viewer.subscribe(publisher.id, videoTrack.id);
 
-// On scroll-off, swipe-away, or unmount: releases the server subscription.
+// Always leave when the subscription is no longer needed.
 await viewer.leave();
 ```
 
-Use one `HamiClient` per active subscription. For a scrolling feed, keep the
-currently visible publisher subscribed, call `leave()` before subscribing to
-the next publisher, and use a distinct `subscriberID` for each simultaneous
-subscription. The repository's `/examples/feed.html` demonstrates this
-single-active-stream pattern.
+Use one `HamiClient` per active SFU subscription and a unique
+`subscriberID` for each one. Close feed subscriptions when the item scrolls
+off-screen.
 
-## Token issuance
+## Direct peer and relay helpers (experimental)
 
-The SFU verifies a signed token's room, role, identity, and expiry. Mint
-tokens only on a trusted backend or operator host using the same server-side
-HMAC key as the SFU:
+`HamiDirectPeer` sets up a separate browser-to-browser WebRTC connection.
+The Hami server handles authenticated SDP rendezvous and recipient presence;
+media and DataChannels travel peer-to-peer when ICE selects a direct route.
 
-```sh
-HAMI_SFU_HMAC_KEY_FILE=/etc/hami-media/hmac.key \
-  /usr/local/bin/hami-media -mode mint-browser-token \
-  -browser-token-room live \
-  -browser-token-subject user-123 \
-  -browser-token-role subscribe \
-  -browser-token-ttl 10m
+```ts
+const direct = new HamiDirectPeer(client, {
+  authorizeIncomingOffer: async ({ peerID }) => appMayAcceptPeer(peerID),
+  onTrack: (session, track, streams) => {
+    remoteVideo.srcObject = streams[0] ?? new MediaStream([track]);
+  }
+});
+
+await direct.waitForSignalingReady();
+const session = await direct.offer(targetIdentity, localMediaStream);
+
+// Close all direct peer connections on leave/unmount.
+direct.closeAll();
 ```
 
-For publishers, set `-browser-token-role publish`; that token grants publish
-and subscribe permissions. For viewers, use `subscribe`. The signing key
-must never leave trusted server-side infrastructure. Your backend should
-authenticate the user, choose the room and role itself, run the command
-without a shell, and return only the resulting short-lived token to that user.
+Incoming offers are denied unless the application supplies an authorization
+callback. The publisher or relay role can initiate offers; a subscribe-capable
+participant can answer after application approval. Use short-lived tokens and
+never approve arbitrary incoming offers.
 
-## Server requirements
+`HamiPeerTree.planFanout(peers, rootID, maxChildren)` is a deterministic
+topology-planning helper. It does not establish peer connections, authenticate
+assignments, enforce a relay policy on the server, repair churn, or guarantee
+that each peer has sufficient upload capacity. The bundled
+`/examples/relay-tree.html` is an experiment, not a production broadcast
+scheduler. The SFU remains the normal managed media path.
 
-The SDK is a client, not the SFU process. Self-host Hami-media separately with
-`-mode serve`. Remote browser integration needs all of the following:
+## Replaceable state channel
 
-1. Serve your application and the HTTP signaling API over HTTPS.
-2. Configure `HAMI_SFU_ICE_PUBLIC_IP`, `HAMI_SFU_ICE_PORT_MIN`, and
-   `HAMI_SFU_ICE_PORT_MAX` with the server's publicly routable address and
-   UDP media port range.
-3. Allow and route that UDP range to the Hami host. An HTTPS reverse proxy
-   forwards HTTP signaling only; it does not carry WebRTC media.
-4. Keep HMAC and admin keys server-side. Use operator-minted tokens for
-   remote clients; `/browser-token` is loopback-only.
+`HamiLiveState` encodes complete state snapshots/replacements in a bounded
+binary frame. It is for compact application state (for example poses, avatar
+transforms, or scene metadata), not a general video codec or arbitrary camera
+pixels. State payloads are capped at 60 KiB. The WebRTC DataChannel is
+unordered and configured with zero retransmits; applications must be able to
+request/resend a fresh snapshot when required.
 
-See [the developer integration guide](../../docs/developer-integration.md)
-for a complete server and backend setup.
+## Server and security requirements
 
-## Platform support
+The SDK is a browser client, not the media server. Self-host Hami-media
+separately with `-mode serve`.
 
-This package is the **browser JavaScript SDK**. It requires browser WebRTC
-APIs and H.264 support for the documented video path. It is suitable for web
-apps and browser-based views. It is not an official React Native, Swift,
-Android, Flutter, or native mobile SDK. Those clients are not yet supported.
+1. Serve application and signaling over HTTPS for remote browsers.
+2. Configure a globally routable ICE address and UDP media port range; allow
+   and route that range to Hami.
+3. Configure TURN for networks where direct ICE cannot connect.
+4. Have the application backend authenticate the user and decide room/role
+   before minting a Hami token.
+5. Keep HMAC/admin keys server-side. Redact token query parameters from
+   proxy/access logs for the members and events endpoints.
 
-The public-network media path still requires independent remote-device and
-NAT/TURN verification. A passing local browser test is not proof of remote
-production readiness or a capacity guarantee.
+## Platform boundary
+
+This is a browser JavaScript/TypeScript SDK. It can run in a browser view when
+the host WebView properly exposes WebRTC, but this repository does not ship
+supported native Flutter, Swift, Kotlin, or React Native SDKs. Verify each
+WebView/device combination independently.
+
+A successful local browser test does not certify public NAT/TURN connectivity,
+mobile support, relay scalability, or production capacity. See the main
+[developer integration guide](../../docs/developer-integration.md) and
+[known limitations](../../docs/known-limitations.md).
