@@ -266,7 +266,7 @@
     "room_runtime.go": "48269aad112d1b80ab916b14d5f20fb7f3cc79142ad1d501e50b58581abc8ed1",
     "room_runtime_test.go": "ee2d285e3b86dad34cfef8eed3a3a73eaad5b912337059004c4d51931d7e6422",
     "room_state_helpers_test.go": "af23af45c21d8e4239b011102bc45361aaa6666b0aa7b4ee82d7b6f5a2aedb14",
-    "rooms.go": "6d3eb4b2ee7ade3cb2d05179b65b4e33212262b7447fc0f293f2e782a3fca22d",
+    "rooms.go": "1d30bddda3aa976cc774d6f02f1bec636a23b88428489fb95269fc3f85d5931e",
     "sample-apps/web/README.md": "82bc1ed3720248dfa9bff5c8f3b2d6df19aef4a484cd99d8fbf7d3493d8ea7d8",
     "sample-apps/web/index.html": "4ffafb637e15fa0a6a369c01cbcb8d479dfd608fe9596314b9d742ec9bdcfb27",
     "scripts/baseline-json.py": "6a3464b4df6a22610d74759377b9866fcb61f20ccb28c0254ad78f76d5a54bcc",
