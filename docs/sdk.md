@@ -14,6 +14,16 @@ The browser package exposes CommonJS, ESM, and TypeScript declarations. The dire
 is still a Go executable started with `-mode serve`; this is not an importable
 Go SFU library.
 
+### Package root imports
+
+```ts
+import HamiClient, {
+  HamiDirectPeer,
+  HamiLiveState,
+  HamiPeerTree
+} from 'hami-media-client';
+```
+
 ## Platform scope
 
 - **Supported SDK surface:** browser JavaScript WebRTC clients, including the HamiClient SFU path.
@@ -114,6 +124,22 @@ lifecycle owns server cleanup.
 | `stopPublishing()` | Stop the outgoing publisher session but retain other client state. |
 | `leave()` | Release server subscriptions, stop publishing and close local connections/events. |
 | `getRTCConfiguration()` | Return the configured or token-derived WebRTC configuration. |
+
+## Experimental direct peer and state helpers
+
+HamiDirectPeer opens separate browser-to-browser WebRTC connections using the
+room-scoped peer-signaling endpoint. Applications must provide an incoming
+offer authorization callback. The application, not the peer, decides whether
+to accept each request.
+
+HamiLiveState transports bounded complete snapshots/replacements over an
+unordered, zero-retransmit DataChannel. It is for compact application state
+such as avatar poses or scene transforms, not arbitrary video pixels.
+
+HamiPeerTree.planFanout computes a deterministic bounded-child topology from
+a peer roster. It does not create peer connections, enforce assignments on
+the server, repair disconnects, or certify relay capacity. The relay-tree
+example is experimental; the SFU remains the managed media path.
 
 ## Token issuance and trust boundary
 
