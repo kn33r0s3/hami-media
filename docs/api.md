@@ -1,10 +1,8 @@
 # API
 
-Status: written 25 Nov 2026 for job 17.3, updated 26 Nov 2026 for the
-browser streamer (Part 4). Covers the m7h-sfu server's HTTP API as
-implemented in `main.go` (`runM7HSFUServer`) and the browser-facing
-serve mode in `serve.go` (`runServeMode`). Independent review (by
-someone who did not write it) is still owed.
+Status: updated 8 Dec 2026. Covers the M7-H proof-harness API and the
+browser-facing serve mode. The machine-readable serve-mode schema is
+[`openapi.yaml`](../openapi.yaml). Independent API review remains owed.
 
 ## Deployment boundary
 
@@ -22,16 +20,18 @@ tokens (see `docs/api-auth.md`), not the process bearer token.
 `Authorization: Bearer <token>` (passed on fd 4). Without it: **401**.
 
 **Serve mode:** Browser endpoints take an HMAC token in the JSON request
-body (`"token"` field) or query parameter (`?token=`). The token is
-minted with `-mode=mint-token`. Join tokens for publishers/viewers are
-HMAC-SHA256 (room, identity, roles, expiry) — see `docs/api-auth.md`.
+body (`"token"` field) or query parameter (`?token=`). Browser client tokens
+are minted with `-mode=mint-browser-token` or by the loopback-only development
+helper. Tokens are HMAC-SHA256 scoped to room, identity, roles, and expiry —
+see `docs/api-auth.md`.
 
 For a same-machine browser test, `-mode=serve` also provides
 `POST /browser-token` when its HTTP listener is bound to a loopback
 address. The streamer and viewer pages request short-lived tokens
 automatically when their token fields are empty. Publisher tokens grant
 publish plus subscribe (needed for room events and chat); viewer tokens
-grant subscribe only.
+grant subscribe only. Relay tokens carry relay plus subscribe and are for the
+experimental direct-peer signaling path.
 The endpoint accepts only same-origin requests with a loopback origin
 and loopback client; servers listening on non-loopback addresses refuse
 token minting.
@@ -195,8 +195,61 @@ Server-Sent Events stream. Events:
 - `publisher-joined` — data: `{"id":"...","name":"...","room":"...","joined_at":"...","tracks":[]}`. Fetch the member list to discover tracks after registration.
 - `publisher-left` — data: `{"id":"..."}`
 - `chat` — data: `{"from":"...","text":"...","at":"..."}`
+- `peer-signal` — direct-peer SDP offer/answer, delivered only to its
+  intended recipient. Do not relay or log this event to other room members.
 
 On connect, the last 50 chat messages are replayed.
+
+### GET /rooms/{room}/peers?token=\<subscribe-token\>
+
+Returns participants that currently have a live Hami peer-signaling event
+stream. It is not the application's complete or persistent room-member list.
+Relay capability is true when an active connection for that participant has
+a signed relay role.
+
+**Response (200):**
+```json
+{
+  "self": "viewer-1",
+  "peers": [
+    {"id": "publisher-1", "can_relay": false},
+    {"id": "relay-1", "can_relay": true}
+  ]
+}
+```
+
+### POST /rooms/{room}/peer-signal
+
+Send an authenticated direct-peer SDP offer or answer through the room control
+plane. Only SDP signaling traverses Hami; media and DataChannels are
+peer-to-peer when ICE establishes a direct path. TURN can still carry media.
+
+**Request:**
+```json
+{
+  "token": "<HMAC token>",
+  "to": "relay-1",
+  "signal_id": "unique-signal-id",
+  "kind": "offer",
+  "sdp": "<SDP offer or answer>"
+}
+```
+
+Offers require a publish or relay token. Answers require a subscribe-capable
+token. The sender identity is derived from the signed token, not the request.
+The target must have a live peer-signaling stream. The server forwards the
+signal only to that recipient.
+
+**Response (202):** `{"accepted":"unique-signal-id"}`
+
+**Errors:** 400 (invalid target, signal ID, kind, or SDP), 401 (invalid role,
+room, identity, or expiry), 409 (target offline), 429 (rate limit), 503
+(recipient signaling queue unavailable/full).
+
+The browser helper HamiDirectPeer is experimental. Its peer-tree planner is
+not a server-enforced production relay scheduler. See
+[agent integration](agent-integration.md) and
+[known limitations](known-limitations.md).
 
 ### POST /rooms/{room}/chat
 
@@ -301,11 +354,14 @@ latency percentiles or establish sustained media capacity by themselves.
 
 ## Request limits
 
-- JSON bodies are capped at 4 MB (`decodeM7HJSON`).
-- Chat messages are capped at 300 characters. Chat is rate-limited
-  at 10 messages/minute per IP.
-- No admin API for rooms/participants yet (job 9.4, open); no
-  webhooks (9.5), no data channel (9.8).
+- Browser signaling JSON bodies are bounded by the serve decoder and
+  individual SDP/chat fields have stricter limits.
+- Chat messages are capped at 300 characters and rate-limited at
+  10 messages/minute per IP.
+- The admin API supports room create/list/delete and participant kick/mute/
+  permission operations when the admin key is configured.
+- Direct peer signaling is implemented; it is a rendezvous/control path, not
+  an SFU subscription or a production relay-tree orchestration service.
 
 ## Errors
 
