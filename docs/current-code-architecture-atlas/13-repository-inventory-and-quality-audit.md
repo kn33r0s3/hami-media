@@ -30,6 +30,8 @@ The function/declaration inventories in chapters 05–08 and 11, Go test invento
 
 The repository tree balances exactly: **347 manifest-covered files + 77 `results/` files + 1 source-manifest file = 425 tracked files**. `scripts/source-manifest.py` deliberately excludes the manifest itself and all `results/` artifacts. The manifest is not missing those 78 entries.
 
+**Post-audit tree note:** the counts below are pinned to source baseline `31696d74668718e511f0847b2ed925b93a2153ed`, before this appendix was added. The documentation/index update at `e49477284ccf90f83dda5434408c671d8765a4e0` adds this one tracked file; the resulting tree has 426 tracked files, balanced as 348 manifest entries + 77 `results/` files + the manifest itself. No Go source changed in that documentation-only update.
+
 ### Top-level file distribution
 
 | Top-level area | Files | Classification |

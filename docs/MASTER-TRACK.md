@@ -260,7 +260,7 @@ Exact-blob comparison found no duplicated production-source blobs. Identical blo
 
 T10 is downstream and cannot bypass any prior gate. Documentation maintenance and independent test work may run in parallel only when they do not change implementation order or collide in the same subsystem.
 
-**Immediate work:** T00's atlas refresh and repository scan rules are committed. The implementation snapshot is c0ef; e1e3 adds documentation/governance only and does not change runtime code. Complete the exact-head documentation/manifest CI check, then proceed through T01 in order. The recent server peer cleanup is a useful T02 step, not a completed reconnect system. When T02 is reached, inspect and extend the existing HamiClient publish/subscribe lifecycle; do not add a second SDK or treat session_resume_helpers_test.go's helper as browser reconnect.
+**Immediate work:** the source/file reclassification baseline is `31696d74668718e511f0847b2ed925b93a2153ed`; the full inventory, test-file index and track ownership crosswalk are recorded in [the repository audit](current-code-architecture-atlas/13-repository-inventory-and-quality-audit.md). The six test-only files remain covered by tests but are excluded from the ordinary Go build. Continue through T01 in the fixed order; do not advance on code presence alone. When T02 is reached, extend the existing HamiClient publish/subscribe lifecycle. Do not create a second SDK or treat `session_resume_helpers_test.go` as browser reconnect.
 
 ## 7. Definition of success
 
