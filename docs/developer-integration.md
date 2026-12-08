@@ -1,4 +1,4 @@
-# Developer integration: self-hosted live video
+# Developer integration: self-hosted real-time media
 
 This guide connects an application to a self-hosted Hami-media SFU. Hami
 handles WebRTC publish/subscribe forwarding. Your application still owns user
@@ -65,7 +65,7 @@ const HAMI_HMAC_KEY_FILE = process.env.HAMI_SFU_HMAC_KEY_FILE;
 if (!HAMI_HMAC_KEY_FILE) throw new Error('HAMI_SFU_HMAC_KEY_FILE is required');
 
 export async function mintHamiToken({ room, userId, role }) {
-  if (!['publish', 'subscribe'].includes(role)) throw new Error('invalid role');
+  if (!['publish', 'subscribe', 'relay'].includes(role)) throw new Error('invalid role');
 
   const { stdout } = await execFileAsync(HAMI_BINARY, [
     '-mode', 'mint-browser-token',
@@ -95,6 +95,9 @@ The `publish` token includes both `publish` and `subscribe` roles;
 the `subscribe` token grants viewer access only. Do not accept `room`,
 `role`, or `userId` blindly from the browser—derive them from the
 authenticated server-side session and your own authorization rules.
+A `relay` token includes `relay` and `subscribe`; issue it only when enabling the
+experimental direct-peer path, after your backend has authorized that user to
+relay media. It is not a substitute for a `publish` token on the SFU.
 
 The `/rooms/{room}/members` and `/rooms/{room}/events` read APIs
 currently carry the subscribe token in the query string. Configure the HTTPS
