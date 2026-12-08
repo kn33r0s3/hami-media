@@ -1,0 +1,88 @@
+## Appendix C — Browser JavaScript and HTML function inventory
+
+These assets are embedded by `serve.go` or used by the standalone sample/test harness. The primary browser SDK is an experimental same-origin/global script, not a versioned package with a declared supported SDK matrix.
+
+| File | Declared functions / methods | Responsibility |
+|---|---|---|
+| `sdk/web/hami.js` | Top-level: `simulcastEncodingParameters`, `HamiError`, `scrubDetail`, `setH264CodecPreference`, `HamiClient`, `iceConfigFromToken`, `decodeTokenClaims`. `HamiClient` methods: `_post`, `publish`, `replaceVideoTrack`, `subscribe`, `join`, `muteAudio`, `muteVideo`, `shareScreen`, `stopScreenShare`, `stopPublishing`, `connectEvents`, `sendPeerSignal`, `hasRole`, `getRTCConfiguration`, `sendChat`, `getMembers`, `getPeers`, `switchLayer`, `getState`, `leave`. | Browser WebRTC client; token-aware publish/viewer peer negotiation; optional simulcast; H.264 codec preference; track replace/screen share/mute; SSE members/chat/peer events; layer switch request and lifecycle. |
+| `sdk/web/hami-direct.js` | Top-level: `HamiDirectPeer`, local `cleanup`, `onOpen`, `waitForIceGatheringComplete`, `check`. `HamiDirectPeer` methods: `_ensureEvents`, `waitForSignalingReady`, `_newPeerConnection`, `_newSignalID`, `_bindStateChannel`, `_wirePeer`, `offer`, `_acceptOffer`, `handleSignal`, `sendState`, `close`, `closeAll`. | Separate direct WebRTC peer connections and replaceable LiveState channel; incoming offers are explicitly authorized by the caller callback; direct media does not traverse the SFU router. |
+| `sdk/web/livestate.js` | `fail`, `toUint64`, `toInt64`, `asBytes`, `validate`, `encode`, `decode`, `Receiver`, `copyState`, `createReplaceableStateChannel`, `sendState`, `bindStateReceiver`; `Receiver.apply`, `Receiver.getState`. | Binary state frame format, field/payload validation, encoding/decoding, epoch and sequence handling, snapshots/replace operations and unreliable unordered DataChannel setup. |
+| `sdk/web/peertree.js` | `planFanout`. | Deterministic bounded-child peer-tree topology planner; a topology helper, not a server-side SFU subscription scheduler. |
+| `sdk/web/hami.test.js` | Test doubles/helpers discovered: `fakePeerConnection`, `newClient`; WebRTC fake methods include `addTransceiver`, `createOffer`, `setLocalDescription`, `setRemoteDescription`, `close`, `getUserMedia`, `pcFactory`. | Browser SDK tests. |
+| `sdk/web/hami-direct.test.js` | `FakeDataChannel`, `FakePeerConnection`, `fakeClient`; fake peer methods include `constructor`, `send`, `close`, `addTrack`, `createDataChannel`, `createOffer`, `createAnswer`, `setLocalDescription`, `setRemoteDescription`, `getRTCConfiguration`, `hasRole`, `_pcFactory`, `sendPeerSignal`, `authorizeIncomingOffer`, `signalingWaiter`. | Direct peer signaling, role and state-channel tests. |
+| `sdk/web/livestate.test.js` | DataChannel test helpers include `createDataChannel`, `onState`. | LiveState encode/decode/receiver/DataChannel tests. |
+| `sdk/web/peertree.test.js` | No named function declaration at top level detected. | Peer-tree planner tests. |
+| `examples/browser-token.js` | `parseHamiServerURI`, `inspectHamiToken`, `checkHamiServer`, `requestBrowserToken`. | Example-only URL validation, token claim inspection, health check and local browser token request. |
+| `examples/direct-peer.html` | `log`, `setStatus`, `waitForOpen`, `opened`, `closed`, `cleanup`, `makeRTCConfiguration`, `installDirectPeer`, `refreshStats`. | Direct peer demo page; direct WebRTC session lifecycle and diagnostics. |
+| `examples/streamer.html` | `isDeepAREffect`, `getFilterLabel`, `setStatus`, `setServerCheck`, `explainStreamerError`, `createCameraSourceVideo`, `cleanup`, `checkReady`, `stopFilterPipeline`, `drawFilterFrame`, `startFilterPipeline`, `loadDeepARSDK`, `startDeepARPipeline`, `stopDeepARPipeline`, `restoreDeepARCameraConstraints`, `changeLiveFilter`, `appendChat`. | Streamer demo; camera/microphone capture, optional DeepAR filter pipeline, publish controls, UI state and chat. |
+| `examples/viewer.html` | `setStatus`, `setServerCheck`, `explainViewerError`, `appendChat`, `addParticipantTile`, `removeParticipantTile`, `subscribeToMember`, `focusTile`, `unfocusTile`. | Viewer demo; subscription tiles, status, participant UI and chat. |
+| `sample-apps/web/index.html` | `$`, `log`. | Minimal independent sample page. |
+| `test/browser_e2e.mjs` | `spawnTracked`, `cleanup`, `main`, `mintToken`, `getServerStats`, `cdpFetch`, `createCDPSession`, `send`, `evalScript`, `waitUntil`, `startPublisher`, `startViewer`, `attemptPublisher`, `attemptViewer`, `readHostSnapshot`, `readLoopbackCounters`, `observeHamiCore`, `recordLoadPhase`, `elapsedSeconds`, `percentile`. | Browser E2E orchestration, Chromium/CDP control, publishers/viewers, host/loopback metrics and evidence output. |
+| `test/get_default_offer_sdp.mjs`, `test/get_offer_sdp.mjs` | `run` in each file. | Offer/SDP diagnostic helpers. |
+| `test/playout-test.mjs` | `countPlayoutStalls`. | Browser playout-stall sampling. |
+| `test/test_codec_capabilities.html` | `run`. | Browser codec capability inspection. |
+| `test/web-sdk-test.mjs` | `FakeTrack`, `FakeStream`, `FakePeerConnection`, `fakeFetch`. | Browser SDK fake environment test. |
+| `test/run_chrome_codec_test.mjs`, `test/test_cdp.mjs`, `test/test_suite_s4_s11.mjs`, `test/web-sdk-replace-video-test.mjs` | No top-level function declarations detected by the declaration scan. | Codec/Chrome/CDP suite, scenario runner and replace-video test. |
+
+## Appendix D — Python and shell tool inventory
+
+### Python declarations
+
+| File | Functions / classes | Responsibility |
+|---|---|---|
+| `scripts/baseline-json.py` | `read_statuses`, `main` | Construct baseline JSON from test/status inputs. |
+| `scripts/compare-livekit.py` | `load`, `main` | Compare recorded Hami/LiveKit results. |
+| `scripts/delivery-economics.py` | `sha256_file`, `parse_viewer_steps`, `validate_load_confirmation`, `parse_args`, `git_value`, `host_identity`, `record_host_observation`, `host_network_delta`, `summarize_trial_result`, `invoke_load_trial`, `main` | Controlled delivery/load trial orchestration and evidence/economics reporting. |
+| `scripts/generate-counts-table.py` | `med`, `trial_stats`, `parse_report_table`, `main` | Generate summarized counts/statistics from reports. |
+| `scripts/leak-scan.py` | `main` | Scan tracked source for sensitive local-path/credential patterns. |
+| `scripts/load-test.py` | `sha256_file`, `utc_now`, `parse_args`, `validate`, `write_manifest`, `main` | Load-test manifest, input validation, run metadata and execution entry point. |
+| `scripts/source-manifest.py` | `is_generated_artifact`, `tracked_source_paths`, `build_manifest`, `main` | Deterministic tracked-source manifest and check/write mode. |
+| `scripts/test_delivery_economics.py` | `DeliveryEconomicsRunnerTests` | Delivery-economics runner tests. |
+| `scripts/test_load_test.py` | `LoadTestRunnerTests` | Load-test runner tests. |
+| `scripts/test_source_manifest.py` | `SourceManifestTest` | Source-manifest tests. |
+| `scripts/test_verify_numbers.py` | `fixtures`, `VerifyNumbersTests` | Numeric result verifier tests and fixtures. |
+| `scripts/test_write_test_summary.py` | `WriteTestSummaryTest` | Test-summary writer tests. |
+| `scripts/validate-result.py` | `validate`, `main` | Validate structured benchmark result artifacts. |
+| `scripts/verify-numbers.py` | `VerificationError`, `require`, `decimal`, `unit_info`, `close_enough`, `load_json`, `index_trials`, `verify_percentiles`, `verify_arithmetic`, `verify_trial_counts`, `median`, `verify_repeat_stats`, `verify`, `verify_report`, `main` | Check arithmetic, percentile summaries, repeated trials and result/report consistency. |
+| `scripts/write-test-summary.py` | `sha256`, `main` | Summarize test result artifacts with hashes. |
+
+### Shell scripts and operational roles
+
+| File | Role |
+|---|---|
+| `scripts/benchmark-runner.sh` | Benchmark command/run wrapper. |
+| `scripts/build-reproducible.sh` | Reproducible build helper. |
+| `scripts/fuzz-smoke.sh` | Bounded parser fuzz smoke invocation. |
+| `scripts/host-preflight.sh` | Host readiness and safety checks before a load/scale run. |
+| `scripts/leak-scan.sh` | Shell wrapper for source leak scanning. |
+| `scripts/nightly-scale.sh` | Nightly scale-run wrapper. |
+| `scripts/record-hardware.sh` | Capture hardware/host metadata alongside evidence. |
+| `scripts/release-check.sh` | Release validation wrapper. |
+| `scripts/share-demo.sh` | Share/demo setup helper. |
+| `scripts/soak.sh` | Soak-run wrapper. |
+| `scripts/test-all.sh` | Local test/quality suite orchestration. |
+| `scripts/verify-os-tuning.sh` | OS tuning/verification checks. |
+| `scripts/vm-linux-baseline.sh` | Linux VM baseline runner. |
+| `scripts/vuln-scan.sh` | Vulnerability scanning wrapper. |
+
+### Shell/Python composition graph
+
+```mermaid
+flowchart TB
+  USER[Operator] --> PRE[host-preflight.sh]
+  PRE --> RUN[benchmark-runner.sh / load-test.py]
+  RUN --> HARD[record-hardware.sh]
+  RUN --> RAW[raw result artifacts]
+  RAW --> VAL[validate-result.py]
+  RAW --> NUM[verify-numbers.py]
+  RAW --> SUM[write-test-summary.py]
+  SUM --> COUNTS[generate-counts-table.py]
+  USER --> ALL[test-all.sh]
+  ALL --> LEAK[leak-scan.py]
+  ALL --> GO[Go format / vet / test / race / fuzz]
+  ALL --> JS[Node SDK tests]
+  ALL --> MAN[source-manifest.py]
+  RELEASE[release-check.sh] --> BUILD[build-reproducible.sh]
+  RELEASE --> LEAK
+```
+

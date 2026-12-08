@@ -1,0 +1,181 @@
+## 13. Direct-peer, peer-tree and LiveState — separate transport path
+
+```mermaid
+flowchart TB
+  A[Browser A: hami-direct.js] -->|POST offer| SERVER[peer_signal.go + serveState]
+  SERVER -->|recipient-only SSE peer-signal| B[Browser B: hami-direct.js]
+  B -->|POST answer| SERVER
+  SERVER -->|recipient-only SSE answer| A
+  A <-->|WebRTC direct PeerConnection / DataChannel / direct media| B
+  A --> LS[sdk/web/livestate.js]
+  B --> LS2[sdk/web/livestate.js]
+  LS --> FRAME[internal/livestate: versioned snapshot/delta frame]
+  LS2 --> FRAME2[receiver: epoch / sequence / snapshot validation]
+  TREE[sdk/web/peertree.js: planFanout] -. topology helper .-> A
+  TREE -. topology helper .-> B
+```
+
+This path is intentionally distinguished from the SFU forwarding route. The server is an authenticated rendezvous for SDP offers/answers and recipient presence; media and DataChannels remain peer-to-peer. The relay token role is distinct from publisher and subscriber roles. `livestate` defines a replaceable-state frame with validation, binary marshal/unmarshal, snapshot/epoch/sequence handling and a Pion DataChannel binding helper. `peertree.js` computes fanout planning; it is not an SFU route scheduler. Do not count media bypassing the server as lower Hami SFU CPU in a Hami-vs-LiveKit SFU comparison.
+
+## 14. Hami Core — separate observer, discovery and bounded operator
+
+```mermaid
+flowchart TB
+  CLI[main.go dispatch / cmd/hami-core] --> RUN[internal/hamicore.Run]
+  RUN --> OBS[host + process + network observer]
+  RUN --> INV[repository/source inventory and call graph]
+  OBS --> MODEL[entity / relation / evidence / machine model]
+  INV --> MODEL
+  MODEL --> HYP[discovery hypotheses + candidate experiments]
+  EVID[measured benchmark artifacts + hashes + provenance] --> HYP
+  HYP --> AUTHZ[scoped authorization / capability checks]
+  AUTHZ --> GATE[host resource gate + source validation]
+  GATE --> EXEC[bounded experiment / managed media trial]
+  EXEC --> COLLECT[process, network, delivery, latency, correctness evidence]
+  COLLECT --> EVAL[claim assessment / compare / rollback decision]
+  EVAL --> LEDGER[persist hash-linked ledger and decision]
+  LEDGER --> MODEL
+  RUN --> DIRECT[direct-media experiment worker]
+  DIRECT --> UDP[experimental multicast/unicast media process]
+```
+
+### Hami Core package responsibilities
+
+- `core.go`: CLI dispatch and core observation/investigation/cycle/evolve/benchmark/verify orchestration; host/process/resource evidence parsing; machine model; decisions, experiments and hash-linked event ledger.
+- `discovery.go`: repository inventory and source-function inspection; evidence/artifact integrity and source snapshots; discovery search space, hypotheses, experiment ranking, bounded interpreter/execution, resource gates and outcome persistence.
+- `architecture.go`: builds a source-level delivery architecture graph from observed/source inventory, function/type/call-edge records, paths and alternatives; persists the architecture representation.
+- `delivery.go`: reads interface byte counters and room/server stats, computes counter deltas/rates/ratios and persists host+room delivery observations while withholding unavailable/invalid metrics.
+- `operator.go`: scoped authorization and capabilities, candidate selection, managed process identity, build/start/monitor/stop lifecycle, local Pion traffic, queue/latency/CPU comparison and promotion/rollback assessment.
+- `directmedia.go` + `directmedia_worker.go`: separate experimental worker contract, publisher/receiver process management, local multicast/unicast packet writers, RTP/H.264 payload handling, counters, resource checks and evidence records. It is not the ordinary room SFU's per-viewer forwarding path.
+- `platform_darwin.go`, `platform_linux.go`, `platform_other.go`: OS-specific machine/process/CPU/RSS/network/memory readers and GPU probe availability.
+- `h264.go`: H.264 Annex-B frame parsing and first macroblock-in-slice helper used for codec-oriented inspection/experiments.
+- `rendition.go`: choose an available video rendition from requested/best-available inputs.
+
+Hami Core is invoked from the Hami-media executable and can operate a managed local Hami-media child process, but it is not called per packet by `sfuRouter`. Its ledger/experiments must label Hami Core-originated actions separately from Copilot/manual changes, and a decision or architecture graph is not benchmark evidence until backed by validated measurements.
+
+## 15. Offline packager, recording and other adjacent prototypes
+
+```mermaid
+flowchart LR
+  FILE[Local Annex-B H.264 file] --> CLI[cmd/hami-packager]
+  CLI --> PKG[outputs/packager.go]
+  PKG --> INIT[MP4 init segment: ftyp + moov]
+  PKG --> SEG[Keyframe-aligned media segments: moof + mdat]
+  SEG --> PLAY[HLS media playlist]
+  INIT --> PLAY
+
+  CONSENT[recording consent store] --> REC[recording.go recorder]
+  LIVE[Live SFU room] -. no current integration .-> REC
+  WHIP[whip.go: SDP offer + track callback] -. room-router wiring absent .-> LIVE
+  CDN[cdn_sim.go synthetic edge simulator] -. simulated measurements only .-> FILE
+```
+
+- `outputs/packager.go` parses Annex-B NAL units, emits MP4 boxes, constructs AVC configuration, emits keyframe-aligned media segments and writes HLS playlists. `cmd/hami-packager` is the CLI wrapper.
+- `recording.go` has consent persistence, recording state, segment bookkeeping, MP4 finishing/remux and expiry/deletion helpers. It is not connected to live room output or a production egress HTTP API.
+- `whip.go` implements an SDP offer handler and track callback prototype; it is not integrated with room router admission and forwarding.
+- `cdn_sim.go` simulates edge/origin fetches and hit ratios; it is not a deployed CDN.
+- `multinode.go` maintains in-memory node/room state, heartbeat, placement, drain/recovery and worker cascade. It has no cross-host media relay or durable shared state; current recovery tests do not recreate live PeerConnections on another host.
+
+## 16. Admin, observability, readiness and shutdown
+
+```mermaid
+flowchart TB
+  ADMINREQ[Admin HTTP request] --> AUTH[adminAuth / requireAdmin]
+  AUTH --> ROOMOPS[create/list/delete room, kick, mute, permissions]
+  ROOMOPS --> REG[roomManager + runtime leases]
+  ROOMOPS --> EVT[webhookDispatcher]
+  EVT --> SIGN[HMAC webhook signing]
+  SIGN --> DEST[configured webhook destination]
+
+  SERVER[server components] --> METRICS[Prometheus / metrics snapshots]
+  SERVER --> LOG[structured logger]
+  SERVER --> READY[dependency readiness registry]
+  SIGNAL[shutdown signal] --> SHUT[drain rooms / close resources]
+  SHUT --> READY
+  METRICS --> DASH[observability/dashboard.json]
+  READY --> ALERT[observability/alerts.yaml]
+```
+
+`observability.go` defines in-process metrics, Prometheus text formatting, structured logging, alert rule evaluation, dependency readiness and shutdown coordination. `room_runtime.go` separately exposes SFU room/process stats and room metrics. `main.go` provides its own router counters and `/metrics` handler for the M7-H SFU service. These are related observability surfaces, not necessarily a single unified telemetry registry. `admin.go` has independent admin auth/room handlers and signed webhook dispatch helpers; the existence of a webhook dispatcher does not imply complete externally configured production webhook service coverage.
+
+## 17. Existing tests and what they validate
+
+```mermaid
+flowchart TB
+  SRC[Go runtime + internal packages] --> UNIT[unit / parser / state tests]
+  SRC --> INT[in-process Pion integration tests]
+  SRC --> RACE[concurrency / race tests]
+  SRC --> FUZZ[SDP / RTP / RTCP / signaling fuzz smoke]
+  SDK[sdk/web] --> JS[node test suite]
+  BROWSER[serve + embedded browser app] --> E2E[headless Chromium E2E]
+  SCRIPTS[scripts/] --> POLICY[leak scan / source manifest / result validation]
+  UNIT --> CI[GitHub Actions CI]
+  INT --> CI
+  RACE --> CI
+  FUZZ --> CI
+  JS --> CI
+  E2E -. separate invocation / result artifact .-> CI
+  POLICY --> CI
+```
+
+Test names are indexed in Appendix B. The broad test design includes auth scope, room concurrency/draining, track and subscription cleanup, NACK queue bounds/recovery, frame assembly, slow-viewer isolation, audio forwarding, ICE/TURN behavior, H.264 layers/adaptation, observability, browser client protocol, LiveState replay/epoch rules, Hami Core discovery/ledger/operator gates, packager output structure and platform parsers.
+
+### CI at this snapshot
+
+`.github/workflows/ci.yml` has two Ubuntu jobs (`check` and `loopback-integration`). The check job runs leak scan, source-manifest validation, browser SDK Node tests, evidence summary, gofmt, `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`, fuzz smoke and cleanup of the FFmpeg WHIP test container label. The loopback job repeats formatting/vet/leak/test checks. It installs an FFmpeg WHIP client through Docker for a dedicated WHIP test helper; this CI setup detail is not part of the production media path.
+
+## 18. Deployment, build and release support
+
+```mermaid
+flowchart LR
+  DEV[Developer / Codespace] --> BUILD[Go toolchain + go.mod/go.sum]
+  BUILD --> BIN[hami-media binary]
+  BIN --> SYSTEMD[deploy/hami-media.service + .socket]
+  SYSTEMD --> FD[systemd socket activation: listener fd 3 / private token fd 4]
+  FD --> M7H[m7h-sfu server]
+  BUILD --> LAUNCH[deploy/launch helper]
+  BUILD --> DOCKER[Dockerfile: proof/capacity style image]
+  CI[GitHub Actions] --> VALIDATE[format / vet / test / race / fuzz / leak / SDK]
+  VALIDATE --> RELEASE[scripts/release-check.sh + reproducible build]
+```
+
+- `deploy/hami-media.service` and `.socket` configure systemd service/socket activation for the M7-H server contract.
+- `deploy/launch/main.go` is a launch helper.
+- `Dockerfile` is multi-stage and builds a non-root runtime image, but comments call out the listener contract gap: M7-H accepts inherited fd 3 and does not expose a normal `--listen` flag; it is not a ready-made general-purpose browser server image.
+- `.devcontainer/devcontainer.json` configures the Codespaces/devcontainer environment.
+- `.githooks/pre-commit` is a repository local hook; CI does not depend on the user enabling it.
+- `scripts/build-reproducible.sh`, `release-check.sh`, `source-manifest.py` and validation scripts support build/provenance/release checks.
+
+## 19. Current known boundaries that alter how the drawings must be interpreted
+
+These are not optional footnotes. They determine which arrows are real and which are only planned/prototyped:
+
+1. Browser `serve` is an experimental browser-facing HTTP service. It does not terminate TLS itself; the automatic browser-token mint endpoint is loopback/same-origin only. Remote clients need operator-minted room/role tokens and external trusted HTTPS/network controls.
+2. Public-network ICE/TURN/NAT traversal has not passed the full real-browser remote-network end-to-end verification path.
+3. Media codec support is H.264-focused; VP8/VP9/AV1 are not a verified supported matrix. Opus audio has separate forwarding/proof helpers.
+4. Adaptive RID switching consumes REMB, not TWCC; browser negotiation/decoded-frame continuity and physical packet-loss behavior remain unverified.
+5. Slow-viewer behavior is bounded queue pressure, layer step-down and eventual stop; it is not a complete WAN congestion-control implementation.
+6. Multi-room routers and room-scoped tokens exist; sustained production noisy-neighbor capacity is not established. Short synthetic/browser/Pion tests are narrower claims.
+7. No independent per-track/subscription bandwidth, file-descriptor or per-room CPU/memory budgets are established by the current admission layer.
+8. `multinode.go` is in-memory and in-process; it is not a cross-host media data plane.
+9. `whip.go` does not provide a complete room-integrated WHIP ingest path; RTMP/SRT ingest is absent.
+10. Recording helpers and the file-based HLS packager are not live room egress/recording services.
+11. No supported SDK matrix exists; `sdk/web/hami.js` is experimental. Native SDKs are absent.
+12. The room `messageBus` is not a wired Pion DataChannel chat system. `internal/livestate` has a separate Pion state-channel helper, but that is not equivalent to a product-wide media/data-channel service.
+13. The latest `main` includes direct-peer signaling and LiveState additions after the revision recorded in `docs/architecture.md`. The header of `docs/architecture.md` reports an older commit (`5c6282...`) and an older `main.go` hash, so that document is not a complete exact-head representation of this snapshot. This atlas uses `eb5d384...` as its source pin.
+14. A 19,000 participant selective topology configuration is a logical test contract; its construction does not establish 19,000 live peer media delivery capacity.
+15. Hami's router forwarding metric population does not yet match LiveKit's primary/retransmit telemetry population. Do not claim a matched CPU-per-packet win from incompatible counters.
+
+## 20. What the current architecture does *not* contain
+
+- No `internal/sfu` package or public importable SFU library.
+- No single shared room/session database or durable cluster registry.
+- No distributed room placement, cross-host media relay, or live PeerConnection migration.
+- No integrated WHIP-to-room, RTMP or SRT ingest.
+- No live recording/egress pipeline consuming room RTP.
+- No media transcoding pipeline in the central forwarding path.
+- No general-purpose CDN or edge delivery network.
+- No standard browser-to-browser data channel messaging service wired from the room message bus.
+- No proven P2P/direct media win in the SFU CPU benchmark.
+- No proven ≥2× matched LiveKit OSS CPU-per-packet advantage established by architecture alone.
+

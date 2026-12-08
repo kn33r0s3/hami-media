@@ -1,0 +1,262 @@
+# Hami-media — complete current-code architecture atlas
+
+**Snapshot:** `kn33r0s3/hami-media`, `main` at `eb5d3842678e527262a445d45bd2246b5281d7b0`  
+**Snapshot date:** 8 December 2026  
+**Module:** `github.com/kn33r0s3/hami-media` · **Go:** 1.26.0 · **Pion WebRTC:** v4.2.26  
+**Repository tree:** 394 tracked files; 119 Go files (58 non-test, 61 test files); 23 JavaScript/HTML/MJS files.
+
+> This atlas describes the code that exists at this exact commit. It does not silently substitute a proposed future architecture. A component marked *prototype*, *test-only*, *offline*, *proof-only*, or *not wired* is not part of the production SFU media path. Function indexes are exhaustive for Go declarations identified in the snapshot and cover the major browser JavaScript entry points; file and asset inventories account for the remaining repository tree. This is a system architecture, not a literal commentary on every source line. Line-level behavior remains defined by the cited source at the pinned commit.
+
+## 0. Read this architecture correctly
+
+Hami-media is not a sequential pipeline. Its running server is a concurrent system with independent lifecycles, data paths, control paths, feedback loops, background workers, bounded queues, room leases, and shutdown coordination. The diagrams below show these as interacting subsystems and state transitions.
+
+There are four important boundaries:
+
+1. **The live SFU data plane** carries publisher RTP to viewer PeerConnections through per-viewer subscriptions.
+2. **The control plane** authenticates and establishes PeerConnections, owns room/session lifecycle, handles HTTP/SSE/admin operations, and configures transport.
+3. **The proof/measurement plane** generates traffic, captures outcomes, performs preflight/watchdog checks, and scores experiments. It shares the executable and some router types, but is not itself the production request path.
+4. **The adjacent experimental systems** (Hami Core, peer-direct/LiveState, multi-node model, WHIP, recording, offline packager, CDN simulation) are distinct paths or prototypes. They must not be counted as an SFU benchmark win unless the benchmark explicitly measures that path and the competing system is measured on equivalent service semantics.
+
+## 1. System context — all major execution domains
+
+```mermaid
+flowchart TB
+  subgraph OUTSIDE[External actors and networks]
+    PUB[Publisher browser / Pion publisher]
+    VIEW[Viewer browser / Pion viewer]
+    ADMIN[Operator / admin client]
+    NET[ICE / STUN / TURN / UDP network]
+    GEN[Proof load generator / test peer]
+    OS[Host OS: CPU, memory, swap, disk, NIC, process table]
+  end
+
+  subgraph BIN[Main executable: package main]
+    CLI[main.go: command dispatch + flags]
+    WEB[serve.go: browser HTTP service]
+    M7H[main.go: M7-H remote SFU HTTP service]
+    RM[rooms.go + room_runtime.go: room registry / runtime leases]
+    AUTH[auth.go + limits.go + security.go]
+    ROUTER[main.go: sfuRouter and subscriptions]
+    FB[main.go: RTCP / NACK / PLI / FIR feedback]
+    ICE[ice.go + turn.go + platform_*.go]
+    PROOF[main.go: pair / SFU / M7-H / M9-H / audio proof modes]
+    OPS[capacity.go + profiles.go + observability.go + resources.go]
+    AUX[admin.go + peer_signal.go + recording.go + whip.go + multinode.go]
+  end
+
+  subgraph ADJ[Separate packages and adjacent products]
+    CORE[internal/hamicore + cmd/hami-core]
+    LIVE[internal/livestate + sdk/web/livestate.js + peertree.js]
+    DIRECT[sdk/web/hami-direct.js + peer_signal.go]
+    PACK[cmd/hami-packager + outputs/packager.go]
+  end
+
+  PUB <--> WEB
+  VIEW <--> WEB
+  ADMIN <--> WEB
+  WEB <--> AUTH
+  WEB <--> RM
+  M7H <--> AUTH
+  M7H <--> RM
+  RM <--> ROUTER
+  ROUTER <--> FB
+  ROUTER <--> ICE
+  ICE <--> NET
+  ROUTER --> VIEW
+  PUB --> ROUTER
+  GEN <--> PROOF
+  PROOF <--> ROUTER
+  OS --> OPS
+  OPS --> PROOF
+  CLI --> WEB
+  CLI --> M7H
+  CLI --> PROOF
+  CLI --> CORE
+  AUX <--> WEB
+  AUX <--> RM
+  DIRECT <--> WEB
+  DIRECT <--> VIEW
+  LIVE <--> DIRECT
+  PACK -. offline file input/output .-> GEN
+```
+
+**Important:** this context diagram intentionally draws proof, direct-peer, Hami Core, and offline packaging adjacent to the SFU rather than inside its RTP forwarding path. Hami Core is invoked by the executable but is not a per-packet router dependency. The direct-peer signaling path carries SDP through the server but the direct media connection is peer-to-peer. The packager operates on a local H.264 file.
+
+## 2. Repository topology — what actually exists
+
+```mermaid
+flowchart TD
+  ROOT[Repository root]
+  ROOT --> RUNTIME[Root package main: server + proof harness]
+  ROOT --> CMD[cmd/]
+  ROOT --> INTERNAL[internal/]
+  ROOT --> OUTPUTS[outputs/]
+  ROOT --> SDK[sdk/web/]
+  ROOT --> EXAMPLES[examples/ + sample-apps/]
+  ROOT --> TESTS[test/ + *_test.go]
+  ROOT --> SCRIPTS[scripts/]
+  ROOT --> DOCS[docs/]
+  ROOT --> RESULTS[results/ + test result fixtures]
+  ROOT --> DEPLOY[deploy/ + Dockerfile + .devcontainer/]
+  ROOT --> OPS[observability/]
+  ROOT --> DEEPAR[deepar/]
+
+  CMD --> C1[cmd/hami-core: delegates to hamicore.Run]
+  CMD --> C2[cmd/hami-packager: offline H.264-to-HLS CLI]
+  INTERNAL --> I1[internal/hamicore: host observer / discovery / operator / experiments]
+  INTERNAL --> I2[internal/livestate: replaceable state-frame protocol + Pion DataChannel helpers]
+  OUTPUTS --> O1[outputs/packager.go: fMP4 boxes + HLS playlists]
+```
+
+### Current package fact
+
+The live SFU, browser service, room manager, auth, TURN helpers, HTTP endpoints, media router, proof harness and most runtime code are still in the root `package main`. There is **no current `internal/sfu` package**, no importable public Go SFU library, and no separated `cmd/hami-media/main.go`. The one-package layout is an intentional fact of this snapshot, not an architectural target invented by this document.
+
+### Root source ownership map
+
+| Current files | Existing responsibility |
+|---|---|
+| `main.go` | Main CLI; all proof modes; M7-H remote server; Pion peer setup; central router, publisher tracks, viewer subscriptions, packet cache, queues, RTCP feedback, NACK recovery, frame assembly/diagnostics, audio-rung proof, scale/cascade/cell runners, remote management/metrics/profile handlers. This is the largest coupling point. |
+| `serve.go`, `peer_signal.go`, `signaling.go`, `sfu_mux.go` | Browser HTTP service, embedded browser assets, browser join/leave, SSE, chat, presence, peer SDP rendezvous, M7-H endpoint mux and signaling message parsing. |
+| `rooms.go`, `room_runtime.go`, `session_resume.go` | Room domain model and registry; per-room runtime factory; room operation leases and drain; process/room admission; reconnect/resume helper. |
+| `auth.go`, `security.go`, `limits.go`, `admin.go`, `client_errors.go` | HMAC token mint/verify; room/subject/role scopes; secret-file/TLS helpers; validation and rate limiting; admin API and webhook signing/delivery; safe client-error reporting. |
+| `ice.go`, `turn.go`, `platform_darwin.go`, `platform_linux.go`, `platform_unix.go`, `platform_windows.go`, `srtp_replay*.go` | ICE/TURN configuration and listeners; candidate classification; ICE restart/late-candidate state; host-specific socket/process observations; SRTP replay-protection build behavior. |
+| `adaptation.go`, `profiles.go`, `codecs.go`, `audio_ext.go`, `timing.go` | H.264 RID/layer adaptation; profile/bitrate selection; codec selection; Opus forwarding/active speaker/DTX/AV-sync helpers; RTP frame-rate/timestamp/jitter timing. |
+| `latency.go`, `latency_measure.go`, `stallgate.go`, `resources.go`, `observability.go`, `capacity.go` | Latency sample clocks and scoring; glass-to-glass/HLS latency report helpers; stall scoring; runtime resource samples; metrics/logging/readiness/shutdown framework; device-derived admission recommendations. |
+| `faultinject.go`, `impairment.go`, `cdn_sim.go`, `multinode.go` | Controlled loss/delay/impairment; synthetic CDN behavior; in-memory multi-node placement/worker/cascade model. These are not an independently deployed distributed SFU. |
+| `recording.go`, `whip.go` | Recording consent/segment bookkeeping/remux/retention helpers; standalone WHIP offer handler prototype. Neither is wired as a complete live room egress/ingest service. |
+| `outputs/packager.go`, `cmd/hami-packager/main.go` | Offline Annex-B H.264 parsing, MP4/fMP4 box generation, media segments and HLS playlist generation. |
+| `internal/hamicore/*`, `cmd/hami-core/main.go` | Separate host observation, code/repository inspection, evidence classification, hypotheses, bounded experiments, operator runs, local direct-media worker, ledger. Not the SFU hot path. |
+| `internal/livestate/*`, `sdk/web/livestate.js`, `sdk/web/peertree.js`, `sdk/web/hami-direct.js` | Replaceable state frame and peer-to-peer/direct media signalling helpers; separate experimental side channel/path. |
+
+## 3. Executable startup and command dispatch
+
+```mermaid
+flowchart TD
+  START([process starts]) --> SUB{first argument is Hami Core or direct-media worker command?}
+  SUB -- yes --> CORE[hamicore.Run(args)]
+  SUB -- no --> CAP{first argument = capacity?}
+  CAP -- yes --> CAPRUN[runCapacityCommand: detect host + report]
+  CAP -- no --> FLAGS[register flags / parse flags]
+  FLAGS --> VALID[validate mode, score mode, bounds, explicit overrides]
+  VALID --> SELECT{selected mode}
+  SELECT -->|pair| PAIR[runLocalPair / loopback Pion pair]
+  SELECT -->|sfu| SFU[local SFU proof]
+  SELECT -->|sfu-single| SINGLE[scale proof; optional cell workers]
+  SELECT -->|sfu-cascade| CASCADE[worker-cascade proof]
+  SELECT -->|m7h| M7H[M7-H remote publisher/viewer proof]
+  SELECT -->|m9h| M9H[19,000-participant selective-subscription topology proof]
+  SELECT -->|audio-rung1| AUDIO[Opus audio rung proof / mixer]
+  SELECT -->|m7h-sfu| REMOTE[long-lived M7-H SFU server]
+  SELECT -->|serve| BROWSER[standalone browser HTTP/SFU server]
+  SELECT -->|turn-server| TURN[standalone TURN listener]
+  SELECT -->|mint-token| TOKEN[mint signed server token]
+  SELECT -->|mint-browser-token| BTOKEN[mint short-lived browser token]
+  CORE --> END([exit])
+  CAPRUN --> END
+  PAIR --> END
+  SFU --> END
+  SINGLE --> END
+  CASCADE --> END
+  M7H --> END
+  M9H --> END
+  AUDIO --> END
+  REMOTE --> END
+  BROWSER --> END
+  TURN --> END
+  TOKEN --> END
+  BTOKEN --> END
+```
+
+### Startup guard behavior
+
+`main.go` owns the flags and validation. The runtime supports proof-specific limits and server-specific admission limits; they are not interchangeable. It checks score mode, duration/windows, room caps, publisher/subscriber overrides, cell arguments, local-experiment permission and heap limits before executing a selected mode. Capacity detection supplies defaults only where configured; explicit operator settings are treated separately. Large proof runs use a host preflight and an in-run watchdog, plus optional heap-budget monitoring. Host checks are safety gates, not capacity evidence.
+
+### Main mode families
+
+| Family | Meaning | Evidence boundary |
+|---|---|---|
+| `pair`, `sfu`, `sfu-single`, `sfu-cascade` | Local Pion peers and synthetic/source-file media for forwarding and scale proof. | Local executable and test network; not proof of public-network browser capacity. |
+| `m7h`, `m9h` | Proof/controller modes using remote publisher/viewer topology or the logical 9,000 publisher + 10,000 viewer selective-subscription event. | `m9h` topology construction is not a capacity result. |
+| `audio-rung1` | Opus source/listener/mixer proof. | Separate audio behavior/measurement, not the H.264 video scale benchmark. |
+| `m7h-sfu` | Long-lived HTTP-managed SFU server; parent-provided listener and private bearer token are part of the M7-H process contract. | Server/control endpoints and Pion peers. |
+| `serve` | Browser-facing HTTP service; listener opened by this process. | Built-in browser demo and experimental browser client. |
+| `turn-server`, token helpers, `capacity` | Standalone infrastructure helpers. | Not SFU forwarding modes. |
+
+## 4. Runtime topology — process, room and PeerConnection ownership
+
+```mermaid
+flowchart TB
+  subgraph PROCESS[One hami-media process]
+    ROOT[Root m7hRemoteSFUServer / process owner]
+    API[Shared Pion API, ICE setting, UDP mux / shared transport config]
+    ADMISSION[Process-wide publisher + subscriber admission counters]
+    ROOMS[roomManager: rooms / creating / deleting / closing]
+    SERVESTATE[serveState: browser members, SSE brokers, chat, peer presence]
+    ADMIN[adminServer]
+    ROOT --> API
+    ROOT --> ADMISSION
+    ROOT --> ROOMS
+    ROOT --> SERVESTATE
+    ROOT --> ADMIN
+
+    subgraph ROOM_A[Room A runtime]
+      RA[room object + runtime lease]
+      RTA[room-local m7hRemoteSFUServer]
+      ROUTERA[room-local sfuRouter]
+      PUBA[Publisher PeerConnections + published tracks]
+      VIEWA[Viewer PeerConnections + sfuSubscriptions]
+      RA --> RTA --> ROUTERA
+      ROUTERA <--> PUBA
+      ROUTERA <--> VIEWA
+    end
+    subgraph ROOM_B[Room B runtime]
+      RB[room object + runtime lease]
+      RTB[room-local m7hRemoteSFUServer]
+      ROUTERB[room-local sfuRouter]
+      PUBB[Publisher PeerConnections + published tracks]
+      VIEWB[Viewer PeerConnections + sfuSubscriptions]
+      RB --> RTB --> ROUTERB
+      ROUTERB <--> PUBB
+      ROUTERB <--> VIEWB
+    end
+    ROOMS --> RA
+    ROOMS --> RB
+    ADMISSION -. shared process ceiling .-> RTA
+    ADMISSION -. shared process ceiling .-> RTB
+    API -. shared Pion API / configured mux resources .-> RTA
+    API -. shared Pion API / configured mux resources .-> RTB
+  end
+```
+
+### Ownership and isolation rules in the current implementation
+
+- `roomManager` is the process registry. Concurrent create/delete is reserved through `creating` and `deleting`; a room ID cannot be recreated while its old runtime is draining.
+- Each room has a distinct `m7hRemoteSFUServer` child and distinct `sfuRouter` with its own publisher, viewer, track and subscription state.
+- A room request must acquire a runtime lease. Deletion marks the room closing, rejects new leases, waits for active operations to release, then closes the router/runtime and room-scoped state.
+- Process-wide publisher/subscriber admission counters are shared across room runtimes; optional room limits inherit the process limits unless explicitly configured.
+- The root shares Pion API and configured ICE/UDP-mux resources with room children. That does **not** make room track maps, subscription queues or router state shared.
+- `serveState` is a parallel browser-presence/chat/SSE/peer-presence store. The room participant/profile model in `rooms.go` is described in source comments as separate from the active signaling runtime's PeerConnections/router state. Do not assume these maps are a single transactional database.
+- Per-endpoint operation locks serialize operations on a matching endpoint identity. They are not the per-packet forwarding lock.
+
+### Room lifecycle state machine
+
+```mermaid
+stateDiagram-v2
+  [*] --> Absent
+  Absent --> Creating: reserve room name
+  Creating --> Active: create room runtime + router + auth scope
+  Creating --> Absent: factory/init failure
+  Active --> Active: acquire lease / operation
+  Active --> Closing: delete or process shutdown
+  Closing --> Closing: reject new lease; wait activeOps
+  Closing --> Draining: activeOps reaches zero
+  Draining --> Closed: close router, peer connections, state, counters
+  Closed --> Absent: remove registry entry
+  note right of Active
+    New room ID cannot reuse a name
+    while its prior runtime is draining.
+  end note
+```
+
