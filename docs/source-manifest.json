@@ -30,7 +30,7 @@
     "cluster_c_fuzz_test.go": "3ee08e3a262f983a81d804c92fc3080f31bff1bdbd52c67770931a66838d1173",
     "cluster_c_section6_test.go": "5e9698fb96d91f327dd6cd833bf0b806aba5c67f4f73b9d522b1f9a360505564",
     "cluster_c_section7_test.go": "57076cb32b8995a7bced100bfda5c839dce574c29bf6709e36509aaa83bf9680",
-    "cluster_c_section8_test.go": "e7f44dd0d53f127533a2ea419db638c069ed7cd0bcbfb7fd857b45a148d1ce95",
+    "cluster_c_section8_test.go": "5a36d8cda47629ed7efabef97fa4c8370c93a00c0a3d160dea444c64b31d3b91",
     "cluster_c_section9_test.go": "ee07753b7af6cdd079827ff17d81eb5d5e9bf83ce7843fa49ea80112fff50492",
     "clusterd_misc_test.go": "b70897b1ad684a94583ee1b991a77a3c62fe7fb1b81649e566cb580548e4beb4",
     "clusterd_test_helpers_test.go": "809bbc519f4d775b1e9bbbc0817fa685763943e106844e6ebf91ad6fcf7f8af1",
