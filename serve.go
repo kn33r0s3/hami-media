@@ -44,6 +44,133 @@ import (
 //go:embed examples sdk/web
 var browserAssets embed.FS
 
+const servePeerDisconnectGrace = 15 * time.Second
+
+// watchServePeerLifecycle removes a browser media endpoint after a terminal
+// PeerConnection state. A transient Disconnected state gets a grace window;
+// Connecting/Connected cancels that timer. This prevents short network
+// transitions from tearing down a healthy session while ensuring dead peers
+// cannot hold room admission slots forever.
+func watchServePeerLifecycle(peer *webrtc.PeerConnection, cleanup func()) {
+	if peer == nil || cleanup == nil {
+		return
+	}
+	var timerMu sync.Mutex
+	var disconnectTimer *time.Timer
+	var cleanupOnce sync.Once
+	triggerCleanup := func() {
+		cleanupOnce.Do(func() {
+			go cleanup()
+		})
+	}
+	stopDisconnectTimer := func() {
+		timerMu.Lock()
+		if disconnectTimer != nil {
+			disconnectTimer.Stop()
+			disconnectTimer = nil
+		}
+		timerMu.Unlock()
+	}
+	handleState := func(state webrtc.PeerConnectionState) {
+		switch state {
+		case webrtc.PeerConnectionStateNew,
+			webrtc.PeerConnectionStateConnecting,
+			webrtc.PeerConnectionStateConnected:
+			stopDisconnectTimer()
+		case webrtc.PeerConnectionStateDisconnected:
+			timerMu.Lock()
+			if disconnectTimer == nil {
+				disconnectTimer = time.AfterFunc(servePeerDisconnectGrace, func() {
+					if peer.ConnectionState() == webrtc.PeerConnectionStateDisconnected {
+						triggerCleanup()
+					}
+				})
+			}
+			timerMu.Unlock()
+		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
+			stopDisconnectTimer()
+			triggerCleanup()
+		}
+	}
+	peer.OnConnectionStateChange(handleState)
+	// Cover a terminal/disconnected transition that happened immediately
+	// before the callback was installed.
+	handleState(peer.ConnectionState())
+}
+
+// cleanupServePublisherPeer releases the exact publisher connection that
+// failed. The endpoint lock and pointer comparison prevent a delayed callback
+// from deleting a newer connection that reused the same publisher identity.
+func cleanupServePublisherPeer(
+	server *m7hRemoteSFUServer,
+	state *serveState,
+	roomID, publisherID string,
+	peer *webrtc.PeerConnection,
+) {
+	if server == nil || peer == nil {
+		return
+	}
+	unlockEndpoint := server.lockEndpoint("publisher", publisherID)
+	defer unlockEndpoint()
+	server.stateOps.RLock()
+	defer server.stateOps.RUnlock()
+
+	server.mu.RLock()
+	current, exists := server.publishers[publisherID]
+	server.mu.RUnlock()
+	if !exists || current.peer != peer {
+		return
+	}
+	server.discardFailedPublisher(publisherID)
+	if state != nil {
+		state.removeMember(roomID, publisherID)
+	}
+}
+
+// cleanupServeViewerPeer releases one failed subscriber connection and its
+// router queues. It checks the router's PeerConnection identity before
+// deleting state so a stale callback cannot remove a replacement viewer.
+func cleanupServeViewerPeer(
+	server *m7hRemoteSFUServer,
+	subscriberID string,
+	peer *webrtc.PeerConnection,
+) {
+	if server == nil || server.router == nil || peer == nil {
+		return
+	}
+	unlockEndpoint := server.lockEndpoint("viewer", subscriberID)
+	defer unlockEndpoint()
+	server.stateOps.RLock()
+	defer server.stateOps.RUnlock()
+
+	server.router.mu.RLock()
+	current := server.router.viewers[subscriberID]
+	matches := current != nil && current.peer == peer
+	server.router.mu.RUnlock()
+	if !matches {
+		return
+	}
+
+	server.mu.Lock()
+	_, exists := server.viewers[subscriberID]
+	if exists {
+		delete(server.viewers, subscriberID)
+	}
+	server.mu.Unlock()
+	if !exists {
+		return
+	}
+
+	// removeViewer also stops per-viewer queues and closes the PeerConnection.
+	// Its error may report that Close raced with the remote failure; registry
+	// cleanup and admission release are still required.
+	_ = server.router.removeViewer(subscriberID)
+	if server.admission != nil {
+		server.admission.releaseSubscriber()
+	}
+}
+
+
 // sseEvent is one event pushed to connected SSE clients.
 type sseEvent struct {
 	Type string `json:"type"` // publisher-joined, publisher-left, chat
@@ -1014,6 +1141,9 @@ func serveHandlePublisher(server *m7hRemoteSFUServer, state *serveState) http.Ha
 			JoinedAt: time.Now(),
 			Tracks:   []serveMediaTrack{},
 		})
+		watchServePeerLifecycle(peer, func() {
+			cleanupServePublisherPeer(server, state, roomID, request.PublisherID, peer)
+		})
 		writeM7HJSON(w, http.StatusOK, m7hRemoteSDPResponse{Answer: answer})
 	}
 }
@@ -1194,6 +1324,9 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			key:      request.Key,
 		}
 		server.mu.Unlock()
+		watchServePeerLifecycle(serverPeer, func() {
+			cleanupServeViewerPeer(server, subscriberID, serverPeer)
+		})
 		writeM7HJSON(w, http.StatusOK, m7hRemoteSDPResponse{
 			Answer:            answer,
 			Layer:             responseRenditionLayer(request.Key.Layer),

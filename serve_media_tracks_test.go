@@ -265,3 +265,112 @@ func TestServeHandleViewerLeaveRemovesOwnedViewer(t *testing.T) {
 		t.Fatal("router viewer remains after leave")
 	}
 }
+
+
+func waitForServeLifecycleCondition(t *testing.T, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if condition() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for browser media endpoint cleanup")
+}
+
+func TestServePublisherPeerCloseReleasesPublisherAndRoomPresence(t *testing.T) {
+	api := webrtc.NewAPI()
+	router, err := newSFURouter(api)
+	if err != nil {
+		t.Fatalf("create router: %v", err)
+	}
+	t.Cleanup(func() { _ = router.close() })
+
+	peer, err := router.registerPublisher(api, "publisher-1")
+	if err != nil {
+		t.Fatalf("register publisher peer: %v", err)
+	}
+	admission := &sfuProcessAdmission{maxPublishers: 1}
+	if !admission.reservePublisher() {
+		t.Fatal("could not reserve publisher admission")
+	}
+	server := &m7hRemoteSFUServer{
+		router: router,
+		admission: admission,
+		publishers: map[string]m7hRemotePublisherState{
+			"publisher-1": {peer: peer},
+		},
+		viewers: make(map[string]viewerEndpoint),
+	}
+	state := newServeState()
+	state.openRoom("room-1")
+	state.addMember(&serveMember{ID: "publisher-1", Room: "room-1"})
+
+	watchServePeerLifecycle(peer, func() {
+		cleanupServePublisherPeer(server, state, "room-1", "publisher-1", peer)
+	})
+	if err := peer.Close(); err != nil {
+		t.Fatalf("close publisher peer: %v", err)
+	}
+
+	waitForServeLifecycleCondition(t, func() bool {
+		server.mu.RLock()
+		_, registered := server.publishers["publisher-1"]
+		server.mu.RUnlock()
+		router.mu.RLock()
+		_, routed := router.publishers["publisher-1"]
+		router.mu.RUnlock()
+		publishers, _ := admission.counts()
+		return !registered && !routed && publishers == 0 && len(state.listMembers("room-1")) == 0
+	})
+}
+
+func TestServeViewerPeerCloseReleasesSubscriptionAndAdmission(t *testing.T) {
+	api := webrtc.NewAPI()
+	router, err := newSFURouter(api)
+	if err != nil {
+		t.Fatalf("create router: %v", err)
+	}
+	t.Cleanup(func() { _ = router.close() })
+
+	peer, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("create viewer peer: %v", err)
+	}
+	if err := router.registerViewer("viewer-1:publisher-1", peer); err != nil {
+		t.Fatalf("register viewer peer: %v", err)
+	}
+	admission := &sfuProcessAdmission{maxSubscribers: 1}
+	if !admission.reserveSubscriber() {
+		t.Fatal("could not reserve subscriber admission")
+	}
+	server := &m7hRemoteSFUServer{
+		router: router,
+		admission: admission,
+		publishers: make(map[string]m7hRemotePublisherState),
+		viewers: map[string]viewerEndpoint{
+			"viewer-1:publisher-1": {
+				id: "viewer-1:publisher-1", viewerID: "viewer-1",
+			},
+		},
+	}
+
+	watchServePeerLifecycle(peer, func() {
+		cleanupServeViewerPeer(server, "viewer-1:publisher-1", peer)
+	})
+	if err := peer.Close(); err != nil {
+		t.Fatalf("close viewer peer: %v", err)
+	}
+
+	waitForServeLifecycleCondition(t, func() bool {
+		server.mu.RLock()
+		_, registered := server.viewers["viewer-1:publisher-1"]
+		server.mu.RUnlock()
+		router.mu.RLock()
+		_, routed := router.viewers["viewer-1:publisher-1"]
+		router.mu.RUnlock()
+		_, subscribers := admission.counts()
+		return !registered && !routed && subscribers == 0
+	})
+}
