@@ -1,6 +1,6 @@
 {
   "name": "hami-media-client",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Browser WebRTC SDK and direct-peer/state helpers for self-hosted Hami-media",
   "license": "Apache-2.0",
   "main": "./sdk/web/index.cjs",
