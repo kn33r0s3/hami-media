@@ -1,7 +1,7 @@
 # Hami-media master track
 
 **One canonical execution roadmap for this repository.**
-**Owner:** repository owner. **Branch:** main only. **Baseline source:** `c0ef1b9c8dc980ed2713683d124bbafb54787893` (8 December 2026).
+**Owner:** repository owner. **Branch:** main only. **Implementation baseline:** `c0ef1b9c8dc980ed2713683d124bbafb54787893`. **Roadmap/atlas refresh commit:** `e1e3e54b1509652495a1b7807aa8109b3d4d6a7e` (documentation-only after the implementation baseline).
 **Mission status:** active; reliability and production proof are incomplete.
 
 ## 1. Fixed mission
@@ -103,7 +103,7 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 
 **Exit:** actual HamiClient integration tests cover loss/recovery/terminal failure; no duplicate session/admission; client retry agrees with server grace/identity; explicit leave never reconnects; token expiry/refresh is safe; reconnect works against real server and second device/network. Fakes alone do not close this track.
 
-**Today:** c0ef has server-side cleanup (15-second Disconnected grace; immediate Failed/Closed cleanup) and two local Pion tests. They test local peer closure/cleanup, not browser auto-reconnect or WAN recovery. CI run 48120437155 was still on its race step at baseline review; loopback integration had passed.
+**Today:** c0ef has server-side cleanup (15-second Disconnected grace; immediate Failed/Closed cleanup) and two local Pion tests. They test local peer closure/cleanup, not browser auto-reconnect or WAN recovery. CI run 48120437155 for the implementation baseline completed successfully in both jobs.
 
 ### T03 — Public Internet connectivity, ICE, STUN, TURN, and network deployment
 
@@ -209,7 +209,7 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 
 | Subtrack | Current classification | Already present | Gap before exit |
 |---|---|---|---|
-| T00 Repository truth | IMPLEMENTED; atlas refresh required | 12-chapter source/function/test/browser/script/evidence atlas; agent map; manifest; CI | Pin atlas; close drift; enforce pre-change scan |
+| T00 Repository truth | IMPLEMENTED; atlas refreshed and pinned to code baseline c0ef | 12-chapter source/function/test/browser/script/evidence atlas; agent map; manifest; mandatory pre-change scan | Maintain the source pin and run the pre-change scan every time |
 | T01 SFU correctness | IMPLEMENTED + UNIT-TESTED / LOCAL-LOOPBACK-TESTED | Pion router, room runtimes, isolation, bounded queues, NACK/retransmit, slow-viewer handling, local/browser tests | Remote media and sustained noisy-neighbour/failure tests |
 | T02 Session lifecycle | Partially IMPLEMENTED + UNIT-TESTED | c0ef serve peer cleanup; 15s disconnect grace; immediate Failed/Closed cleanup; admission/presence tests | Browser SDK reconnect, ICE restart/rejoin, token refresh, remote recovery |
 | T03 Public network | Partially IMPLEMENTED / UNKNOWN end-to-end | Public ICE settings, STUN/TURN code, credentials, relay config | Remote publish/watch, verified TURN and restrictive-network matrix |
@@ -235,7 +235,7 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 
 T10 is downstream and cannot bypass any prior gate. Documentation maintenance and independent test work may run in parallel only when they do not change implementation order or collide in the same subsystem.
 
-**Immediate work:** finish T00 by refreshing/verifying this existing atlas at current main, then address the earliest unclosed T01/T02 reliability requirement. The recent server peer cleanup is a useful T02 step, not a completed reconnect system. Next inspect and extend the existing HamiClient publish/subscribe lifecycle; do not add a second SDK or treat session_resume.go's helper as browser reconnect.
+**Immediate work:** T00's atlas refresh and repository scan rules are committed. The implementation snapshot is c0ef; e1e3 adds documentation/governance only and does not change runtime code. Complete the exact-head documentation/manifest CI check, then proceed through T01 in order. The recent server peer cleanup is a useful T02 step, not a completed reconnect system. When T02 is reached, inspect and extend the existing HamiClient publish/subscribe lifecycle; do not add a second SDK or treat session_resume.go's helper as browser reconnect.
 
 ## 7. Definition of success
 
