@@ -33,7 +33,7 @@ The payload is JSON:
 - `room`: the room this token grants access to. A process may host multiple
   rooms; every request selects the token's room, and an explicit `room_id`
   must match it.
-- `roles`: a subset of `["publish", "subscribe"]`.
+- `roles`: a subset of `["publish", "subscribe", "relay"]`. A publish token also carries subscribe; a relay token also carries subscribe. The relay role is for the experimental direct-peer path, not SFU publishing.
 - `sub`: the client identity. The request ID must match it.
 - `exp`: expiry as unix seconds. The token is rejected at or after `exp`. No clock-skew allowance.
 - `iat`: minted-at unix seconds.
@@ -49,6 +49,10 @@ The key comes from `HAMI_SFU_HMAC_KEY_FILE` (preferred, file `0600`) or
 `HAMI_SFU_HMAC_KEY`. Set only one. Minimum 32 characters. The key is never
 printed or logged. The default room comes from `HAMI_SFU_ROOM` (default
 `default`); browser tokens for other rooms must name that room explicitly.
+
+For browser clients, the mint-browser-token command accepts publish, subscribe,
+or relay. The relay role permits an authenticated peer to initiate direct-peer
+offers; incoming offers still require the receiving application to approve them.
 
 ## M7-H harness endpoints
 
