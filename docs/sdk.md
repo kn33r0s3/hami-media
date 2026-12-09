@@ -48,7 +48,7 @@ Required constructor fields:
 | `viewerID` | Required when calling `subscribe()`; must match the token subject. |
 | `subscriberID` | Unique subscription connection ID. Defaults to `viewerID`; set a distinct ID for multiple simultaneous subscriptions. |
 
-Other options: `displayName`, `simulcast`, `autoReconnect`,
+Other options: `displayName`, `simulcast`, `autoReconnect`, `tokenProvider`,
 `rtcConfiguration`,
 `iceGatheringTimeoutMs`, `pcFactory`, `fetchImpl`,
 `eventSourceFactory`, and media/event callbacks.
@@ -60,9 +60,30 @@ backoff and jitter after a terminal state or expired disconnect grace. It
 releases the old publisher/viewer endpoint before replacement and reuses the
 current room, identity, token, publisher stream, and viewer track selection.
 Authentication failure is reported through `onError` and stops retrying;
-there is no automatic token refresh. Explicit `leave()` and `stopPublishing()`
-cancel retries. Network recovery, token expiry, and server restart behavior
-still require separate verification.
+the SDK does not automatically mint or refresh a token. To support expiry,
+provide `tokenProvider`:
+
+```ts
+const publisher = new HamiClient({
+  serverUrl: 'https://media.example.com',
+  token: initialPublishToken,
+  room: 'live',
+  publisherID: currentUser.id,
+  autoReconnect: true,
+  tokenProvider: async ({ room, subject, role, reason }) => {
+    return appBackend.mintHamiToken({ room, subject, role, reason });
+  }
+});
+```
+
+The callback runs before the first request when the current token is expired,
+and once after a 401. Concurrent refreshes share one provider result. The SDK
+rejects a replacement token unless it is unexpired and matches the requested
+room, subject, and role; the server still independently verifies its HMAC
+signature. The application backend owns token minting and must keep the HMAC
+key server-side. Explicit `leave()` and `stopPublishing()` cancel reconnect
+retries. Server restart and remote-network recovery still require separate
+verification.
 
 ## Publishing
 

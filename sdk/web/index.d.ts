@@ -29,9 +29,17 @@ export interface HamiSubscribeResult {
   renditionDecision: unknown;
 }
 
+export interface HamiTokenRefreshContext {
+  room: string;
+  subject: string;
+  role: 'publish' | 'subscribe' | 'relay' | 'publish|relay' | 'publish|subscribe';
+  reason: 'expired' | 'unauthorized';
+}
+
 export interface HamiClientOptions {
   serverUrl: string;
   token: string;
+  tokenProvider?: (context: HamiTokenRefreshContext) => string | Promise<string>;
   room: string;
   publisherID?: string;
   viewerID?: string;

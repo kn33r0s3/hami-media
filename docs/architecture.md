@@ -13,9 +13,12 @@ incremental corrections against that snapshot.
 
 The 9 Dec 2026 T02 update adds opt-in bounded publisher/viewer rejoin to the
 existing `HamiClient` owner. Reconnect now releases the old server endpoint
-before replacement. A test-only Pion UDP-mux wrapper and real Chromium
-exercise natural ICE interruption and recovery through the browser-serving
-path; token refresh, server restart, and remote recovery remain unverified.
+before replacement and accepts an explicit application-supplied token
+provider for expiry/401 refresh. A test-only Pion UDP-mux wrapper and real
+Chromium exercise natural ICE interruption and recovery through the
+browser-serving path. The natural UDP recovery and token-refresh gates pass
+at same-host loopback scope; server restart and remote recovery remain
+unverified.
 See `docs/session-log.md` and `docs/known-limitations.md` for evidence and
 boundaries.
 

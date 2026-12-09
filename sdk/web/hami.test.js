@@ -76,6 +76,10 @@ function newClient(options = {}) {
   return { client, calls, peers, posts };
 }
 
+function signedToken(claims) {
+  return Buffer.from(JSON.stringify(claims)).toString('base64url') + '.signature';
+}
+
 test('publish negotiates three distinct RIDs only when simulcast is enabled', async () => {
   const stream = { getTracks: () => [{ kind: 'video', enabled: true }] };
   const { client, calls } = newClient({ simulcast: true });
@@ -331,22 +335,31 @@ test('relay role can offer directly without granting SFU publishing', async () =
 
 test('getPeers returns authenticated live peers and relay flags', async () => {
   let requestedURL = '';
+  const token = signedToken({
+    room: 'test-room', roles: ['subscribe'], sub: 'viewer-1',
+    exp: Math.floor(Date.now() / 1000) + 3600
+  });
   const payload = {
     self: 'viewer-1',
     peers: [{ id: 'relay-1', can_relay: true }, { id: 'viewer-1', can_relay: false }]
   };
   const { client } = newClient({
+    token,
     fetchImpl: async url => {
       requestedURL = url;
       return { ok: true, status: 200, json: async () => payload };
     }
   });
   assert.deepEqual(await client.getPeers(), payload);
-  assert.equal(requestedURL, 'http://127.0.0.1:8080/rooms/test-room/peers?token=test-token');
+  assert.equal(requestedURL, `http://127.0.0.1:8080/rooms/test-room/peers?token=${token}`);
 });
 
 test('getPeers rejects invalid subscribe token', async () => {
-  const { client } = newClient({ fetchImpl: async () => ({ ok: false, status: 401 }) });
+  const token = signedToken({
+    room: 'test-room', roles: ['subscribe'], sub: 'viewer-1',
+    exp: Math.floor(Date.now() / 1000) + 3600
+  });
+  const { client } = newClient({ token, fetchImpl: async () => ({ ok: false, status: 401 }) });
   await assert.rejects(client.getPeers(), error => error.code === 'AUTH_ERROR');
 });
 
@@ -678,6 +691,213 @@ test('reconnect stops on authentication failure and reports the terminal error',
   assert.equal(reportedError.code, 'AUTH_ERROR');
   assert.equal(client._publisherActive, false);
   await client.leave();
+});
+
+test('expired publisher token is refreshed before initial signaling', async () => {
+  const expiredToken = signedToken({
+    room: 'test-room', roles: ['publish', 'subscribe'], sub: 'publisher-1', exp: 1
+  });
+  const freshToken = signedToken({
+    room: 'test-room', roles: ['publish', 'subscribe'], sub: 'publisher-1',
+    exp: Math.floor(Date.now() / 1000) + 3600
+  });
+  const requests = [];
+  let refreshCalls = 0;
+  const client = new HamiClient({
+    serverUrl: 'http://127.0.0.1:8080',
+    token: expiredToken,
+    room: 'test-room',
+    publisherID: 'publisher-1',
+    autoReconnect: true,
+    tokenProvider: async context => {
+      refreshCalls++;
+      assert.deepEqual(context, {
+        room: 'test-room',
+        subject: 'publisher-1',
+        role: 'publish',
+        reason: 'expired'
+      });
+      return freshToken;
+    },
+    fetchImpl: async (url, options) => {
+      const body = JSON.parse(options.body);
+      requests.push({ url, body });
+      return { ok: true, status: 200, json: async () => ({ answer: 'answer-sdp' }) };
+    },
+    pcFactory: () => fakePeerConnection([])
+  });
+
+  await client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+
+  assert.equal(refreshCalls, 1);
+  assert.equal(client.token, freshToken);
+  assert.equal(requests[0].body.token, freshToken);
+  await client.leave();
+});
+
+test('publisher reconnect refreshes an expired token before rejoining', async () => {
+  const initialToken = signedToken({
+    room: 'test-room', roles: ['publish', 'subscribe'], sub: 'publisher-1',
+    exp: Math.floor(Date.now() / 1000) + 3600
+  });
+  const freshToken = signedToken({
+    room: 'test-room', roles: ['publish', 'subscribe'], sub: 'publisher-1',
+    exp: Math.floor(Date.now() / 1000) + 7200
+  });
+  const requests = [];
+  let refreshCalls = 0;
+  const client = new HamiClient({
+    serverUrl: 'http://127.0.0.1:8080',
+    token: initialToken,
+    room: 'test-room',
+    publisherID: 'publisher-1',
+    autoReconnect: true,
+    tokenProvider: async context => {
+      refreshCalls++;
+      assert.equal(context.reason, 'unauthorized');
+      return freshToken;
+    },
+    fetchImpl: async (url, options) => {
+      const body = JSON.parse(options.body);
+      requests.push({ url, body });
+      if (body.token === initialToken && url.endsWith('/publisher')) {
+        return { ok: false, status: 401, json: async () => ({ error: 'expired' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ answer: 'answer-sdp' }) };
+    },
+    pcFactory: () => fakePeerConnection([])
+  });
+  client._reconnectDelay = async () => {};
+
+  await client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+  const firstPeer = client.publishPC;
+  firstPeer.setICEState('failed');
+  await client._publisherReconnectPromise;
+
+  assert.equal(refreshCalls, 1);
+  assert.equal(client.token, freshToken);
+  assert.equal(requests.filter(request => request.url.endsWith('/publisher')).length, 3);
+  assert.equal(requests.filter(request => request.url.endsWith('/publisher')).at(-1).body.token, freshToken);
+  assert.notEqual(client.publishPC, firstPeer);
+  await client.leave();
+});
+
+test('viewer reconnect refreshes an expired token before rejoining', async () => {
+  const initialToken = signedToken({
+    room: 'test-room', roles: ['subscribe'], sub: 'viewer-1',
+    exp: Math.floor(Date.now() / 1000) + 3600
+  });
+  const freshToken = signedToken({
+    room: 'test-room', roles: ['subscribe'], sub: 'viewer-1',
+    exp: Math.floor(Date.now() / 1000) + 7200
+  });
+  const requests = [];
+  let refreshCalls = 0;
+  const client = new HamiClient({
+    serverUrl: 'http://127.0.0.1:8080',
+    token: initialToken,
+    room: 'test-room',
+    viewerID: 'viewer-1',
+    subscriberID: 'subscription-1',
+    autoReconnect: true,
+    tokenProvider: async context => {
+      refreshCalls++;
+      assert.deepEqual(context, {
+        room: 'test-room',
+        subject: 'viewer-1',
+        role: 'subscribe',
+        reason: 'unauthorized'
+      });
+      return freshToken;
+    },
+    fetchImpl: async (url, options) => {
+      const body = JSON.parse(options.body);
+      requests.push({ url, body });
+      if (body.token === initialToken && url.endsWith('/viewer')) {
+        return { ok: false, status: 401, json: async () => ({ error: 'expired' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ answer: 'answer-sdp' }) };
+    },
+    pcFactory: () => fakePeerConnection([])
+  });
+  client._reconnectDelay = async () => {};
+
+  await client.subscribeTracks([
+    { publisherID: 'publisher-1', trackID: 'video-1', kind: 'video' }
+  ]);
+  const firstPeer = client.pc;
+  firstPeer.setICEState('failed');
+  await client._viewerReconnectPromise;
+
+  assert.equal(refreshCalls, 1);
+  assert.equal(client.token, freshToken);
+  assert.equal(requests.filter(request => request.url.endsWith('/viewer')).length, 3);
+  assert.equal(requests.filter(request => request.url.endsWith('/viewer')).at(-1).body.token, freshToken);
+  assert.notEqual(client.pc, firstPeer);
+  await client.leave();
+});
+
+test('token provider rejects mismatched room, subject, role, or expiry', async () => {
+  const invalidTokens = [
+    signedToken({ room: 'other-room', roles: ['publish'], sub: 'publisher-1', exp: 9999999999 }),
+    signedToken({ room: 'test-room', roles: ['publish'], sub: 'other-subject', exp: 9999999999 }),
+    signedToken({ room: 'test-room', roles: ['subscribe'], sub: 'publisher-1', exp: 9999999999 }),
+    signedToken({ room: 'test-room', roles: ['publish'], sub: 'publisher-1', exp: 1 })
+  ];
+  for (const token of invalidTokens) {
+    const client = new HamiClient({
+      serverUrl: 'http://127.0.0.1:8080',
+      token: 'expired',
+      room: 'test-room',
+      publisherID: 'publisher-1',
+      tokenProvider: async () => token,
+      fetchImpl: async () => {
+        throw new Error('network request should not be sent');
+      },
+      pcFactory: () => fakePeerConnection([])
+    });
+    await assert.rejects(
+      client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] }),
+      error => error.code === 'AUTH_ERROR'
+    );
+  }
+});
+
+test('concurrent token refreshes share one provider result', async () => {
+  const expiredToken = signedToken({
+    room: 'test-room', roles: ['subscribe'], sub: 'viewer-1', exp: 1
+  });
+  const freshToken = signedToken({
+    room: 'test-room', roles: ['subscribe'], sub: 'viewer-1',
+    exp: Math.floor(Date.now() / 1000) + 3600
+  });
+  let resolveProvider;
+  let refreshCalls = 0;
+  const providerResult = new Promise(resolve => { resolveProvider = resolve; });
+  const client = new HamiClient({
+    serverUrl: 'http://127.0.0.1:8080',
+    token: expiredToken,
+    room: 'test-room',
+    viewerID: 'viewer-1',
+    tokenProvider: async () => {
+      refreshCalls++;
+      return providerResult;
+    },
+    fetchImpl: async (url, options) => {
+      const body = JSON.parse(options.body);
+      return { ok: true, status: 200, json: async () => ({ answer: 'answer-sdp', ...body }) };
+    },
+    pcFactory: () => fakePeerConnection([])
+  });
+
+  const publishPromise = client._ensureToken('subscribe', 'viewer-1', 'expired');
+  const viewerPromise = client._ensureToken('subscribe', 'viewer-1', 'expired');
+  resolveProvider(freshToken);
+  const [publishToken, viewerToken] = await Promise.all([publishPromise, viewerPromise]);
+
+  assert.equal(refreshCalls, 1);
+  assert.equal(publishToken, freshToken);
+  assert.equal(viewerToken, freshToken);
 });
 
 test('publish and subscribe reject missing signed-token identities before negotiation', async () => {

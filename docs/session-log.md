@@ -1,5 +1,18 @@
 # Session log
 
+## 2026-12-09 — T02 token expiry and refresh gate completed
+
+- **Task:** Add explicit application-supplied token refresh to the existing HamiClient and prove expired publisher/viewer credentials can rejoin without changing room, identity, or endpoint cleanup behavior.
+- **Track and order:** T02 — Session lifecycle, signaling, reconnect, and recovery; order 3/11.
+- **Scope clause:** “token refresh/expiry; publisher/viewer recovery; bounded backoff/jitter; stale-callback suppression; concurrent-retry suppression; explicit leave vs unexpected loss; idempotent server cleanup.”
+- **Existing owners:** `sdk/web/hami.js` HamiClient lifecycle and token-aware signaling; `sdk/web/index.d.ts` public SDK declarations; `serve.go` production browser handlers and loopback `/browser-token` mint endpoint; `test/browser_e2e.mjs` Chromium/CDP harness; `token_refresh_test.go` real-browser proof. Runtime mode: production browser `-mode serve`.
+- **Current classification:** Production-wired opt-in token refresh with SDK and same-host Chromium/loopback evidence. The token-expiry/refresh acceptance gate is PASS at this scope. T02 remains OPEN because server restart, remote-device/network, NAT/TURN, and full browser-matrix recovery are not established.
+- **Commit:** `43aa667` (`T02 (3/11): refresh expired HamiClient tokens`) adds `tokenProvider`, room/subject/role/expiry validation, 401 retry, concurrent refresh deduplication, SDK declarations/docs, focused tests, and real Chromium proof. The unrelated pre-existing untracked `.github/skills/` directory was preserved and not committed.
+- **Fail-before/pass-after:** SDK fail-before `/tmp/hami-t02-token-refresh-fail-before-20261209.log`, SHA-256 `286b0dd55f4123cd70e198c73ed21a967ffb71434310e10b39bf3a6118d5db7a`; targeted SDK pass-after `/tmp/hami-t02-token-refresh-pass-after-20261209.log`, SHA-256 `6bafdd5d7bbf51c4bebcaa20b9cab2fb9a82c98b89348e733a3566f7fc0b7dcc`; real Chromium pass-after `/tmp/hami-t02-token-refresh-browser-pass-after-20261209.log`, SHA-256 `e4d9c590caa8c166db1242f8e343fe8a47c449be2e7ffe993c8894a0f7ce2fb9`.
+- **Validation:** `gofmt -l .` empty; `go vet ./...` exit 0; `go build ./...` exit 0; 61 browser SDK tests passed; `node --check` exit 0; parser fuzz smoke exit 0; leak scan exit 0 with 0 leaks; source-manifest generation/check exit 0. `HAMI_RUN_BROWSER_TOKEN_REFRESH=1 ... go test -run '^TestBrowserServeTokenRefreshReconnect$' -count=1 -timeout=5m -v .` exit 0 in 7.256s; publisher/viewer tokens refreshed, identities remained stable, one endpoint of each kind remained, and cleanup completed. Full normal/race suites were run with the unavailable WHIP muxer excluded; each run encountered unrelated intermittent existing tests (`TestWriteM7HCPUProfileSameBinarySymbols`, `TestBrowserServeCrossRoomRTPAndRTCPFeedbackIsolation`, `TestLocalSFUSlowViewerIsolationDirectVsEgressShards`, `TestNACKProfileStaleBoundary`). The four failed tests passed in focused repeated runs (`count=10`), but the unrestricted full-suite pass remains unavailable in this environment because the installed FFmpeg lacks the WHIP muxer and timing/profile tests remain flaky under full-suite load.
+- **Unfinished:** T02 server restart, remote-device/network recovery, NAT/TURN, and full browser matrix remain unverified. The token refresh provider must remain application-owned; the SDK does not receive or store the HMAC key.
+- **Repository state:** `main` at `43aa667`; the follow-up evidence commit will update the checkpoint and manifest. The preserved untracked `.github/skills/` directory remains outside the commit.
+
 ## 2026-12-09 — T02 Linux browser reconnect proof completed
 
 - **Task:** Complete the prior T02 reconnect work in the Linux environment, preserve the uncommitted implementation/evidence, run the real browser UDP impairment proof, and leave T02 open for remote-network and token/server recovery gates.
@@ -373,3 +386,15 @@
 - **Full-suite decision:** Do not rerun the repository-wide race-20 suite in this pass. The previous run lasted about 65 minutes, was explicitly stopped, and remains incomplete; the owner requested not to waste time repeating it automatically. The focused regression and affected root-package race suite passed, but this evidence does not satisfy V1's repository-wide gate. V1 stays open; V2 is not authorized.
 - **Files and disposition:** KEEP `main.go` cancellation-before-error ordering; KEEP the deterministic regression in `main_test.go`; KEEP the fail-before/pass-after register, known-limitations, changelog, atlas note, and regenerated source manifest. No unrelated code changed.
 - **Commit:** `f5a0029` (`T01: Fix heap-budget cancellation ordering`), local on `main`; no push.
+
+## 2026-12-09 — Original repository sync
+
+- **Task:** Reconcile the local `main` branch with the original repository and push the existing T02 work to `upstream/main`.
+- **Track and order:** T02 — Session lifecycle, signaling, reconnect, and recovery; order 3/11.
+- **Scope clause:** “token refresh/expiry; publisher/viewer recovery; bounded backoff/jitter; stale-callback suppression; concurrent-retry suppression; explicit leave vs unexpected loss; idempotent server cleanup.”
+- **Existing owners:** Existing T02 HamiClient lifecycle, browser serve handlers, SDK tests, and real-browser proof; no runtime behavior changed by the sync.
+- **Current classification:** Reconciliation-only operation. Local `main` was divergent from `upstream/main`: the original repository had three commits not present locally, and local `main` had three commits not present upstream.
+- **Reconciliation:** Merged `upstream/main` into local `main` with merge commit `d850525` (`Merge remote-tracking branch 'upstream/main'`). No source conflict occurred. The merged branch is four commits ahead of `upstream/main`.
+- **Validation:** `gofmt -l .`, `go vet ./...`, `go build ./...`, 61 browser SDK tests, `bash scripts/fuzz-smoke.sh`, `python3 scripts/leak-scan.py .`, and source-manifest generation/check all exited 0. The unrestricted `go test ./... -count=1` and `go test -race ./... -count=1` runs both failed only at `TestClusterDWHIPFFmpegEncoderAttempt` because the installed Debian FFmpeg 7.1.6 lacks the `whip` muxer (`Requested output format 'whip' is not known`). All other packages passed. Rerunning both suites with only that unavailable test excluded passed: normal in 206.063s and race in 216.280s.
+- **Push result:** `git push upstream main` was rejected with HTTP 403 because the current `operationssanip-bit` credential has no write access to `kn33r0s3/hami-media`. As the writable fallback, `git push origin main` succeeded and advanced `operationssanip-bit/hami-media:main` from `68db6ef` to `8db173f`; the remote tip was verified with `git ls-remote`.
+- **Unfinished:** Grant the `operationssanip-bit` account write access to `kn33r0s3/hami-media` or authenticate as `kn33r0s3`, then retry `git push upstream main`.
