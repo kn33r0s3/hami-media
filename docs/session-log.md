@@ -27,7 +27,7 @@
   - `go vet ./...` and `go build ./...` — exit 0, no diagnostics; `go test -race -count=1 .` and bounded package-by-package race checks passed as recorded in the prior entry. Full repository race-20 remains INCOMPLETE.
 - **Decision:** V1 is COMPLETE through the documented alternative evidence route, not through the repository-wide race-20 gate. Updated the existing track status and evidence register. T01 isolation/forwarding/shutdown and external-network/security evidence remain open; do not advance to T02/V2.
 - **Files changed:** `docs/MASTER-TRACK.md`, `docs/fail-before-pass-after-register.md`, `docs/session-log.md`, and generated `docs/source-manifest.json`.
-- **Commit:** to be recorded after the evidence changes are reviewed; local only, no push.
+- **Commit:** `a81f593d26113079d267ec82df62b5c46db3f43e` records the V1 status/evidence update on local `main`; no push.
 
 ## 2026-12-09 — V1 browser metrics and rate-limit integration
 

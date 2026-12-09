@@ -349,6 +349,8 @@ commands, exit codes, and evidence artifacts when work is performed.
    only. T01 room-isolation, forwarding, shutdown, and network-evidence
    requirements remain open; V2 is not authorized. See
    `docs/fail-before-pass-after-register.md` and the 9 Dec 2026 session log.
+   **Local evidence commit:** `a81f593d26113079d267ec82df62b5c46db3f43e`
+   (not pushed).
 2. **V2 — Exclude build binaries from the source manifest** — parent track:
    T00. **Evidence: RAN (as supplied; independently verify).** Ensure
    `/hami-core` and `*.test` build artifacts are ignored, ELF and Mach-O
