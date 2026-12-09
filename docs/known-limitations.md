@@ -139,12 +139,15 @@ runners. They are sandbox failures, not code failures.
   per-subscription queue policy steps down after eight consecutive queue-full
   drops and eventually stops a viewer that remains stalled. Its layer filter
   is unit-tested, and a local Pion comparison was repeated three times with
-  11 viewers and one injected 80 ms write delay. Healthy direct-path p99 was
-  0.551–0.863 ms with no queue drops; the two-shard path measured
-  160.512–160.813 ms p99 and 5.93% healthy queue drops in all three runs.
-  Egress sharding is disabled by default. This synthetic loopback result is not
-  a WAN or browser measurement, but it does not support enabling shards as a
-  slow-viewer performance improvement.
+  11 viewers and one injected 80 ms write delay. An earlier note attributed
+  160.512–160.813 ms p99 and 5.93% queue drops to healthy viewers on the
+  two-shard path, but its raw output with per-viewer attribution was not found.
+  In a current three-run TEST rerun, the intentionally delayed viewer itself
+  measured 160.379–160.593 ms p99 and 24 queue drops per run. Healthy viewers
+  had no queue drops; their maximum p99 ranged from 0.456–0.703 ms direct and
+  0.415–0.965 ms with two shards. The older healthy-viewer attribution was not
+  reproduced. Egress sharding remains disabled by default. This synthetic
+  loopback result is not a WAN or browser measurement.
 - **Multi-room verification is incomplete.** The server now has a room
   registry and distinct per-room media runtimes, allocated lazily on first
   acquisition, room-scoped tokens, and
@@ -162,12 +165,12 @@ runners. They are sandbox failures, not code failures.
   viewers received audio and video; each room's member list contained only
   its own publisher(s). The room-local admission check also rejected a third
   publisher in the full room while audio/video continued in the other room.
-  A bounded local Pion overload test was also run for 3 seconds: one room with
-  four viewers and an injected 80 ms slow write accumulated 41 queue drops;
-  the concurrent healthy room received 1,212 packets with zero drops and
-  0.529 ms p99 forwarding latency (the two-viewer baseline was 0.358 ms).
-  A new room created after the overload received 1,212 packets with zero drops.
-  This verifies only a short, deterministic queue-pressure case. The test
+  A prior bounded local Pion overload run recorded 41 drops in the overloaded
+  room and 1,212 packets with zero drops in both the healthy and recovery
+  rooms. A fresh 3-second TEST rerun recorded 32 drops in the overloaded room;
+  the healthy room received 1,208 packets with zero drops and 0.288 ms p99,
+  while the new recovery room received 1,212 packets with zero drops. This
+  verifies only a short, deterministic queue-pressure case. The test
   connects peers directly to room-manager-created routers; it does not exercise
   HTTP signaling, browser clients, or production admission endpoints. Reproduce
   it with
@@ -184,7 +187,11 @@ runners. They are sandbox failures, not code failures.
   The raw run and structured result are
   `test/multiroom_browser_run_3.txt` and
   `test/multiroom_browser_results-2026-12-01T21-49-04-114Z.json`.
-  The browser tests use generated media, not physical devices. Sustained,
+  That historical two-room run used base commit
+  `a3a49565e2f3881eec0859edbd15def3fc482d5c` with uncommitted source changes.
+  No five-room browser result or failure artifact was found in the repository
+  or `/tmp`; the current browser multi-room churn path has not been run at this
+  checkpoint. The browser tests use generated media, not physical devices. Sustained,
   production-signaling, and remote-network noisy-neighbor behavior remain
   unverified. The short queue-pressure test does not measure CPU utilization,
   process RSS, throughput, or matched old-vs-new performance. The current
