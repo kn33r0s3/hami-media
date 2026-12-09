@@ -11,7 +11,8 @@
 - **Implementation:** `HamiClient` now reconnects the opt-in SSE event stream with bounded backoff, token-aware URL creation, room-member rehydration on open, stale-generation suppression, and explicit-leave cancellation. The existing viewer example replaces an all-ended remote `MediaStream` when fresh tracks arrive instead of retaining a dead stream.
 - **Validation:** `gofmt -l .` empty; `go vet ./...` and `go build ./...` exited 0; 63 browser SDK tests passed; `node --check` passed for SDK and browser harness; parser fuzz smoke passed; leak scan found 0 leaks; source-manifest generation/check passed. The real Chromium server-restart proof passed in 27.309s. `go test ./... -count=1 -skip '^TestClusterDWHIPFFmpegEncoderAttempt$'` passed in 211.486s and `go test -race ./... -count=1 -skip '^TestClusterDWHIPFFmpegEncoderAttempt$'` passed in 216.523s. The excluded test requires an FFmpeg build with the unavailable `whip` muxer; it was not weakened or skipped in production code.
 - **Unfinished:** Remote-device/network, NAT/TURN, and full browser-matrix recovery remain outside this evidence. The server restart result is same-host loopback only and does not certify production process orchestration.
-- **Repository state:** Local `main` at `939b4ad` before this change; commit and push pending after final validation.
+- **Commit:** `0b9ca2d` (`T02 (3/11): recover browser sessions after server restart`) contains the SDK event-stream reconnect, viewer media replacement, real Chromium process-restart proof, and directly related evidence/docs.
+- **Repository state:** Local `main` at `0b9ca2d`; push pending after manifest regeneration.
 
 ## 2026-12-09 — T02 token expiry and refresh gate completed
 
