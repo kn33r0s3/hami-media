@@ -97,8 +97,10 @@ off-screen.
 Automatic media reconnection is opt-in with `autoReconnect: true`. The client
 waits 16 seconds after an ICE `disconnected` state before retrying (the server
 uses a 15-second cleanup grace), and immediately starts bounded retries after
-`failed` or `closed`. Retries preserve the same room, participant/subscriber
-IDs, token, local stream, and selected viewer tracks. Authentication failures
+`failed` or `closed`. Before replacement, it releases the old publisher or
+viewer endpoint through the existing leave route. Retries preserve the same
+room, participant/subscriber IDs, token, local stream, and selected viewer
+tracks. Authentication failures
 are reported through `onError` and stop retrying; the SDK does not refresh or
 mint tokens. Explicit `leave()` and `stopPublishing()` cancel retries. This
 does not guarantee recovery from server restarts, token expiry, or network

@@ -49,6 +49,9 @@ Every tag gets an entry here before the tag is created (job 17.8).
 - Browser `serve` metrics now require the admin bearer key; publisher/viewer
   joins and peer signaling now enforce the existing per-IP/per-subject rate
   policies before room acquisition.
+- HamiClient reconnect now releases the old publisher/viewer endpoint before
+  replacement. A test-only UDP-mux wrapper and real Chromium proof cover
+  natural ICE interruption and recovery on one host without `CAP_NET_ADMIN`.
 - Other bug fixes in §§2-4 are clusters A/B's work; their records land in
   `docs/fail-before-pass-after-register.md`.
 

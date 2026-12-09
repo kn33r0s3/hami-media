@@ -1,6 +1,6 @@
 ## Appendix C — Browser JavaScript and HTML function inventory
 
-These assets are embedded by `serve.go` or used by the standalone sample/test harness. The browser SDK is packaged as `hami-media-client` (`package.json` v0.5.0) with CommonJS, ESM, and TypeScript entrypoints. HamiClient's SFU path is the primary browser integration. Opt-in bounded media reconnect has focused SDK tests and a manually driven local browser terminal-state pass-after; the test injected the ICE event after closing the peer. Natural interruption, automated browser E2E, public-network recovery, and token refresh remain unverified. Direct-peer/state/tree helpers remain experimental.
+These assets are embedded by `serve.go` or used by the standalone sample/test harness. The browser SDK is packaged as `hami-media-client` (`package.json` v0.5.0) with CommonJS, ESM, and TypeScript entrypoints. HamiClient's SFU path is the primary browser integration. Opt-in bounded media reconnect has focused SDK tests and a test-only Pion UDP-mux wrapper that drives real Chromium ICE interruption/recovery through the production browser-serving handlers. Three consecutive same-host runs passed; remote-network recovery, token refresh, server restart, and a full browser matrix remain unverified. Direct-peer/state/tree helpers remain experimental.
 
 | File | Declared functions / methods | Responsibility |
 |---|---|---|
