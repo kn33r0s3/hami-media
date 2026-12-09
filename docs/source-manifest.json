@@ -3,7 +3,7 @@
     ".devcontainer/devcontainer.json": "61e9d418d100ed6bdd12612146d62335d3a625712b4b14f821b0bf8e1a3c58bb",
     ".githooks/pre-commit": "64b152b8d6a0f500d11b60fee8492181eb807ec440a9d4891affe0279296773a",
     ".github/copilot-instructions.md": "11ec1bdd9fe69080d9376f18a520046643c82a2b6e6920e6b56f63ba5d45d4e1",
-    ".github/skills/hami-session-1/SKILL.md": "0905d1faf89d574d5308273f5245fbc238817d228725970e9009192639abb3ee",
+    ".github/prompts/hami-session-1.prompt.md": "3de307033644ac042ed7d54fd89d9e4863b1713214f7e750f4476a3a59345fdb",
     ".github/workflows/ci.yml": "3287c509b6e941586b35e5e85db66bdc4fca1bfa2e309c3a9c6d104625582c72",
     ".gitignore": "836f16cf34631eab45a8bb3239e209aa428cf4e759064cf19f6e26c58f5573e4",
     "AGENTS.md": "694c39cdf5e8a85f024969ef23ebce9a9bd059846b3f6411447631680bd6f441",
