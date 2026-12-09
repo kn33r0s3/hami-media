@@ -322,7 +322,8 @@ commands, exit codes, and evidence artifacts when work is performed.
    and TCP peer IP before room acquisition, and fails closed if auth identity
    or the client address is unavailable. Focused route and race tests and
    `go test ./... -count=1` pass; see the V1 security-integration row in
-   `docs/fail-before-pass-after-register.md`.
+   `docs/fail-before-pass-after-register.md`. The implementation and route
+   regressions are in local commit `cebf14b` (T01, V1).
 
    The earlier repository race-20 attempt exposed nondeterministic
    CPU-stall-test threshold assumptions and a confirmed heap-budget
