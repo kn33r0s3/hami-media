@@ -48,7 +48,10 @@ const publisher = new HamiClient({
   room: 'live-event-123',
   publisherID: currentUser.id,
   viewerID: currentUser.id,
-  displayName: currentUser.displayName
+  displayName: currentUser.displayName,
+  // Optional: recover media after terminal PeerConnection failure.
+  // A fresh token is not fetched automatically.
+  autoReconnect: true
 });
 
 await publisher.publish(stream);
@@ -90,6 +93,16 @@ await viewer.leave();
 Use one `HamiClient` per active SFU subscription and a unique
 `subscriberID` for each one. Close feed subscriptions when the item scrolls
 off-screen.
+
+Automatic media reconnection is opt-in with `autoReconnect: true`. The client
+waits 16 seconds after an ICE `disconnected` state before retrying (the server
+uses a 15-second cleanup grace), and immediately starts bounded retries after
+`failed` or `closed`. Retries preserve the same room, participant/subscriber
+IDs, token, local stream, and selected viewer tracks. Authentication failures
+are reported through `onError` and stop retrying; the SDK does not refresh or
+mint tokens. Explicit `leave()` and `stopPublishing()` cancel retries. This
+does not guarantee recovery from server restarts, token expiry, or network
+paths unavailable to the browser; validate the target browser and network.
 
 For a layout that needs multiple audio/video tracks, use
 `subscribeTracks([{ publisherID, trackID, kind }, ...])` on one client. It

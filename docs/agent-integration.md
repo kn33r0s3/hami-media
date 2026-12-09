@@ -132,6 +132,17 @@ Swift, Kotlin, and React Native SDKs are not implemented. A WebView may load
 the browser SDK only when its WebRTC, camera/microphone permission, TLS, and
 lifecycle behavior have been independently verified on target devices.
 
+Automatic media reconnection is opt-in (`autoReconnect: true`). The client
+waits 16 seconds after ICE `disconnected` before retrying, to outlast the
+server's 15-second cleanup grace, and immediately retries terminal `failed` or
+`closed` peers with bounded exponential backoff and jitter. Publisher and
+viewer identities, token, local stream, and selected viewer tracks are reused.
+An authentication failure is reported through `onError` and stops retries;
+the application must supply a fresh token through its own flow and explicitly
+update the client if token refresh is added. `leave()` and `stopPublishing()`
+cancel pending reconnects. Server restart and remote-network recovery remain
+separate verification gates.
+
 ## 5. Publish one media stream
 
 ~~~ts

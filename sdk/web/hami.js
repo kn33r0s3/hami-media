@@ -10,9 +10,10 @@
 
 (function (global) {
   'use strict';
-
   var VERSION = '0.4.0';
   var LAYERS = ['base', 'middle', 'top']; // 180p15, 360p30, 720p30
+  var RECONNECT_MAX_ATTEMPTS = 4;
+  var RECONNECT_GRACE_MS = 16000;
   var SIMULCAST_ENCODINGS = [
     { rid: 'base', scaleResolutionDownBy: 4, maxBitrate: 180000, maxFramerate: 15 },
     { rid: 'middle', scaleResolutionDownBy: 2, maxBitrate: 500000, maxFramerate: 30 },
@@ -135,6 +136,7 @@
     this.onMemberLeft = opts.onMemberLeft || null;
     this.onChat = opts.onChat || null;
     this.onPeerSignal = opts.onPeerSignal || null;
+    this.autoReconnect = opts.autoReconnect === true;
     this._pcFactory = opts.pcFactory || function (config) {
       if (typeof global.RTCPeerConnection !== 'function') throw HamiError('UNSUPPORTED_PLATFORM', 'RTCPeerConnection is not available in this runtime');
       return new global.RTCPeerConnection(config);
@@ -145,10 +147,156 @@
     this._eventSource = null;
     this._localStream = null;
     this._cameraTrack = null;
+    this._publisherActive = false;
+    this._viewerActive = false;
+    this._legacyViewerJoin = false;
+    this._subscriptionLayer = 'top';
+    this._publisherReconnectGeneration = 0;
+    this._viewerReconnectGeneration = 0;
+    this._publisherReconnectPromise = null;
+    this._viewerReconnectPromise = null;
+    this._publisherDisconnectTimer = null;
+    this._viewerDisconnectTimer = null;
+    this._publisherRetryCancel = null;
+    this._viewerRetryCancel = null;
+    this._setTimer = global.setTimeout.bind(global);
+    this._clearTimer = global.clearTimeout.bind(global);
     this._audioMuted = false;
     this._videoMuted = false;
     this._state = 'idle'; // idle, watching, live, left
   }
+
+  HamiClient.prototype._handleMediaPeerState = function (kind, peer, state) {
+    var isPublisher = kind === 'publisher';
+    var peerField = isPublisher ? 'publishPC' : 'pc';
+    var activeField = isPublisher ? '_publisherActive' : '_viewerActive';
+    var timerField = isPublisher ? '_publisherDisconnectTimer' : '_viewerDisconnectTimer';
+    if (this[peerField] !== peer) return;
+
+    if (this.autoReconnect && this[activeField] && this._state !== 'left') {
+      if (state === 'disconnected') {
+        if (this[timerField] === null) {
+          var self = this;
+          this[timerField] = this._setTimer(function () {
+            self[timerField] = null;
+            if (self._state !== 'left' && self[activeField] &&
+                self[peerField] === peer && peer.iceConnectionState === 'disconnected') {
+              self._beginMediaReconnect(kind, peer);
+            }
+          }, RECONNECT_GRACE_MS);
+        }
+      } else if (state === 'new' || state === 'checking' || state === 'connecting' ||
+                 state === 'connected' || state === 'completed') {
+        if (this[timerField] !== null) {
+          this._clearTimer(this[timerField]);
+          this[timerField] = null;
+        }
+      } else if (state === 'failed' || state === 'closed') {
+        if (this[timerField] !== null) {
+          this._clearTimer(this[timerField]);
+          this[timerField] = null;
+        }
+        this._beginMediaReconnect(kind, peer);
+      }
+    }
+
+    if (this.onConnectionState) this.onConnectionState(state);
+  };
+
+  HamiClient.prototype._beginMediaReconnect = function (kind, peer) {
+    var isPublisher = kind === 'publisher';
+    var peerField = isPublisher ? 'publishPC' : 'pc';
+    var activeField = isPublisher ? '_publisherActive' : '_viewerActive';
+    var promiseField = isPublisher ? '_publisherReconnectPromise' : '_viewerReconnectPromise';
+    var generationField = isPublisher ? '_publisherReconnectGeneration' : '_viewerReconnectGeneration';
+    if (!this.autoReconnect || this._state === 'left' || !this[activeField] ||
+        this[peerField] !== peer || this[promiseField]) return;
+
+    var self = this;
+    var generation = this[generationField];
+    var task = Promise.resolve().then(function () {
+      return self._recoverMediaPeer(kind, peer, generation);
+    });
+    this[promiseField] = task;
+    task.then(function () {
+      if (self[promiseField] === task) self[promiseField] = null;
+    }, function (error) {
+      if (self[promiseField] === task) self[promiseField] = null;
+      self._reportReconnectFailure(error);
+    });
+  };
+
+  HamiClient.prototype._recoverMediaPeer = async function (kind, peer, generation) {
+    var isPublisher = kind === 'publisher';
+    var peerField = isPublisher ? 'publishPC' : 'pc';
+    var activeField = isPublisher ? '_publisherActive' : '_viewerActive';
+    var generationField = isPublisher ? '_publisherReconnectGeneration' : '_viewerReconnectGeneration';
+    if (this[peerField] !== peer || !this[activeField]) return;
+    this[peerField] = null;
+    try { peer.close(); } catch (_) { /* already closed */ }
+    this._state = isPublisher
+      ? (this.pc ? 'watching' : 'idle')
+      : (this.publishPC ? 'live' : 'idle');
+
+    var lastError = null;
+    for (var attempt = 0; attempt < RECONNECT_MAX_ATTEMPTS; attempt++) {
+      if (this[generationField] !== generation || this._state === 'left' || !this[activeField]) return;
+      if (attempt > 0) await this._reconnectDelay(kind, attempt);
+      if (this[generationField] !== generation || this._state === 'left' || !this[activeField]) return;
+      try {
+        if (isPublisher) {
+          await this.publish(this._localStream);
+        } else if (this._legacyViewerJoin) {
+          await this.join();
+        } else {
+          await this.subscribeTracks(this._subscriptionTracks, {
+            layer: this._subscriptionLayer
+          });
+        }
+        return;
+      } catch (error) {
+        lastError = error;
+        if (error && (error.code === 'AUTH_ERROR' || error.code === 'INVALID_CONFIG' ||
+            error.code === 'UNSUPPORTED_PLATFORM' || error.code === 'CLIENT_LEFT')) break;
+      }
+    }
+
+    if (this[generationField] === generation && this._state !== 'left') {
+      this[activeField] = false;
+      this._reportReconnectFailure(lastError || HamiError('RECONNECT_FAILED', 'automatic media reconnect failed'));
+    }
+  };
+
+  HamiClient.prototype._reconnectDelay = function (kind, attempt) {
+    var baseMs = Math.min(250 * Math.pow(2, attempt - 1), 4000);
+    var delayMs = Math.round(baseMs * (0.75 + Math.random() * 0.5));
+    var self = this;
+    return new Promise(function (resolve) {
+      var cancelField = kind === 'publisher' ? '_publisherRetryCancel' : '_viewerRetryCancel';
+      var timer = null;
+      function finish() {
+        if (timer !== null) self._clearTimer(timer);
+        if (self[cancelField] === cancel) self[cancelField] = null;
+        resolve();
+      }
+      var cancel = finish;
+      timer = self._setTimer(finish, delayMs);
+      self[cancelField] = cancel;
+    });
+  };
+
+  HamiClient.prototype._cancelReconnectDelay = function (kind) {
+    var cancelField = kind === 'publisher' ? '_publisherRetryCancel' : '_viewerRetryCancel';
+    if (this[cancelField]) this[cancelField]();
+  };
+
+  HamiClient.prototype._reportReconnectFailure = function (error) {
+    if (this.onError) {
+      this.onError(error);
+    } else if (global.console && typeof global.console.error === 'function') {
+      global.console.error('HamiSDK: automatic media reconnect failed:', scrubDetail(error && error.message));
+    }
+  };
 
   HamiClient.prototype._post = async function (path, body) {
     if (!this._fetch) throw HamiError('UNSUPPORTED_PLATFORM', 'fetch is not available in this runtime');
@@ -192,9 +340,10 @@
     var self = this;
     var registered = false;
     publishPC.oniceconnectionstatechange = function () {
-      if (self.publishPC === publishPC && self.onConnectionState) self.onConnectionState(publishPC.iceConnectionState);
+      self._handleMediaPeerState('publisher', publishPC, publishPC.iceConnectionState);
     };
     this._localStream = stream;
+    var reconnectGeneration = this._publisherReconnectGeneration;
 
     try {
       tracks.forEach(function (track) {
@@ -226,7 +375,11 @@
       registered = true;
       if (!ans.answer) throw HamiError('SERVER_ERROR', 'publish answer missing');
       await publishPC.setRemoteDescription({ type: 'answer', sdp: ans.answer });
+      if (reconnectGeneration !== this._publisherReconnectGeneration || this._state === 'left') {
+        throw HamiError('CLIENT_LEFT', 'publishing was cancelled by leave');
+      }
       this._state = 'live';
+      this._publisherActive = true;
       return { published: tracks.length, simulcast: this.simulcast, renditions: this.simulcast ? LAYERS.slice() : [] };
     } catch (error) {
       if (registered) {
@@ -235,7 +388,7 @@
       }
       try { publishPC.close(); } catch (_) { /* already closed */ }
       if (this.publishPC === publishPC) this.publishPC = null;
-      this._state = this.pc ? 'watching' : 'idle';
+      this._state = this._state === 'left' ? 'left' : (this.pc ? 'watching' : 'idle');
       throw error;
     }
   };
@@ -323,8 +476,9 @@
     var registered = false;
     pc.ontrack = function (ev) { if (self.onTrack) self.onTrack(ev.track, ev.streams); };
     pc.oniceconnectionstatechange = function () {
-      if (self.pc === pc && self.onConnectionState) self.onConnectionState(pc.iceConnectionState);
+      self._handleMediaPeerState('viewer', pc, pc.iceConnectionState);
     };
+    var reconnectGeneration = this._viewerReconnectGeneration;
 
     try {
       if (options._legacyTransceivers === true) {
@@ -354,9 +508,14 @@
       registered = true;
       if (!ans.answer) throw HamiError('SERVER_ERROR', 'subscribe answer missing');
       await pc.setRemoteDescription({ type: 'answer', sdp: ans.answer });
+      if (reconnectGeneration !== this._viewerReconnectGeneration || this._state === 'left') {
+        throw HamiError('CLIENT_LEFT', 'subscription was cancelled by leave');
+      }
       this._state = 'watching';
+      this._viewerActive = true;
       this.layer = ans.layer || 'single';
       this.renditionDecision = ans.rendition_decision || null;
+      this._subscriptionLayer = requestedLayer;
       this._subscriptionTracks = keys.map(function (item) {
         return {
           publisherID: item.key.publisher_id,
@@ -365,6 +524,7 @@
         };
       });
       this._subscriptionUsesLegacyTransceivers = options._legacyTransceivers === true;
+      this._legacyViewerJoin = false;
       return { room: this.room, layer: this.layer, renditionDecision: this.renditionDecision };
     } catch (error) {
       if (registered) {
@@ -373,7 +533,7 @@
       }
       try { pc.close(); } catch (_) { /* already closed */ }
       if (this.pc === pc) this.pc = null;
-      this._state = this.publishPC ? 'live' : 'idle';
+      this._state = this._state === 'left' ? 'left' : (this.publishPC ? 'live' : 'idle');
       throw error;
     }
   };
@@ -397,6 +557,11 @@
     this.pc = pc;
     var self = this;
     pc.ontrack = function (ev) { if (self.onTrack) self.onTrack(ev.track, ev.streams); };
+    pc.oniceconnectionstatechange = function () {
+      self._handleMediaPeerState('viewer', pc, pc.iceConnectionState);
+    };
+    var reconnectGeneration = this._viewerReconnectGeneration;
+    this._legacyViewerJoin = true;
     try {
       pc.addTransceiver('video', { direction: 'recvonly' });
       pc.addTransceiver('audio', { direction: 'recvonly' });
@@ -411,12 +576,17 @@
       });
       if (!ans.answer) throw HamiError('SERVER_ERROR', 'subscribe answer missing');
       await pc.setRemoteDescription({ type: 'answer', sdp: ans.answer });
+      if (reconnectGeneration !== this._viewerReconnectGeneration || this._state === 'left') {
+        throw HamiError('CLIENT_LEFT', 'subscription was cancelled by leave');
+      }
       this._state = 'watching';
+      this._viewerActive = true;
       return { room: this.room, layer: this.layer };
     } catch (error) {
       try { await this._post('/viewer/leave', { room_id: this.room, viewer_id: this.viewerID, subscriber_id: this.subscriberID, token: this.token }); } catch (_) {}
       try { pc.close(); } catch (_) {}
       if (this.pc === pc) this.pc = null;
+      this._state = this._state === 'left' ? 'left' : (this.publishPC ? 'live' : 'idle');
       throw error;
     }
   };
@@ -472,15 +642,31 @@
 
   // S7: stop going live without leaving the room.
   HamiClient.prototype.stopPublishing = async function () {
-    if (!this.publishPC) return;
-    await this._post('/publisher/leave', {
-      room_id: this.room,
-      publisher_id: this.publisherID,
-      token: this.token
-    });
-    try { this.publishPC.close(); } catch (e) { /* already closed */ }
-    this.publishPC = null;
+    if (!this.publishPC && !this._publisherActive && !this._publisherReconnectPromise) return;
+    this._publisherActive = false;
+    this._publisherReconnectGeneration++;
+    this._cancelReconnectDelay('publisher');
+    if (this._publisherDisconnectTimer !== null) {
+      this._clearTimer(this._publisherDisconnectTimer);
+      this._publisherDisconnectTimer = null;
+    }
+    var leaveError = null;
+    try {
+      await this._post('/publisher/leave', {
+        room_id: this.room,
+        publisher_id: this.publisherID,
+        token: this.token
+      });
+    } catch (error) {
+      leaveError = error;
+    }
+    if (this.publishPC) {
+      var peer = this.publishPC;
+      try { peer.close(); } catch (e) { /* already closed */ }
+      if (this.publishPC === peer) this.publishPC = null;
+    }
     this._state = this.pc ? 'watching' : 'idle';
+    if (leaveError) throw leaveError;
   };
 
   // S8: connect to the SSE event stream for presence and chat.
@@ -610,6 +796,13 @@
     var started = Date.now();
     var tracks = this._subscriptionTracks && this._subscriptionTracks.slice();
     var usesLegacyTransceivers = this._subscriptionUsesLegacyTransceivers === true;
+    this._viewerActive = false;
+    this._viewerReconnectGeneration++;
+    this._cancelReconnectDelay('viewer');
+    if (this._viewerDisconnectTimer !== null) {
+      this._clearTimer(this._viewerDisconnectTimer);
+      this._viewerDisconnectTimer = null;
+    }
     await this._post('/viewer/leave', {
       room_id: this.room,
       viewer_id: this.viewerID,
@@ -621,6 +814,7 @@
     this._state = 'idle';
     this._subscriptionTracks = null;
     this._subscriptionUsesLegacyTransceivers = false;
+    this._legacyViewerJoin = false;
     if (tracks && tracks.length > 0) {
       await this.subscribeTracks(tracks, {
         layer: layer,
@@ -640,6 +834,21 @@
 
   // leave closes all connections and event streams.
   HamiClient.prototype.leave = async function () {
+    this._state = 'left';
+    this._publisherActive = false;
+    this._viewerActive = false;
+    this._publisherReconnectGeneration++;
+    this._viewerReconnectGeneration++;
+    this._cancelReconnectDelay('publisher');
+    this._cancelReconnectDelay('viewer');
+    if (this._publisherDisconnectTimer !== null) {
+      this._clearTimer(this._publisherDisconnectTimer);
+      this._publisherDisconnectTimer = null;
+    }
+    if (this._viewerDisconnectTimer !== null) {
+      this._clearTimer(this._viewerDisconnectTimer);
+      this._viewerDisconnectTimer = null;
+    }
     if (this.publishPC) {
       try {
         await this._post('/publisher/leave', {
@@ -670,7 +879,8 @@
     if (this._eventSource) { this._eventSource.close(); this._eventSource = null; }
     this._subscriptionTracks = null;
     this._subscriptionUsesLegacyTransceivers = false;
-    this._state = 'left';
+    this._localStream = null;
+    this._cameraTrack = null;
   };
 
   function iceConfigFromToken(token) {

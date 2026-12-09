@@ -8,6 +8,7 @@ function fakePeerConnection(calls, options = {}) {
   const listeners = new Map();
   const peer = {
     iceGatheringState: options.gathering ? 'gathering' : 'complete',
+    iceConnectionState: 'new',
     localDescription: null,
     addTransceiver(track, init) {
       calls.push({ track, init });
@@ -37,8 +38,13 @@ function fakePeerConnection(calls, options = {}) {
       if (options.gathering) setTimeout(() => peer.completeICEGathering(), 5);
     },
     async setRemoteDescription() {},
+    setICEState(state) {
+      peer.iceConnectionState = state;
+      if (typeof peer.oniceconnectionstatechange === 'function') peer.oniceconnectionstatechange();
+    },
     close() {
       peer.closed = true;
+      peer.setICEState('closed');
     },
     closed: false
   };
@@ -401,6 +407,203 @@ test('leave removes the server-side viewer subscription by default', async () =>
   assert.equal(posts[1].body.subscriber_id, 'viewer-1');
   assert.equal(peers[0].closed, true);
   assert.equal(client.getState(), 'left');
+});
+
+test('publisher reconnect preserves identity and local tracks after terminal ICE failure', async () => {
+  const stream = { getTracks: () => [{ kind: 'video', id: 'camera-track', enabled: true }] };
+  const { client, peers, posts } = newClient({
+    autoReconnect: true,
+    publisherID: 'stable-publisher',
+    token: 'stable-token'
+  });
+  client._reconnectDelay = async () => {};
+
+  await client.publish(stream);
+  const firstPeer = client.publishPC;
+  firstPeer.setICEState('failed');
+  await client._publisherReconnectPromise;
+
+  assert.equal(peers.length, 2);
+  assert.notEqual(client.publishPC, firstPeer);
+  assert.equal(client.publisherID, 'stable-publisher');
+  assert.equal(client.token, 'stable-token');
+  assert.equal(client._localStream, stream);
+  assert.equal(posts.filter(call => call.path === '/publisher').length, 2);
+  assert.equal(client.getState(), 'live');
+  await client.leave();
+});
+
+test('viewer reconnect preserves selected tracks and subscriber identity after terminal failure', async () => {
+  const { client, peers, posts } = newClient({
+    autoReconnect: true,
+    viewerID: 'stable-viewer',
+    subscriberID: 'stable-subscription',
+    token: 'stable-token'
+  });
+  client._reconnectDelay = async () => {};
+  const tracks = [
+    { publisherID: 'publisher-1', trackID: 'video-runtime-id', kind: 'video' },
+    { publisherID: 'publisher-1', trackID: 'audio-runtime-id', kind: 'audio' }
+  ];
+
+  await client.subscribeTracks(tracks);
+  const firstPeer = client.pc;
+  firstPeer.setICEState('closed');
+  await client._viewerReconnectPromise;
+
+  assert.equal(peers.length, 2);
+  assert.notEqual(client.pc, firstPeer);
+  assert.equal(client.viewerID, 'stable-viewer');
+  assert.equal(client.subscriberID, 'stable-subscription');
+  assert.deepEqual(posts.filter(call => call.path === '/viewer').map(call => call.body.keys), [
+    [
+      { publisher_id: 'publisher-1', track_id: 'video-runtime-id', layer: 'top' },
+      { publisher_id: 'publisher-1', track_id: 'audio-runtime-id' }
+    ],
+    [
+      { publisher_id: 'publisher-1', track_id: 'video-runtime-id', layer: 'top' },
+      { publisher_id: 'publisher-1', track_id: 'audio-runtime-id' }
+    ]
+  ]);
+  await client.leave();
+});
+
+test('temporary disconnection waits for grace and cancels recovery when ICE reconnects', async () => {
+  const { client, peers } = newClient({ autoReconnect: true });
+  const timers = new Map();
+  let nextTimerID = 0;
+  client._setTimer = (callback, delayMs) => {
+    const id = ++nextTimerID;
+    timers.set(id, { callback, delayMs });
+    return id;
+  };
+  client._clearTimer = id => timers.delete(id);
+
+  await client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+  const peer = client.publishPC;
+  peer.setICEState('disconnected');
+  assert.equal(timers.size, 1);
+  assert.equal(Array.from(timers.values())[0].delayMs, 16000);
+
+  peer.setICEState('connected');
+  assert.equal(timers.size, 0);
+  assert.equal(peers.length, 1);
+  await client.leave();
+});
+
+test('persistent disconnection triggers publisher recovery after the grace timer', async () => {
+  const { client, peers } = newClient({ autoReconnect: true });
+  const timers = new Map();
+  let nextTimerID = 0;
+  client._setTimer = (callback, delayMs) => {
+    const id = ++nextTimerID;
+    timers.set(id, { callback, delayMs });
+    return id;
+  };
+  client._clearTimer = id => timers.delete(id);
+  client._reconnectDelay = async () => {};
+  await client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+  const firstPeer = client.publishPC;
+  firstPeer.setICEState('disconnected');
+  const disconnectTimer = Array.from(timers.values())[0];
+
+  assert.equal(disconnectTimer.delayMs, 16000);
+  disconnectTimer.callback();
+  await client._publisherReconnectPromise;
+
+  assert.equal(peers.length, 2);
+  assert.notEqual(client.publishPC, firstPeer);
+  assert.equal(client.publishPC.iceConnectionState, 'new');
+  await client.leave();
+});
+
+test('explicit leave suppresses automatic reconnect after peer closure', async () => {
+  const { client, peers } = newClient({ autoReconnect: true });
+  client._reconnectDelay = async () => {};
+  await client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+
+  await client.leave();
+
+  assert.equal(client.getState(), 'left');
+  assert.equal(peers.length, 1);
+  assert.equal(client.publishPC, null);
+});
+
+test('duplicate terminal callbacks do not start concurrent reconnect attempts', async () => {
+  const { client, peers, posts } = newClient({ autoReconnect: true });
+  client._reconnectDelay = async () => {};
+  await client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+  const firstPeer = client.publishPC;
+
+  firstPeer.setICEState('failed');
+  firstPeer.setICEState('closed');
+  await client._publisherReconnectPromise;
+
+  assert.equal(peers.length, 2);
+  assert.equal(posts.filter(call => call.path === '/publisher').length, 2);
+  await client.leave();
+});
+
+test('leave cancels a pending retry and prevents later signaling', async () => {
+  const { client, posts } = newClient({ autoReconnect: true });
+  const scheduledTimers = new Map();
+  let nextTimerID = 0;
+  let delayCancelled = false;
+  client._setTimer = (callback, delayMs) => {
+    const id = ++nextTimerID;
+    scheduledTimers.set(id, { callback, delayMs });
+    return id;
+  };
+  client._clearTimer = id => {
+    if (scheduledTimers.has(id)) delayCancelled = true;
+    scheduledTimers.delete(id);
+  };
+  let notifyDelayStarted;
+  const delayStarted = new Promise(resolve => { notifyDelayStarted = resolve; });
+  const reconnectDelay = client._reconnectDelay.bind(client);
+  client._reconnectDelay = (kind, attempt) => {
+    const delay = reconnectDelay(kind, attempt);
+    notifyDelayStarted();
+    return delay;
+  };
+  await client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+  client._post = async (path, body) => {
+    posts.push({ path, body });
+    if (path === '/publisher') throw Object.assign(new Error('temporarily unavailable'), { code: 'SERVER_ERROR' });
+    return { answer: 'answer-sdp' };
+  };
+  client.publishPC.setICEState('failed');
+  await delayStarted;
+
+  await client.leave();
+  await client._publisherReconnectPromise;
+
+  assert.equal(client.getState(), 'left');
+  assert.equal(delayCancelled, true);
+  assert.equal(scheduledTimers.size, 0);
+  assert.equal(posts.filter(call => call.path === '/publisher').length, 2);
+});
+
+test('reconnect stops on authentication failure and reports the terminal error', async () => {
+  let reportedError;
+  const { client, posts } = newClient({
+    autoReconnect: true,
+    onError: error => { reportedError = error; }
+  });
+  client._reconnectDelay = async () => {};
+  await client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+  client._post = async (path, body) => {
+    posts.push({ path, body });
+    if (path === '/publisher') throw Object.assign(new Error('expired token'), { code: 'AUTH_ERROR' });
+    return { answer: 'answer-sdp' };
+  };
+  client.publishPC.setICEState('failed');
+  await client._publisherReconnectPromise;
+
+  assert.equal(posts.filter(call => call.path === '/publisher').length, 2);
+  assert.equal(reportedError.code, 'AUTH_ERROR');
+  assert.equal(client._publisherActive, false);
+  await client.leave();
 });
 
 test('publish and subscribe reject missing signed-token identities before negotiation', async () => {

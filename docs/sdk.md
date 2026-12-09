@@ -48,9 +48,20 @@ Required constructor fields:
 | `viewerID` | Required when calling `subscribe()`; must match the token subject. |
 | `subscriberID` | Unique subscription connection ID. Defaults to `viewerID`; set a distinct ID for multiple simultaneous subscriptions. |
 
-Other options: `displayName`, `simulcast`, `rtcConfiguration`,
+Other options: `displayName`, `simulcast`, `autoReconnect`,
+`rtcConfiguration`,
 `iceGatheringTimeoutMs`, `pcFactory`, `fetchImpl`,
 `eventSourceFactory`, and media/event callbacks.
+
+Automatic media reconnection is opt-in with `autoReconnect: true`. The client
+waits 16 seconds after ICE `disconnected` (the server cleanup grace is 15
+seconds), then uses at most four rejoin attempts with bounded exponential
+backoff and jitter after a terminal state or expired disconnect grace. It
+reuses the current room, identity, token, publisher stream, and viewer track
+selection. Authentication failure is reported through `onError` and stops
+retrying; there is no automatic token refresh. Explicit `leave()` and
+`stopPublishing()` cancel retries. Network recovery, token expiry, and server
+restart behavior still require separate verification.
 
 ## Publishing
 
@@ -63,7 +74,8 @@ const publisher = new HamiClient({
   token: publishToken,
   room: 'live',
   publisherID: currentUser.id,
-  viewerID: currentUser.id
+  viewerID: currentUser.id,
+  autoReconnect: true
 });
 
 await publisher.publish(stream);

@@ -11,6 +11,13 @@ architecture snapshot above remains pinned to its recorded source revision.
 The browser-serve metrics authorization and rate-limit integration are
 incremental corrections against that snapshot.
 
+The 9 Dec 2026 T02 update adds opt-in bounded publisher/viewer rejoin to the
+existing `HamiClient` owner. SDK tests and a manually driven local browser
+pass-after exercise the current browser-serving path; token refresh, natural
+network interruption, server restart, and remote recovery remain unverified.
+See `docs/session-log.md` and `docs/known-limitations.md` for evidence and
+boundaries.
+
 ## What hami-media is
 
 A WebRTC forwarding server that can host multiple isolated rooms in one

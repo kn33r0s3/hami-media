@@ -8,6 +8,31 @@ Every failing test and every disabled feature is listed here. If a
 limitation is not in this file, it is either fixed or it was missed
 — report the miss, do not assume it away.
 
+## T02 reconnect check (9 Dec 2026)
+
+**Status: PARTIAL — TESTED_LOCAL only.** `HamiClient` has an opt-in
+`autoReconnect` path. Focused SDK tests cover publisher and viewer terminal
+rejoin, stable identity/track selection, a 16-second disconnected grace,
+bounded concurrent retries, authentication failure, and explicit-leave
+cancellation.
+
+A manually driven browser pass-after used the rebuilt `-mode serve` binary,
+embedded streamer/viewer examples, and loopback HTTP/WebRTC. A canvas video
+and generated audio track provided synthetic media. The publisher and viewer
+each rejoined through their production signaling handlers with stable identity;
+viewer video time advanced after rejoin; stats returned to one publisher and
+one subscriber, then both returned to zero after explicit leave. This is local
+browser evidence, not remote-device or network evidence.
+
+The browser pane changed `iceConnectionState` to `closed` on
+`RTCPeerConnection.close()` without emitting an ICE state event. To exercise
+the SDK's state callback, the pass-after manually dispatched
+`iceconnectionstatechange` after closing the peer. This does not demonstrate a
+real transient network interruption. The automated Chrome runner was not run
+because its configured Chrome executable is unavailable. Token refresh/expiry,
+server restart, a natural `disconnected` transition, and second-device or
+remote-network recovery remain unverified; T02 remains OPEN.
+
 ## Local validation for ead1aa9 (9 Dec 2026)
 
 Commit `ead1aa9536abf7e0508b30c9c55704ec53a2ccea` is based on

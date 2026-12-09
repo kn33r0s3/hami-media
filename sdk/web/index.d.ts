@@ -38,6 +38,7 @@ export interface HamiClientOptions {
   subscriberID?: string;
   displayName?: string;
   simulcast?: boolean;
+  autoReconnect?: boolean;
   iceGatheringTimeoutMs?: number;
   rtcConfiguration?: RTCConfiguration;
   pcFactory?: (configuration: RTCConfiguration) => RTCPeerConnection;

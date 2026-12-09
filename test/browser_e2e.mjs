@@ -8,6 +8,7 @@ const coreStorePath = process.env.HAMI_E2E_CORE_STORE || '';
 const productionLoadDurationMS = Number(process.env.HAMI_E2E_PRODUCTION_LOAD_MS || 0);
 const productionStressRepeats = Number(process.env.HAMI_E2E_PRODUCTION_STRESS_REPEATS || 3);
 const productionOnly = process.env.HAMI_E2E_PRODUCTION_ONLY === '1';
+const reconnectOnly = process.env.HAMI_E2E_RECONNECT_ONLY === '1';
 const browserScaleRooms = Number(process.env.HAMI_E2E_BROWSER_SCALE_ROOMS || 0);
 const chromePath = process.env.HAMI_E2E_CHROME ||
   '/Users/nirojpaudyal/Library/Caches/ms-playwright/chromium-1243/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing';
@@ -268,6 +269,14 @@ async function main() {
     }
     console.warn(`Timed out waiting for ${description}`);
     return false;
+  };
+  const remainsTrue = async (check, durationMs, intervalMs = 100) => {
+    const deadline = Date.now() + durationMs;
+    while (Date.now() < deadline) {
+      if (!await check()) return false;
+      await new Promise(resolve => setTimeout(resolve, intervalMs));
+    }
+    return check();
   };
   const openExample = async name => {
     const target = await cdpFetch(`/json/new?${serverURI}/examples/${name}.html`, 'PUT');
@@ -590,6 +599,186 @@ async function main() {
     delete testResults.productionLoad.current_phase;
     return phase;
   };
+
+  if (reconnectOnly) {
+    console.log('--- Testing T02: browser client continuity and reconnect ---');
+    const publisher = await startPublisher('demo', 't02-publisher');
+    const viewer = await startViewer('demo', 't02-viewer', 1);
+    await publisher.cdp.evalScript(`client.autoReconnect = true`);
+    await viewer.cdp.evalScript(`Array.from(members.values()).forEach(member =>
+      (member.subClients || []).forEach(subClient => { subClient.autoReconnect = true; })
+    )`);
+    const initialStats = await getServerStats();
+    const initialPublisherIdentity = await publisher.cdp.evalScript(`({
+      publisherID: client.publisherID,
+      tokenSubject: window.inspectHamiToken(client.token)?.sub,
+      trackIDs: client._localStream.getTracks().map(track => track.id)
+    })`);
+    const initialViewerIdentity = await viewer.cdp.evalScript(`(() => {
+      const subClient = members.get('t02-publisher')?.subClients?.[0];
+      return subClient && {
+        viewerID: subClient.viewerID,
+        subscriberID: subClient.subscriberID,
+        tokenSubject: window.inspectHamiToken(subClient.token)?.sub
+      };
+    })()`);
+    // The test browser changes the ICE state on close without emitting the event.
+    await publisher.cdp.evalScript(`(
+      window.__t02PublisherPCBeforeTerminalFailure = client.publishPC,
+      client.publishPC.close(),
+      client.publishPC.dispatchEvent(new Event('iceconnectionstatechange')),
+      true
+    )`);
+    const publisherTerminalRejoined = await waitUntil(
+      async () => publisher.cdp.evalScript(`(
+        client.publishPC &&
+        client.publishPC !== window.__t02PublisherPCBeforeTerminalFailure &&
+        ['connected', 'completed'].includes(client.publishPC.iceConnectionState)
+      )`),
+      'publisher to reconnect after terminal PeerConnection failure',
+      30000
+    );
+    const publisherRejoinStable = publisherTerminalRejoined && await waitUntil(
+      async () => {
+        const stats = await getServerStats();
+        return stats.publishers === 1 && stats.subscribers === 1;
+      },
+      'one publisher and one viewer endpoint after publisher rejoin',
+      15000
+    );
+    const publisherIdentityPreserved = publisherTerminalRejoined &&
+      await publisher.cdp.evalScript(`({
+        publisherID: client.publisherID,
+        tokenSubject: window.inspectHamiToken(client.token)?.sub,
+        trackIDs: client._localStream.getTracks().map(track => track.id)
+      })`).then(identity =>
+        identity.publisherID === initialPublisherIdentity.publisherID &&
+        identity.tokenSubject === initialPublisherIdentity.tokenSubject &&
+        JSON.stringify(identity.trackIDs) === JSON.stringify(initialPublisherIdentity.trackIDs)
+      );
+
+    let viewerTerminalRejoined = false;
+    let viewerRejoinStable = false;
+    let viewerMediaRecovered = false;
+    let viewerIdentityPreserved = false;
+    if (publisherRejoinStable) {
+      const viewerPCBeforeTerminalFailure = await waitUntil(async () => viewer.cdp.evalScript(`(() => {
+        const subClient = members.get('t02-publisher')?.subClients?.[0];
+        if (!subClient) return false;
+        subClient.autoReconnect = true;
+        window.__t02ViewerClient = subClient;
+        window.__t02ViewerPCBeforeTerminalFailure = subClient.pc;
+        if (!subClient.pc) return false;
+        subClient.pc.close();
+        subClient.pc.dispatchEvent(new Event('iceconnectionstatechange'));
+        return true;
+      })()`), 'viewer subscription to be recreated for the rejoined publisher', 15000);
+      viewerTerminalRejoined = viewerPCBeforeTerminalFailure && await waitUntil(
+        async () => viewer.cdp.evalScript(`(
+          window.__t02ViewerClient?.pc &&
+          window.__t02ViewerClient.pc !== window.__t02ViewerPCBeforeTerminalFailure &&
+          ['connected', 'completed'].includes(window.__t02ViewerClient.pc.iceConnectionState)
+        )`),
+        'viewer to reconnect after terminal PeerConnection failure',
+        30000
+      );
+      const viewerMediaStartTime = viewerTerminalRejoined &&
+        await viewer.cdp.evalScript(`members.get('t02-publisher')?.videoEl.currentTime ?? -1`);
+      viewerMediaRecovered = viewerTerminalRejoined && await waitUntil(
+        async () => viewer.cdp.evalScript(`(
+          members.get('t02-publisher')?.videoEl.currentTime > ${viewerMediaStartTime}
+        )`),
+        'viewer media to advance after viewer rejoin',
+        15000
+      );
+      viewerRejoinStable = viewerTerminalRejoined && await waitUntil(
+        async () => {
+          const stats = await getServerStats();
+          return stats.publishers === 1 && stats.subscribers === 1;
+        },
+        'one publisher and one viewer endpoint after viewer rejoin',
+        15000
+      ) && viewerMediaRecovered;
+      viewerIdentityPreserved = viewerTerminalRejoined &&
+        await viewer.cdp.evalScript(`({
+          viewerID: window.__t02ViewerClient.viewerID,
+          subscriberID: window.__t02ViewerClient.subscriberID,
+          tokenSubject: window.inspectHamiToken(window.__t02ViewerClient.token)?.sub
+        })`).then(identity =>
+          identity.viewerID === initialViewerIdentity.viewerID &&
+          identity.subscriberID === initialViewerIdentity.subscriberID &&
+          identity.tokenSubject === initialViewerIdentity.tokenSubject
+        );
+    }
+
+    const explicitViewerLeaveSuppressedReconnect = viewerTerminalRejoined &&
+      await viewer.cdp.evalScript(`(async () => {
+        await window.__t02ViewerClient.leave();
+        return true;
+      })()`);
+    const viewerLeaveDrained = explicitViewerLeaveSuppressedReconnect &&
+      await waitUntil(async () => {
+        const stats = await getServerStats();
+        return stats.publishers === 1 && stats.subscribers === 0;
+      }, 'explicit viewer leave to release its subscriber endpoint');
+    const viewerLeaveStayedClosed = viewerLeaveDrained && await remainsTrue(async () => {
+      const localState = await viewer.cdp.evalScript(`(
+        window.__t02ViewerClient.getState() === 'left' &&
+        window.__t02ViewerClient.pc === null
+      )`);
+      const stats = await getServerStats();
+      return localState && stats.publishers === 1 && stats.subscribers === 0;
+    }, 2000);
+
+    const explicitPublisherLeaveSuppressedReconnect = await publisher.cdp.evalScript(`(async () => {
+      await client.leave();
+      return true;
+    })()`);
+    const publisherLeaveDrained = await waitUntil(async () => {
+      const stats = await getServerStats();
+      return stats.publishers === 0 && stats.subscribers === 0;
+    }, 'explicit publisher leave to release its publisher endpoint');
+    const publisherLeaveStayedClosed = publisherLeaveDrained && await remainsTrue(async () => {
+      const localState = await publisher.cdp.evalScript(`(
+        client.getState() === 'left' &&
+        client.publishPC === null
+      )`);
+      const stats = await getServerStats();
+      return localState && stats.publishers === 0 && stats.subscribers === 0;
+    }, 2000);
+
+    testResults.T02Reconnect = {
+      pass: initialStats.publishers === 1 && initialStats.subscribers === 1 &&
+        publisherTerminalRejoined &&
+        publisherRejoinStable && publisherIdentityPreserved &&
+        viewerMediaRecovered &&
+        viewerTerminalRejoined && viewerRejoinStable && viewerIdentityPreserved &&
+        explicitViewerLeaveSuppressedReconnect && viewerLeaveStayedClosed &&
+        explicitPublisherLeaveSuppressedReconnect && publisherLeaveStayedClosed,
+      initialEndpoints: {
+        publishers: initialStats.publishers,
+        subscribers: initialStats.subscribers
+      },
+      publisherTerminalRejoined,
+      publisherRejoinStable,
+      publisherIdentityPreserved,
+      viewerTerminalRejoined,
+      viewerRejoinStable,
+      viewerMediaRecovered,
+      viewerIdentityPreserved,
+      explicitViewerLeaveSuppressedReconnect,
+      viewerLeaveStayedClosed,
+      explicitPublisherLeaveSuppressedReconnect,
+      publisherLeaveStayedClosed
+    };
+    fs.writeFileSync(resultsPath, JSON.stringify(testResults, null, 2));
+    console.log('T02 reconnect result:', testResults.T02Reconnect.pass ? 'PASS' : 'FAIL');
+    console.log(JSON.stringify(testResults.T02Reconnect, null, 2));
+    console.log('Saved browser results to:', resultsPath);
+    cleanup();
+    process.exitCode = testResults.T02Reconnect.pass ? 0 : 1;
+    return;
+  }
 
   // Scenario S4: Go Live
   console.log("--- Testing S4: Streamer Go Live ---");
