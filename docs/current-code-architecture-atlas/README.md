@@ -22,6 +22,12 @@ for a future session and does not itself execute its audit or work phases.
 timing-integration test. This does not refresh the atlas-wide source pin above,
 which remains stale relative to current `main`.
 
+**Incremental test-inventory note (9 December 2026):** The
+`TestHeapBudgetMonitorCancelsProofWhenLimitIsReached` row in Chapter 10 now
+covers cancellation-before-result ordering for the heap-budget monitor. The
+atlas-wide source pin above remains intentionally identified as stale relative
+to current `main`.
+
 ## Chapters
 
 1. [System context, repository topology, startup and room ownership](01-system-process-room.md)

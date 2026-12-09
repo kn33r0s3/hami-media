@@ -1912,8 +1912,8 @@ func startHeapBudgetMonitor(
 				}
 				if err := goHeapBudgetExceeded(memory.HeapAlloc, maxHeapBytes); err != nil {
 					logHeapBudgetSample("abort", maxHeapBytes, memory)
-					done <- err
 					cancel()
+					done <- err
 					return
 				}
 			}

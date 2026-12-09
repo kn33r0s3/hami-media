@@ -251,6 +251,11 @@ runners. They are sandbox failures, not code failures.
   completed; it is not a pass. GC pressure remains tested only as a control
   that did not cross the gate; the fixed-delay network control is in-process,
   not a real network impairment test.
+  The same incomplete run also exposed one failure in
+  `TestHeapBudgetMonitorCancelsProofWhenLimitIsReached`: the monitor published
+  its budget error before the context cancellation became observable. The
+  ordering is now fixed and the focused regression plus root-package race test
+  pass; the repository-wide race-20 gate remains incomplete.
 - **20x10,000 fails systematically** at the macOS kernel loopback
   limit (~98% ingress wait) — not a code limit, but the ceiling on
   the reference machine (REPORT.md §4.5).

@@ -2097,10 +2097,33 @@ func TestProofFailureIsWrittenAsJSON(t *testing.T) {
 }
 
 func TestHeapBudgetMonitorCancelsProofWhenLimitIsReached(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, cancelContext := context.WithCancel(context.Background())
+	defer cancelContext()
 
+	cancelStarted := make(chan struct{})
+	releaseCancel := make(chan struct{})
+	var releaseOnce sync.Once
+	allowCancel := func() {
+		releaseOnce.Do(func() { close(releaseCancel) })
+	}
+	cancel := func() {
+		close(cancelStarted)
+		<-releaseCancel
+		cancelContext()
+	}
 	done := startHeapBudgetMonitor(ctx, 1, cancel)
+	defer allowCancel()
+	select {
+	case <-cancelStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("heap budget monitor did not begin canceling the proof")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("heap budget monitor reported %v before cancellation completed", err)
+	default:
+	}
+	allowCancel()
 	select {
 	case err := <-done:
 		if err == nil || !strings.Contains(err.Error(), "Go heap budget exceeded") {

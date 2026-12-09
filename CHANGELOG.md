@@ -44,8 +44,10 @@ Every tag gets an entry here before the tag is created (job 17.8).
 
 ### Fixed
 
-- None in this release (bug fixes in §§2-4 are clusters A/B's work;
-  their records land in `docs/fail-before-pass-after-register.md`).
+- Heap-budget monitor now cancels the proof context before publishing the
+  exceeded-budget error, so observing the error also observes cancellation.
+- Other bug fixes in §§2-4 are clusters A/B's work; their records land in
+  `docs/fail-before-pass-after-register.md`.
 
 ## [0.1.0] - 2026-11-25
 
