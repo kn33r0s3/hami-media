@@ -53,12 +53,14 @@ Other options: `displayName`, `simulcast`, `autoReconnect`, `tokenProvider`,
 `iceGatheringTimeoutMs`, `pcFactory`, `fetchImpl`,
 `eventSourceFactory`, and media/event callbacks.
 
-Automatic media reconnection is opt-in with `autoReconnect: true`. The client
-waits 16 seconds after ICE `disconnected` (the server cleanup grace is 15
-seconds), then uses at most 12 rejoin attempts with bounded exponential
-backoff and jitter after a terminal state or expired disconnect grace. It
-releases the old publisher/viewer endpoint before replacement and reuses the
-current room, identity, token, publisher stream, and viewer track selection.
+Automatic media and room-event reconnection is opt-in with
+`autoReconnect: true`. The client waits 16 seconds after ICE `disconnected`
+(the server cleanup grace is 15 seconds), then uses at most 12 rejoin attempts
+with bounded exponential backoff and jitter after a terminal state or expired
+disconnect grace. It releases the old publisher/viewer endpoint before
+replacement and reuses the current room, identity, token, publisher stream, and
+viewer track selection. A reconnected event stream rehydrates the current
+member list.
 Authentication failure is reported through `onError` and stops retrying;
 the SDK does not automatically mint or refresh a token. To support expiry,
 provide `tokenProvider`:
@@ -82,8 +84,8 @@ rejects a replacement token unless it is unexpired and matches the requested
 room, subject, and role; the server still independently verifies its HMAC
 signature. The application backend owns token minting and must keep the HMAC
 key server-side. Explicit `leave()` and `stopPublishing()` cancel reconnect
-retries. Server restart and remote-network recovery still require separate
-verification.
+retries. A same-host Chromium/loopback process-restart proof exists; remote
+network and device recovery still require separate verification.
 
 ## Publishing
 

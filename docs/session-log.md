@@ -1,5 +1,18 @@
 # Session log
 
+## 2026-12-09 — T02 server process restart recovery
+
+- **Task:** Add a real-browser regression proving that publisher/viewer media and room-event presence recover after the production `serve` process restarts without a page reload, duplicate endpoints, or identity loss.
+- **Track and order:** T02 — Session lifecycle, signaling, reconnect, and recovery; order 3/11.
+- **Scope clause:** “publisher/viewer recovery; server restart behavior; preserve local tracks and identity; stale-callback suppression; concurrent-retry suppression; explicit leave vs unexpected loss; idempotent server cleanup.”
+- **Existing owners:** `sdk/web/hami.js` HamiClient media and event-stream lifecycle; `examples/viewer.html` existing viewer media attachment; `test/browser_e2e.mjs` real Chromium/CDP orchestration; `server_restart_test.go` production-process proof. Runtime mode: production browser `-mode serve`.
+- **Current classification:** Production-wired opt-in server-restart recovery with same-host Chromium/loopback evidence. T02 remains OPEN because second-device/network, NAT/TURN, and full browser-matrix recovery remain unverified.
+- **Fail-before/pass-after:** The pre-fix SDK/viewer example failed the real-browser regression: publisher/viewer reattached but viewer media did not resume. Fail-before `/tmp/hami-t02-server-restart-fail-before-20261209.log`, SHA-256 `2fc2fb2b958965745be1926f239474920ef08f84ef4a6e5b2d69c3e8ab09f898`. The fixed proof passed in 27.309s: publisher/viewer rejoined, event-stream membership rehydrated, decoded frames advanced, identities and track IDs remained stable, one endpoint of each kind remained, pages were not reloaded, and cleanup drained. Pass-after `/tmp/hami-t02-server-restart-pass-after-20261209.log`, SHA-256 `06a29cdeb10e0fdf1e874bbb3b2be0d33a7dc8fd8d64c90d77953c77ab54639d`.
+- **Implementation:** `HamiClient` now reconnects the opt-in SSE event stream with bounded backoff, token-aware URL creation, room-member rehydration on open, stale-generation suppression, and explicit-leave cancellation. The existing viewer example replaces an all-ended remote `MediaStream` when fresh tracks arrive instead of retaining a dead stream.
+- **Validation:** `gofmt -l .` empty; `go vet ./...` and `go build ./...` exited 0; 63 browser SDK tests passed; `node --check` passed for SDK and browser harness; parser fuzz smoke passed; leak scan found 0 leaks; source-manifest generation/check passed. The real Chromium server-restart proof passed in 27.309s. `go test ./... -count=1 -skip '^TestClusterDWHIPFFmpegEncoderAttempt$'` passed in 211.486s and `go test -race ./... -count=1 -skip '^TestClusterDWHIPFFmpegEncoderAttempt$'` passed in 216.523s. The excluded test requires an FFmpeg build with the unavailable `whip` muxer; it was not weakened or skipped in production code.
+- **Unfinished:** Remote-device/network, NAT/TURN, and full browser-matrix recovery remain outside this evidence. The server restart result is same-host loopback only and does not certify production process orchestration.
+- **Repository state:** Local `main` at `939b4ad` before this change; commit and push pending after final validation.
+
 ## 2026-12-09 — T02 token expiry and refresh gate completed
 
 - **Task:** Add explicit application-supplied token refresh to the existing HamiClient and prove expired publisher/viewer credentials can rejoin without changing room, identity, or endpoint cleanup behavior.

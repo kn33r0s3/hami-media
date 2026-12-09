@@ -10,8 +10,8 @@ limitation is not in this file, it is either fixed or it was missed
 
 ## T02 reconnect check (9 Dec 2026)
 
-**Status: PARTIAL — natural UDP recovery and token refresh PASS at same-host
-browser/loopback scope; server restart and remote recovery remain open.**
+**Status: PARTIAL — natural UDP recovery, token refresh, and server-process
+restart PASS at same-host browser/loopback scope; remote recovery remains open.**
 `HamiClient` has an opt-in `autoReconnect` path. Focused SDK tests cover
 publisher and viewer terminal rejoin, endpoint release before replacement,
 stable identity/track selection, a 16-second disconnected grace, bounded
@@ -30,7 +30,7 @@ after explicit leave. The pass-after log is
 `93f8fa2bb5402ba24dbb23fb99713ddaa00b60d94ef14f281afdd1df40d37159`.
 
 This is same-host Codespaces evidence; it does not establish remote-device,
-remote-network, NAT/TURN, server restart, or production-capacity recovery.
+remote-network, NAT/TURN, or production-capacity recovery.
 The natural UDP-interruption recovery acceptance gate is PASS at this scope.
 
 On this Linux host, the same proof passed once with Chromium
@@ -55,8 +55,20 @@ identities, one endpoint each, and clean cleanup. The pass-after logs are
 `6bafdd5d7bbf51c4bebcaa20b9cab2fb9a82c98b89348e733a3566f7fc0b7dcc`, and
 `/tmp/hami-t02-token-refresh-browser-pass-after-20261209.log`, SHA-256
 `e4d9c590caa8c166db1242f8e343fe8a47c449be2e7ffe993c8894a0f7ce2fb9`.
-This proves same-host browser/loopback token refresh, not remote network,
-server restart, or production credential lifecycle.
+This proves same-host browser/loopback token refresh, not remote network or
+production credential lifecycle.
+
+The same Linux host also passed a real-process server restart proof.
+`HamiClient` reconnects publisher and viewer PeerConnections, reconnects the
+room-event stream, and rehydrates membership after the `serve` process exits
+and restarts on the same loopback address with the same HMAC key. Chromium
+observed preserved publisher/viewer identities and local track IDs, decoded
+video-frame progress, one publisher/subscriber endpoint, no page reload, and
+clean endpoint release. The pass-after log is
+`/tmp/hami-t02-server-restart-pass-after-20261209.log`, SHA-256
+`06a29cdeb10e0fdf1e874bbb3b2be0d33a7dc8fd8d64c90d77953c77ab54639d`.
+This proves same-host process restart recovery only; it does not establish
+remote-device/network, NAT/TURN, or production restart orchestration.
 
 ## Local validation on 07e4cd7 plus restored T02 changes (9 Dec 2026)
 

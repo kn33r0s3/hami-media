@@ -55,6 +55,9 @@ Every tag gets an entry here before the tag is created (job 17.8).
 - HamiClient now supports application-supplied token refresh for expired
   publisher/viewer credentials. Replacement tokens are validated for room,
   subject, role, and expiry; concurrent refreshes share one provider result.
+- HamiClient now reconnects room-event streams and rehydrates membership after
+  a server process restart. A real Chromium/loopback proof covers publisher,
+  viewer, decoded media, identity, endpoint, and cleanup recovery.
 - Other bug fixes in §§2-4 are clusters A/B's work; their records land in
   `docs/fail-before-pass-after-register.md`.
 

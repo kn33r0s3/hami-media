@@ -132,18 +132,20 @@ Swift, Kotlin, and React Native SDKs are not implemented. A WebView may load
 the browser SDK only when its WebRTC, camera/microphone permission, TLS, and
 lifecycle behavior have been independently verified on target devices.
 
-Automatic media reconnection is opt-in (`autoReconnect: true`). The client
-waits 16 seconds after ICE `disconnected` before retrying, to outlast the
-server's 15-second cleanup grace, and immediately retries terminal `failed` or
-`closed` peers with bounded exponential backoff and jitter. Publisher and
-viewer identities, token, local stream, and selected viewer tracks are reused.
+Automatic media and room-event reconnection is opt-in
+(`autoReconnect: true`). The client waits 16 seconds after ICE `disconnected`
+before retrying, to outlast the server's 15-second cleanup grace, and
+immediately retries terminal `failed` or `closed` peers with bounded
+exponential backoff and jitter. Publisher and viewer identities, token, local
+stream, and selected viewer tracks are reused; reconnected event streams
+rehydrate room membership.
 An authentication failure is reported through `onError`. Supply an explicit
 `tokenProvider` when the application backend can mint a fresh scoped token;
 the client refreshes before an expired request and once after a 401, validates
 room/subject/role/expiry, and deduplicates concurrent refreshes. The provider
 must not receive or store the HMAC key. `leave()` and `stopPublishing()` cancel
-pending reconnects. Server restart and remote-network recovery remain separate
-verification gates.
+pending reconnects. Same-host Chromium/loopback process restart is verified;
+remote-network recovery remains a separate verification gate.
 
 ## 5. Publish one media stream
 

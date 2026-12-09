@@ -68,6 +68,13 @@ rejoin, stable identities, endpoint counts, and cleanup. The SDK also has
 focused expiry, 401, mismatch, and concurrent-refresh tests. This does not
 close server-restart or remote-network recovery.
 
+**Incremental T02 server-restart note (9 December 2026):** Chapter 10 now lists
+`TestBrowserServeServerRestartRecovery`. The real Chromium proof stops and
+restarts the production `serve` process on the same loopback address, verifies
+publisher/viewer and event-stream recovery, decoded-frame progress, stable
+identity/tracks, one endpoint each, no page reload, and clean cleanup. This
+passes only at same-host loopback scope; remote-network recovery remains open.
+
 ## Chapters
 
 1. [System context, repository topology, startup and room ownership](01-system-process-room.md)

@@ -80,6 +80,105 @@ function signedToken(claims) {
   return Buffer.from(JSON.stringify(claims)).toString('base64url') + '.signature';
 }
 
+test('event stream reconnects and rehydrates room members after a server restart', async () => {
+  const sources = [];
+  const joined = [];
+  const factory = url => {
+    const listeners = new Map();
+    const source = {
+      url,
+      closed: false,
+      listeners,
+      addEventListener(name, handler) {
+        const handlers = listeners.get(name) || new Set();
+        handlers.add(handler);
+        listeners.set(name, handlers);
+      },
+      emit(name, data) {
+        for (const handler of listeners.get(name) || []) {
+          handler({ data: JSON.stringify(data) });
+        }
+        if (typeof source[name] === 'function') {
+          source[name]({ data: JSON.stringify(data) });
+        }
+        if (typeof source['on' + name] === 'function') {
+          source['on' + name]({ data: JSON.stringify(data) });
+        }
+      },
+      close() {
+        source.closed = true;
+      }
+    };
+    sources.push(source);
+    return source;
+  };
+  const { client } = newClient({
+    autoReconnect: true,
+    eventSourceFactory: factory,
+    onMemberJoined(member) {
+      joined.push(member.id);
+    }
+  });
+  client._setTimer = (callback) => setTimeout(callback, 0);
+  client._clearTimer = clearTimeout;
+  client._ensureToken = async () => {};
+  client.getMembers = async () => ({
+    members: [{ id: 'publisher-1', tracks: [{ id: 'video-1', kind: 'video' }] }]
+  });
+
+  client.connectEvents('test-room');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(sources.length, 1);
+  sources[0].emit('error');
+  await new Promise(resolve => setTimeout(resolve, 50));
+
+  assert.equal(sources.length, 2);
+  assert.equal(sources[0].closed, true);
+  assert.equal(client._eventSource === sources[1], true);
+  sources[1].emit('open');
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(joined, ['publisher-1']);
+
+  await client.leave();
+  assert.equal(sources[1].closed, true);
+});
+
+test('explicit leave cancels a pending event stream reconnect', async () => {
+  const sources = [];
+  let pendingReconnect = null;
+  const factory = () => {
+    const source = {
+      closed: false,
+      addEventListener() {},
+      close() {
+        source.closed = true;
+      }
+    };
+    sources.push(source);
+    return source;
+  };
+  const { client } = newClient({
+    autoReconnect: true,
+    eventSourceFactory: factory
+  });
+  client._ensureToken = async () => {};
+  client._setTimer = callback => {
+    pendingReconnect = callback;
+    return 1;
+  };
+  client._clearTimer = () => {};
+
+  client.connectEvents('test-room');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  sources[0].onerror();
+  assert.equal(typeof pendingReconnect, 'function');
+
+  await client.leave();
+  pendingReconnect();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(sources.length, 1);
+});
+
 test('publish negotiates three distinct RIDs only when simulcast is enabled', async () => {
   const stream = { getTracks: () => [{ kind: 'video', enabled: true }] };
   const { client, calls } = newClient({ simulcast: true });

@@ -14,6 +14,7 @@ const productionStressRepeats = Number(process.env.HAMI_E2E_PRODUCTION_STRESS_RE
 const productionOnly = process.env.HAMI_E2E_PRODUCTION_ONLY === '1';
 const reconnectOnly = process.env.HAMI_E2E_RECONNECT_ONLY === '1';
 const tokenRefreshOnly = process.env.HAMI_E2E_TOKEN_REFRESH_ONLY === '1';
+const serverRestartOnly = process.env.HAMI_E2E_SERVER_RESTART_ONLY === '1';
 const networkImpairmentOnly = process.env.HAMI_E2E_NETWORK_IMPAIRMENT_ONLY === '1';
 const browserScaleRooms = Number(process.env.HAMI_E2E_BROWSER_SCALE_ROOMS || 0);
 const chromePath = process.env.HAMI_E2E_CHROME ||
@@ -136,16 +137,28 @@ async function main() {
   console.log("Tokens minted.");
 
   // 2. Start server, unless the test owns a wrapped test-only server.
-  const serverProc = externalServerURI ? null : spawnTracked(binaryPath, [
-    '-mode', 'serve',
-    '-serve-listen', `127.0.0.1:${SERVER_PORT}`,
-    '-max-rooms', '10',
-    '-max-publishers', '12',
-    '-max-subscribers', '48',
-    '-max-room-publishers', '3',
-    '-max-room-subscribers', '24'
-  ], { env: testEnv });
-  if (serverProc) serverProc.stderr.on('data', d => process.stderr.write(`[server] ${d}`));
+  let serverProc = null;
+  const startServeProcess = () => {
+    serverProc = spawnTracked(binaryPath, [
+      '-mode', 'serve',
+      '-serve-listen', `127.0.0.1:${SERVER_PORT}`,
+      '-max-rooms', '10',
+      '-max-publishers', '12',
+      '-max-subscribers', '48',
+      '-max-room-publishers', '3',
+      '-max-room-subscribers', '24'
+    ], { env: testEnv });
+    serverProc.stderr.on('data', d => process.stderr.write(`[server] ${d}`));
+    return serverProc;
+  };
+  const stopServeProcess = async () => {
+    if (!serverProc || serverProc.exitCode !== null) return;
+    const exited = new Promise(resolve => serverProc.once('close', resolve));
+    serverProc.kill('SIGTERM');
+    await exited;
+    serverProc = null;
+  };
+  if (!externalServerURI) startServeProcess();
 
   const serverURI = externalServerURI || `http://127.0.0.1:${SERVER_PORT}`;
   async function getServerStats() {
@@ -155,17 +168,18 @@ async function main() {
     if (!response.ok) throw new Error(`stats request failed: ${response.status}`);
     return response.json();
   }
-  let serverReady = false;
-  for (let attempt = 0; attempt < 300; attempt++) {
-    try {
-      const response = await fetch(`${serverURI}/health`);
-      if (response.ok) {
-        serverReady = true;
-        break;
-      }
-    } catch {}
-    await new Promise(r => setTimeout(r, 100));
-  }
+  const waitForServerReady = async (timeoutMs = 30000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        const response = await fetch(`${serverURI}/health`);
+        if (response.ok) return true;
+      } catch {}
+      await new Promise(r => setTimeout(r, 100));
+    }
+    return false;
+  };
+  const serverReady = await waitForServerReady();
   if (!serverReady) throw new Error('serve mode did not become ready on loopback');
   // 3. Launch Chrome with CDP
   spawnTracked(chromePath, [
@@ -617,6 +631,160 @@ async function main() {
     delete testResults.productionLoad.current_phase;
     return phase;
   };
+
+  if (serverRestartOnly) {
+    if (externalServerURI) {
+      throw new Error('HAMI_E2E_SERVER_URL must not be set for the server restart scenario');
+    }
+    console.log('--- Testing T02: browser recovery after server process restart ---');
+    const publisher = await startPublisher('demo', 't02-server-restart-publisher');
+    const viewer = await startViewer('demo', 't02-server-restart-viewer', 1);
+    await publisher.cdp.evalScript(`(() => {
+      client.autoReconnect = true;
+      window.__t02ServerRestartPageToken = crypto.randomUUID();
+      window.__t02ServerRestartPublisherPC = client.publishPC;
+      return true;
+    })()`);
+    await viewer.cdp.evalScript(`(() => {
+      const subClient = members.get('t02-server-restart-publisher')?.subClients?.[0];
+      if (!subClient) return false;
+      client.autoReconnect = true;
+      subClient.autoReconnect = true;
+      window.__t02ServerRestartViewerClient = subClient;
+      window.__t02ServerRestartViewerPC = subClient.pc;
+      window.__t02ServerRestartPageToken = crypto.randomUUID();
+      return true;
+    })()`);
+    const initialPublisherIdentity = await publisher.cdp.evalScript(`({
+      publisherID: client.publisherID,
+      tokenSubject: window.inspectHamiToken(client.token)?.sub,
+      trackIDs: client._localStream.getTracks().map(track => track.id)
+    })`);
+    const initialViewerIdentity = await viewer.cdp.evalScript(`({
+      viewerID: window.__t02ServerRestartViewerClient.viewerID,
+      subscriberID: window.__t02ServerRestartViewerClient.subscriberID,
+      tokenSubject: window.inspectHamiToken(window.__t02ServerRestartViewerClient.token)?.sub
+    })`);
+    const initialViewerFrames = await viewer.cdp.evalScript(`(async () => {
+      const stats = await window.__t02ServerRestartViewerClient.pc.getStats();
+      let framesDecoded = 0;
+      stats.forEach(report => {
+        if (report.type === 'inbound-rtp' && report.kind === 'video') {
+          framesDecoded = report.framesDecoded || 0;
+        }
+      });
+      return framesDecoded;
+    })()`);
+    const publisherPageToken = await publisher.cdp.evalScript(`window.__t02ServerRestartPageToken`);
+    const viewerPageToken = await viewer.cdp.evalScript(`window.__t02ServerRestartPageToken`);
+
+    await stopServeProcess();
+    startServeProcess();
+    if (!await waitForServerReady()) {
+      throw new Error('restarted serve mode did not become ready on loopback');
+    }
+
+    const publisherRejoined = await waitUntil(
+      async () => publisher.cdp.evalScript(`(
+        client.publishPC &&
+        client.publishPC !== window.__t02ServerRestartPublisherPC &&
+        ['connected', 'completed'].includes(client.publishPC.iceConnectionState)
+      )`),
+      'publisher to rejoin after server process restart',
+      45000
+    );
+    const viewerReattached = publisherRejoined && await waitUntil(
+      async () => viewer.cdp.evalScript(`(() => {
+        const subClient = members.get('t02-server-restart-publisher')?.subClients?.[0];
+        return subClient?.pc &&
+          subClient.pc !== window.__t02ServerRestartViewerPC &&
+          ['connected', 'completed'].includes(subClient.pc.iceConnectionState);
+      })()`),
+      'viewer to reattach after server process restart',
+      45000
+    );
+    const viewerMediaRecovered = viewerReattached && await waitUntil(
+      async () => viewer.cdp.evalScript(`(async () => {
+        const subClient = members.get('t02-server-restart-publisher')?.subClients?.[0];
+        const video = members.get('t02-server-restart-publisher')?.videoEl;
+        if (!subClient?.pc || !video) return false;
+        const stats = await subClient.pc.getStats();
+        let framesDecoded = 0;
+        stats.forEach(report => {
+          if (report.type === 'inbound-rtp' && report.kind === 'video') {
+            framesDecoded = report.framesDecoded || 0;
+          }
+        });
+        return framesDecoded > ${initialViewerFrames} &&
+          video.readyState >= 2 &&
+          video.videoWidth > 0;
+      })()`),
+      'viewer media to recover after server process restart',
+      30000
+    );
+    const endpointsStable = viewerMediaRecovered && await waitUntil(async () => {
+      const stats = await getServerStats();
+      return stats.publishers === 1 && stats.subscribers === 1;
+    }, 'one publisher and viewer endpoint after server restart', 15000);
+    const publisherIdentityPreserved = publisherRejoined &&
+      await publisher.cdp.evalScript(`({
+        publisherID: client.publisherID,
+        tokenSubject: window.inspectHamiToken(client.token)?.sub,
+        trackIDs: client._localStream.getTracks().map(track => track.id)
+      })`).then(identity =>
+        identity.publisherID === initialPublisherIdentity.publisherID &&
+        identity.tokenSubject === initialPublisherIdentity.tokenSubject &&
+        JSON.stringify(identity.trackIDs) === JSON.stringify(initialPublisherIdentity.trackIDs)
+      );
+    const viewerIdentityPreserved = viewerReattached &&
+      await viewer.cdp.evalScript(`(() => {
+        const subClient = members.get('t02-server-restart-publisher')?.subClients?.[0];
+        window.__t02ServerRestartViewerClient = subClient;
+        return {
+          viewerID: subClient?.viewerID,
+          subscriberID: subClient?.subscriberID,
+          tokenSubject: window.inspectHamiToken(subClient?.token)?.sub
+        };
+      })()`).then(identity =>
+        identity.viewerID === initialViewerIdentity.viewerID &&
+        identity.subscriberID === initialViewerIdentity.subscriberID &&
+        identity.tokenSubject === initialViewerIdentity.tokenSubject
+      );
+    const pagesNotReloaded = await publisher.cdp.evalScript(
+      `window.__t02ServerRestartPageToken === ${JSON.stringify(publisherPageToken)}`
+    ) && await viewer.cdp.evalScript(
+      `window.__t02ServerRestartPageToken === ${JSON.stringify(viewerPageToken)}`
+    );
+
+    await viewer.cdp.evalScript(`window.__t02ServerRestartViewerClient.leave()`);
+    await publisher.cdp.evalScript(`client.leave()`);
+    await viewer.cdp.evalScript(`client.leave()`);
+    const cleanedEndpoints = await waitUntil(async () => {
+      const stats = await getServerStats();
+      return stats.publishers === 0 && stats.subscribers === 0;
+    }, 'publisher and viewer cleanup after server restart', 15000);
+
+    testResults.T02ServerRestart = {
+      pass: publisherRejoined && viewerReattached && viewerMediaRecovered &&
+        endpointsStable && publisherIdentityPreserved && viewerIdentityPreserved &&
+        pagesNotReloaded && cleanedEndpoints,
+      publisherRejoined,
+      viewerReattached,
+      viewerMediaRecovered,
+      endpointsStable,
+      publisherIdentityPreserved,
+      viewerIdentityPreserved,
+      pagesNotReloaded,
+      cleanedEndpoints
+    };
+    fs.writeFileSync(resultsPath, JSON.stringify(testResults, null, 2));
+    console.log('T02 server restart result:', testResults.T02ServerRestart.pass ? 'PASS' : 'FAIL');
+    console.log(JSON.stringify(testResults.T02ServerRestart, null, 2));
+    console.log('Saved browser results to:', resultsPath);
+    cleanup();
+    process.exitCode = testResults.T02ServerRestart.pass ? 0 : 1;
+    return;
+  }
 
   if (networkImpairmentOnly) {
     const impairmentControlURL = process.env.HAMI_E2E_UDP_IMPAIRMENT_CONTROL_URL;

@@ -96,21 +96,22 @@ Use one `HamiClient` per active SFU subscription and a unique
 `subscriberID` for each one. Close feed subscriptions when the item scrolls
 off-screen.
 
-Automatic media reconnection is opt-in with `autoReconnect: true`. The client
-waits 16 seconds after an ICE `disconnected` state before retrying (the server
-uses a 15-second cleanup grace), and immediately starts bounded retries after
-`failed` or `closed`. Before replacement, it releases the old publisher or
-viewer endpoint through the existing leave route. Retries preserve the same
-room, participant/subscriber IDs, token, local stream, and selected viewer
-tracks. Authentication failures
+Automatic media and room-event reconnection is opt-in with `autoReconnect: true`.
+The client waits 16 seconds after an ICE `disconnected` state before retrying
+(the server uses a 15-second cleanup grace), and immediately starts bounded
+retries after `failed` or `closed`. Before replacement, it releases the old
+publisher or viewer endpoint through the existing leave route. Retries preserve
+the same room, participant/subscriber IDs, token, local stream, and selected
+viewer tracks. A reconnected event stream rehydrates the current room member
+list. Authentication failures
 are reported through `onError` and stop retrying unless `tokenProvider`
 returns a valid replacement token. The provider is called for an expired
 current token or once after a 401; concurrent calls share one result. The SDK
 rejects replacement tokens whose room, subject, role, or expiry does not
 match the request. The application backend owns minting and keeps the HMAC key
-server-side. Explicit `leave()` and `stopPublishing()` cancel retries. This
-does not guarantee recovery from server restarts or network paths unavailable
-to the browser; validate the target browser and network.
+server-side. Explicit `leave()` and `stopPublishing()` cancel retries. A
+same-host Chromium/loopback server-process restart proof is available; remote
+network paths and devices still require separate validation.
 
 For a layout that needs multiple audio/video tracks, use
 `subscribeTracks([{ publisherID, trackID, kind }, ...])` on one client. It

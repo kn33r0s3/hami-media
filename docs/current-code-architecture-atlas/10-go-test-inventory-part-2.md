@@ -31,6 +31,7 @@
 | `stallgate_test.go` | `TestEvaluateStallGate`, `TestStallGateP99Median`, `TestStallGateWiredIntoMeasurementPass`, `TestStallGateRejectsInjectedHighP99` (deterministic injected p99 policy case), `TestStallGateCPUStallTimingIntegration`, `TestStallGateGCStallMeasured`, `TestStallGateFailsNetworkStall`, `TestStallGatePassesCleanRuns` |
 | `udp_impairment_test.go` | `TestUDPImpairmentMuxDropsOnlySelectedPeerInBothDirections`, `TestBrowserServeUDPImpairmentReconnect` |
 | `token_refresh_test.go` | `TestBrowserServeTokenRefreshReconnect` |
+| `server_restart_test.go` | `TestBrowserServeServerRestartRecovery` |
 | `timing_test.go` | `TestRTPTimestampClockCarriesFractionalTicks`, `TestVideoIntervalForFrameRate`, `TestReadH264FramesWithFrameRate`, `TestResolveVideoFrameRateRefusesWithoutFlag`, `TestProofVideoIntervalFollowsFrameRate`, `TestRTPTimestampWraparound`, `TestRTPJitterAgainstKnownClock`, `TestTimingRun5FPS`, `TestSendPublisherVideoHonorsBoundedFrameLimit` |
 | `turn_test.go` | `TestSFUTURNConfigFromEnv`, `TestSFUTURNAllocationEventsLogSubjectAndAddressesWithoutCredential`, `TestSFUTURNRESTConfigRequiresPublicRelayAndICE`, `TestSFUTURNRESTCredentialGeneratorUsesTimestampUsername`, `TestLoadSFUTURNPasswordRejectsGroupReadableFile`, `TestSFUTURNWrongCredentialsRejected`, `TestSFUTURNRelayCarriesMedia` |
 

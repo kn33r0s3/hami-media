@@ -16,9 +16,9 @@ existing `HamiClient` owner. Reconnect now releases the old server endpoint
 before replacement and accepts an explicit application-supplied token
 provider for expiry/401 refresh. A test-only Pion UDP-mux wrapper and real
 Chromium exercise natural ICE interruption and recovery through the
-browser-serving path. The natural UDP recovery and token-refresh gates pass
-at same-host loopback scope; server restart and remote recovery remain
-unverified.
+browser-serving path. The natural UDP recovery, token-refresh, and
+server-process restart gates pass at same-host loopback scope; remote recovery
+remains unverified.
 See `docs/session-log.md` and `docs/known-limitations.md` for evidence and
 boundaries.
 

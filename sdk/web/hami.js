@@ -14,6 +14,7 @@
   var LAYERS = ['base', 'middle', 'top']; // 180p15, 360p30, 720p30
   var RECONNECT_MAX_ATTEMPTS = 12;
   var RECONNECT_GRACE_MS = 16000;
+  var EVENTS_RECONNECT_MAX_ATTEMPTS = 12;
   var SIMULCAST_ENCODINGS = [
     { rid: 'base', scaleResolutionDownBy: 4, maxBitrate: 180000, maxFramerate: 15 },
     { rid: 'middle', scaleResolutionDownBy: 2, maxBitrate: 500000, maxFramerate: 30 },
@@ -151,6 +152,10 @@
     this._getUserMedia = opts.getUserMedia || (global.navigator && global.navigator.mediaDevices && global.navigator.mediaDevices.getUserMedia.bind(global.navigator.mediaDevices));
     this._eventSourceFactory = opts.eventSourceFactory || null;
     this._eventSource = null;
+    this._eventsRoom = null;
+    this._eventsReconnectGeneration = 0;
+    this._eventsReconnectTimer = null;
+    this._eventsReconnectAttempt = 0;
     this._localStream = null;
     this._cameraTrack = null;
     this._publisherActive = false;
@@ -820,41 +825,116 @@
 
   // S8: connect to the SSE event stream for presence and chat.
   HamiClient.prototype.connectEvents = function (room) {
-    var self = this;
-    var url = this.serverUrl + '/rooms/' + encodeURIComponent(room || this.room) +
-              '/events?token=' + encodeURIComponent(this.token);
-    var source;
-    if (this._eventSourceFactory) source = this._eventSourceFactory(url);
-    else {
-      if (typeof global.EventSource !== 'function') throw HamiError('UNSUPPORTED_PLATFORM', 'EventSource is not available; provide eventSourceFactory');
-      source = new global.EventSource(url);
+    var eventsRoom = room || this.room;
+    this._eventsReconnectGeneration++;
+    if (this._eventsReconnectTimer !== null) {
+      this._clearTimer(this._eventsReconnectTimer);
+      this._eventsReconnectTimer = null;
     }
-    this._eventSource = source;
+    if (this._eventSource) {
+      try { this._eventSource.close(); } catch (_) {}
+      this._eventSource = null;
+    }
+    this._eventsRoom = eventsRoom;
+    this._eventsReconnectAttempt = 0;
+    this._openEventSource(eventsRoom, this._eventsReconnectGeneration, 0);
+  };
 
-    this._eventSource.addEventListener('publisher-joined', function (ev) {
-      var data = JSON.parse(ev.data);
-      if (self.onMemberJoined) self.onMemberJoined(data);
-    });
-    this._eventSource.addEventListener('publisher-left', function (ev) {
-      var data = JSON.parse(ev.data);
-      if (self.onMemberLeft) self.onMemberLeft(data);
-    });
-    this._eventSource.addEventListener('chat', function (ev) {
-      var data = JSON.parse(ev.data);
-      if (self.onChat) self.onChat(data);
-    });
-    this._eventSource.addEventListener('peer-signal', function (ev) {
-      var data;
-      try { data = JSON.parse(ev.data); }
-      catch (_) {
-        if (self.onError) self.onError(HamiError('SIGNAL_ERROR', 'invalid peer signal event'));
+  HamiClient.prototype._openEventSource = async function (room, generation, attempt) {
+    if (generation !== this._eventsReconnectGeneration || this._state === 'left') return;
+    var self = this;
+    try {
+      await this._ensureToken(['subscribe'], this.viewerID || this.publisherID, 'expired', null, room);
+      if (generation !== this._eventsReconnectGeneration || this._state === 'left') return;
+      var url = this.serverUrl + '/rooms/' + encodeURIComponent(room) +
+                '/events?token=' + encodeURIComponent(this.token);
+      var source;
+      if (this._eventSourceFactory) source = this._eventSourceFactory(url);
+      else {
+        if (typeof global.EventSource !== 'function') throw HamiError('UNSUPPORTED_PLATFORM', 'EventSource is not available; provide eventSourceFactory');
+        source = new global.EventSource(url);
+      }
+      if (generation !== this._eventsReconnectGeneration || this._state === 'left') {
+        try { source.close(); } catch (_) {}
         return;
       }
-      if (self.onPeerSignal) self.onPeerSignal(data);
-    });
-    this._eventSource.onerror = function () {
-      if (self.onError) self.onError(HamiError('SSE_ERROR', 'event stream disconnected'));
-    };
+      this._eventSource = source;
+      source.onopen = function () {
+        if (self._eventSource !== source || generation !== self._eventsReconnectGeneration) return;
+        self._eventsReconnectAttempt = 0;
+        self._rehydrateEventMembers(room, generation);
+      };
+      source.addEventListener('publisher-joined', function (ev) {
+        var data = JSON.parse(ev.data);
+        if (self.onMemberJoined) self.onMemberJoined(data);
+      });
+      source.addEventListener('publisher-left', function (ev) {
+        var data = JSON.parse(ev.data);
+        if (self.onMemberLeft) self.onMemberLeft(data);
+      });
+      source.addEventListener('chat', function (ev) {
+        var data = JSON.parse(ev.data);
+        if (self.onChat) self.onChat(data);
+      });
+      source.addEventListener('peer-signal', function (ev) {
+        var data;
+        try { data = JSON.parse(ev.data); }
+        catch (_) {
+          if (self.onError) self.onError(HamiError('SIGNAL_ERROR', 'invalid peer signal event'));
+          return;
+        }
+        if (self.onPeerSignal) self.onPeerSignal(data);
+      });
+      source.onerror = function () {
+        if (self._eventSource !== source || generation !== self._eventsReconnectGeneration) return;
+        self._handleEventStreamFailure(room, generation, attempt);
+      };
+    } catch (error) {
+      if (generation === this._eventsReconnectGeneration && this._state !== 'left') {
+        this._handleEventStreamFailure(room, generation, attempt, error);
+      }
+    }
+  };
+
+  HamiClient.prototype._rehydrateEventMembers = async function (room, generation) {
+    if (generation !== this._eventsReconnectGeneration || this._state === 'left') return;
+    try {
+      var result = await this.getMembers(room);
+      if (generation !== this._eventsReconnectGeneration || this._state === 'left') return;
+      (result.members || []).forEach(function (member) {
+        if (this.onMemberJoined) this.onMemberJoined(member);
+      }, this);
+    } catch (error) {
+      if (generation === this._eventsReconnectGeneration && this._state !== 'left') {
+        this._handleEventStreamFailure(room, generation, this._eventsReconnectAttempt, error);
+      }
+    }
+  };
+
+  HamiClient.prototype._handleEventStreamFailure = function (room, generation, attempt, error) {
+    if (!this.autoReconnect || generation !== this._eventsReconnectGeneration ||
+        this._state === 'left' || this._eventsReconnectTimer !== null) return;
+    if (this._eventSource) {
+      try { this._eventSource.close(); } catch (_) {}
+      this._eventSource = null;
+    }
+    if (this.onError) {
+      this.onError(error || HamiError('SSE_ERROR', 'event stream disconnected'));
+    }
+    if (attempt >= EVENTS_RECONNECT_MAX_ATTEMPTS) {
+      this._reportReconnectFailure(error || HamiError('RECONNECT_FAILED', 'event stream reconnect failed'));
+      return;
+    }
+    var nextAttempt = attempt + 1;
+    var baseMs = Math.min(250 * Math.pow(2, attempt), 4000);
+    var delayMs = Math.round(baseMs * (0.75 + Math.random() * 0.5));
+    var self = this;
+    this._eventsReconnectTimer = this._setTimer(function () {
+      self._eventsReconnectTimer = null;
+      if (generation !== self._eventsReconnectGeneration || self._state === 'left') return;
+      self._eventsReconnectAttempt = nextAttempt;
+      self._openEventSource(room, generation, nextAttempt);
+    }, delayMs);
   };
 
   // sendPeerSignal() exchanges bounded SDP offer/answer messages through
@@ -938,6 +1018,11 @@
     var usesLegacyTransceivers = this._subscriptionUsesLegacyTransceivers === true;
     this._viewerActive = false;
     this._viewerReconnectGeneration++;
+    this._eventsReconnectGeneration++;
+    if (this._eventsReconnectTimer !== null) {
+      this._clearTimer(this._eventsReconnectTimer);
+      this._eventsReconnectTimer = null;
+    }
     this._cancelReconnectDelay('viewer');
     if (this._viewerDisconnectTimer !== null) {
       this._clearTimer(this._viewerDisconnectTimer);
@@ -1017,6 +1102,7 @@
       this.pc = null;
     }
     if (this._eventSource) { this._eventSource.close(); this._eventSource = null; }
+    this._eventsRoom = null;
     this._subscriptionTracks = null;
     this._subscriptionUsesLegacyTransceivers = false;
     this._localStream = null;

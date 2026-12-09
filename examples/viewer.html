@@ -240,12 +240,16 @@ async function subscribeToMember(pubId, videoEl) {
         }
       },
       onTrack: (track, streams) => {
-        const stream = videoEl.srcObject instanceof MediaStream
+        const existingStream = videoEl.srcObject instanceof MediaStream
           ? videoEl.srcObject
+          : null;
+        const stream = existingStream &&
+          existingStream.getTracks().some(currentTrack => currentTrack.readyState === 'live')
+          ? existingStream
           : (streams && streams[0]) || new MediaStream();
         if (!stream.getTracks().includes(track)) stream.addTrack(track);
         if (videoEl.srcObject !== stream) videoEl.srcObject = stream;
-        if (stream.getVideoTracks().length && videoEl.paused) {
+        if (stream.getVideoTracks().length) {
           videoEl.play().catch(err => {
             member.statusEl.title = `Video playback failed: ${err.message}`;
           });
