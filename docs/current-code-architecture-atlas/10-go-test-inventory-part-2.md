@@ -28,7 +28,7 @@
 | `session_resume_test.go` | `TestClusterDCrashRestartRejoinsRoom`, `TestClusterDWHIPFFmpegEncoderAttempt` |
 | `sfu_mux_test.go` | `TestM7HSFUMuxRegistersSharedRoutes` |
 | `slowviewer_test.go` | `TestSlowViewerMaxLayerDefault`, `TestSlowViewerPolicyStepsDownThenDrops`, `TestSlowViewerShardLayerFilter` |
-| `stallgate_test.go` | `TestEvaluateStallGate`, `TestStallGateP99Median`, `TestStallGateWiredIntoMeasurementPass`, `TestStallGateFailsCPUStall`, `TestStallGateGCStallMeasured`, `TestStallGateFailsNetworkStall`, `TestStallGatePassesCleanRuns` |
+| `stallgate_test.go` | `TestEvaluateStallGate`, `TestStallGateP99Median`, `TestStallGateWiredIntoMeasurementPass`, `TestStallGateFailsCPUStall` (deterministic injected p99 policy case), `TestStallGateCPUStallTimingIntegration`, `TestStallGateGCStallMeasured`, `TestStallGateFailsNetworkStall`, `TestStallGatePassesCleanRuns` |
 | `timing_test.go` | `TestRTPTimestampClockCarriesFractionalTicks`, `TestVideoIntervalForFrameRate`, `TestReadH264FramesWithFrameRate`, `TestResolveVideoFrameRateRefusesWithoutFlag`, `TestProofVideoIntervalFollowsFrameRate`, `TestRTPTimestampWraparound`, `TestRTPJitterAgainstKnownClock`, `TestTimingRun5FPS`, `TestSendPublisherVideoHonorsBoundedFrameLimit` |
 | `turn_test.go` | `TestSFUTURNConfigFromEnv`, `TestSFUTURNAllocationEventsLogSubjectAndAddressesWithoutCredential`, `TestSFUTURNRESTConfigRequiresPublicRelayAndICE`, `TestSFUTURNRESTCredentialGeneratorUsesTimestampUsername`, `TestLoadSFUTURNPasswordRejectsGroupReadableFile`, `TestSFUTURNWrongCredentialsRejected`, `TestSFUTURNRelayCarriesMedia` |
 

@@ -35,6 +35,12 @@ func burnCPUForProfile(stop <-chan struct{}, counter *atomic.Uint64) {
 // (the burn function appears in `go tool pprof -top`), and the
 // companion JSON's binary sha equals the test binary's own sha.
 func TestWriteM7HCPUProfileSameBinarySymbols(t *testing.T) {
+	previousPublisherStart := cpuProfilePublisherStartNanos.Swap(0)
+	previousSendDuration := cpuProfileSendDurationNanos.Swap(0)
+	t.Cleanup(func() {
+		cpuProfilePublisherStartNanos.Store(previousPublisherStart)
+		cpuProfileSendDurationNanos.Store(previousSendDuration)
+	})
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	var counter atomic.Uint64

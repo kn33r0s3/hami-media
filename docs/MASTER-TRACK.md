@@ -308,6 +308,17 @@ commands, exit codes, and evidence artifacts when work is performed.
    or every confirmed defect has a reproduced failing regression, a narrowly
    scoped fix, and passing after-evidence; unconfirmed claims are reported as
    such, not fixed speculatively.
+   **Status (9 Dec 2026): IN PROGRESS.** The reported packet-lifetime,
+   security, and Hami Core claims were not substantiated by a specific audit
+   artifact; the checked-in source and tests provide existing owners and
+   coverage, so no speculative production fix was made. A full race-20
+   attempt exposed a nondeterministic CPU-stall test expectation and was
+   stopped before the root package completed. After changing that test to
+   deterministic injected p99 measurements and retaining a separate timing
+   integration test, the focused race-20 test and root-package race test
+   passed. The repository-wide race-20 gate has not passed and has not been
+   rerun; V1 remains open. See `docs/fail-before-pass-after-register.md` and
+   the 9 Dec 2026 session-log entry.
 2. **V2 — Exclude build binaries from the source manifest** — parent track:
    T00. **Evidence: RAN (as supplied; independently verify).** Ensure
    `/hami-core` and `*.test` build artifacts are ignored, ELF and Mach-O

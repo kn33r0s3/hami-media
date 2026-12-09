@@ -238,8 +238,19 @@ runners. They are sandbox failures, not code failures.
   approval); the no-pool rule is unproven in the zero-total edge
   case. Swap thresholds 2,048/2,500 MiB are superseded (job 18.2);
   the owner's pick of one reachable rule is owed.
-- **Stall gate proven vs CPU starvation only** (job 5.6); GC-pause
-  and network-stall controls not run.
+- **Stall-gate CPU-starvation timing is host-dependent** (job 5.6). The
+  50 ms p99-median policy is tested with deterministic injected measurements.
+  The in-process `GOMAXPROCS=1` plus eight-spinner control is retained as a
+  timing integration test, but it does not reliably create a median above the
+  threshold: an incomplete repository race-20 run recorded nine failures of
+  its former assertion, with medians 25.30–30.30 ms despite occasional
+  individual-viewer p99 spikes above 200 ms. A later one-machine timing run
+  measured a 199.72 ms median and failed the gate. These are local TEST
+  observations, not evidence that arbitrary CPU starvation is detected
+  reliably. The repository race-20 run was stopped before the root package
+  completed; it is not a pass. GC pressure remains tested only as a control
+  that did not cross the gate; the fixed-delay network control is in-process,
+  not a real network impairment test.
 - **20x10,000 fails systematically** at the macOS kernel loopback
   limit (~98% ingress wait) — not a code limit, but the ceiling on
   the reference machine (REPORT.md §4.5).

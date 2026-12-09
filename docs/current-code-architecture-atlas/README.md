@@ -17,6 +17,11 @@ is the standing Copilot charter and `.github/prompts/hami-session-1.prompt.md`
 is a reusable first-session prompt. They supplement `AGENTS.md`; the prompt is
 for a future session and does not itself execute its audit or work phases.
 
+**Incremental test-inventory note (9 December 2026):** Chapter 10's
+`stallgate_test.go` row reflects the V1 CPU-stall test correction and its new
+timing-integration test. This does not refresh the atlas-wide source pin above,
+which remains stale relative to current `main`.
+
 ## Chapters
 
 1. [System context, repository topology, startup and room ownership](01-system-process-room.md)

@@ -6,6 +6,9 @@ Independent architecture review remains useful; this is a source inventory,
 not a production-readiness assertion.
 Independent review (by someone who did not write it) is still owed.
 
+The 9 Dec 2026 CPU-stall evidence below qualifies the test claim only; the
+architecture snapshot above remains pinned to its recorded source revision.
+
 ## What hami-media is
 
 A WebRTC forwarding server that can host multiple isolated rooms in one
@@ -30,7 +33,7 @@ cloud service is needed. H.264 only; Opus audio on the audio rung.
 | TURN | `turn.go` | Built-in TURN server with time-limited credentials; password file 0600-checked |
 | Capacity detector | `capacity.go` + `platform_*.go` | Reads the device (cores, RAM, swap, disk, NICs) and recommends max publishers/viewers from measured anchors, scaled down for weaker machines |
 | Metrics | `main.go` (`/metrics`) | Prometheus `hami_sfu_rtp_*` metrics; loopback-only endpoint |
-| Latency / scoring | `latency.go` | Per-viewer latency stats, strict vs dissolve scoring, stall gate (p99-median > 50 ms, proven vs CPU starvation only) |
+| Latency / scoring | `latency.go` | Per-viewer latency stats, strict vs dissolve scoring, 50 ms p99-median stall gate; deterministic policy tests plus host-dependent local CPU-contention timing evidence |
 | WHIP handler prototype | `whip_prototype_test.go` | SDP offer/answer handler with track callback; not wired to the live room router or production signaling path |
 | Multi-node prototype | `multinode_prototype_test.go` | In-memory node registry, logical room placement/recovery, and in-process worker cascade; no cross-host transport or durable shared state |
 | Recording helpers | `recording_prototype_test.go` | Consent, segment bookkeeping, MP4 remux, retention and deletion helpers; not connected to live room output |
