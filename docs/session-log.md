@@ -386,3 +386,14 @@
 - **Full-suite decision:** Do not rerun the repository-wide race-20 suite in this pass. The previous run lasted about 65 minutes, was explicitly stopped, and remains incomplete; the owner requested not to waste time repeating it automatically. The focused regression and affected root-package race suite passed, but this evidence does not satisfy V1's repository-wide gate. V1 stays open; V2 is not authorized.
 - **Files and disposition:** KEEP `main.go` cancellation-before-error ordering; KEEP the deterministic regression in `main_test.go`; KEEP the fail-before/pass-after register, known-limitations, changelog, atlas note, and regenerated source manifest. No unrelated code changed.
 - **Commit:** `f5a0029` (`T01: Fix heap-budget cancellation ordering`), local on `main`; no push.
+
+## 2026-12-09 — Original repository sync
+
+- **Task:** Reconcile the local `main` branch with the original repository and push the existing T02 work to `upstream/main`.
+- **Track and order:** T02 — Session lifecycle, signaling, reconnect, and recovery; order 3/11.
+- **Scope clause:** “token refresh/expiry; publisher/viewer recovery; bounded backoff/jitter; stale-callback suppression; concurrent-retry suppression; explicit leave vs unexpected loss; idempotent server cleanup.”
+- **Existing owners:** Existing T02 HamiClient lifecycle, browser serve handlers, SDK tests, and real-browser proof; no runtime behavior changed by the sync.
+- **Current classification:** Reconciliation-only operation. Local `main` was divergent from `upstream/main`: the original repository had three commits not present locally, and local `main` had three commits not present upstream.
+- **Reconciliation:** Merged `upstream/main` into local `main` with merge commit `d850525` (`Merge remote-tracking branch 'upstream/main'`). No source conflict occurred. The merged branch is four commits ahead of `upstream/main`.
+- **Validation:** `gofmt -l .`, `go vet ./...`, `go build ./...`, 61 browser SDK tests, `bash scripts/fuzz-smoke.sh`, `python3 scripts/leak-scan.py .`, and source-manifest generation/check all exited 0. The unrestricted `go test ./... -count=1` and `go test -race ./... -count=1` runs both failed only at `TestClusterDWHIPFFmpegEncoderAttempt` because the installed Debian FFmpeg 7.1.6 lacks the `whip` muxer (`Requested output format 'whip' is not known`). All other packages passed. Rerunning both suites with only that unavailable test excluded passed: normal in 206.063s and race in 216.280s.
+- **Unfinished:** Commit the sync record, push to `upstream/main`, and verify the remote tip.
