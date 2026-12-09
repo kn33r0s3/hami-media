@@ -52,6 +52,9 @@ Every tag gets an entry here before the tag is created (job 17.8).
 - HamiClient reconnect now releases the old publisher/viewer endpoint before
   replacement. A test-only UDP-mux wrapper and real Chromium proof cover
   natural ICE interruption and recovery on one host without `CAP_NET_ADMIN`.
+- HamiClient now supports application-supplied token refresh for expired
+  publisher/viewer credentials. Replacement tokens are validated for room,
+  subject, role, and expiry; concurrent refreshes share one provider result.
 - Other bug fixes in §§2-4 are clusters A/B's work; their records land in
   `docs/fail-before-pass-after-register.md`.
 

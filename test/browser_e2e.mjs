@@ -13,6 +13,7 @@ const productionLoadDurationMS = Number(process.env.HAMI_E2E_PRODUCTION_LOAD_MS 
 const productionStressRepeats = Number(process.env.HAMI_E2E_PRODUCTION_STRESS_REPEATS || 3);
 const productionOnly = process.env.HAMI_E2E_PRODUCTION_ONLY === '1';
 const reconnectOnly = process.env.HAMI_E2E_RECONNECT_ONLY === '1';
+const tokenRefreshOnly = process.env.HAMI_E2E_TOKEN_REFRESH_ONLY === '1';
 const networkImpairmentOnly = process.env.HAMI_E2E_NETWORK_IMPAIRMENT_ONLY === '1';
 const browserScaleRooms = Number(process.env.HAMI_E2E_BROWSER_SCALE_ROOMS || 0);
 const chromePath = process.env.HAMI_E2E_CHROME ||
@@ -85,13 +86,13 @@ async function main() {
   resultsFileReserved = true;
   
   // 1. Mint tokens for both rooms.
-  const mintToken = (room, roles, sub) => {
+  const mintToken = (room, roles, sub, ttl = '1h') => {
     const out = spawnTracked(binaryPath, [
       '-mode', 'mint-token',
       '-token-roles', roles,
       '-token-room', room,
       '-token-subject', sub,
-      '-token-ttl', '1h'
+      '-token-ttl', ttl
     ], {
       env: testEnv
     });
@@ -326,9 +327,9 @@ async function main() {
       throw new Error(`create room ${room} failed: ${response.status} ${await response.text()}`);
     }
   };
-  const startPublisher = async (room, publisherID) => {
+  const startPublisher = async (room, publisherID, ttl = '1h') => {
     const page = await openExample('streamer');
-    const token = await mintToken(room, 'publish', publisherID);
+    const token = await mintToken(room, 'publish', publisherID, ttl);
     await page.cdp.evalScript(`
       $('room').value = ${JSON.stringify(room)};
       $('token').value = ${JSON.stringify(token)};
@@ -347,9 +348,9 @@ async function main() {
     }
     return { ...page, room, participantID: publisherID };
   };
-  const startViewer = async (room, viewerID, expectedPublishers) => {
+  const startViewer = async (room, viewerID, expectedPublishers, ttl = '1h') => {
     const page = await openExample('viewer');
-    const token = await mintToken(room, 'subscribe', viewerID);
+    const token = await mintToken(room, 'subscribe', viewerID, ttl);
     await page.cdp.evalScript(`
       $('room').value = ${JSON.stringify(room)};
       $('token').value = ${JSON.stringify(token)};
@@ -917,6 +918,143 @@ async function main() {
     console.log('Saved browser results to:', resultsPath);
     cleanup();
     process.exitCode = testResults.T02UDPImpairment.pass ? 0 : 1;
+    return;
+  }
+
+  if (tokenRefreshOnly) {
+    console.log('--- Testing T02: browser token expiry and refresh ---');
+    const publisher = await startPublisher('demo', 't02-token-publisher', '2s');
+    const viewer = await startViewer('demo', 't02-token-viewer', 1, '2s');
+    const initialPublisherToken = await publisher.cdp.evalScript(`client.token`);
+    const initialViewerToken = await viewer.cdp.evalScript(`(() => {
+      const subClient = members.get('t02-token-publisher')?.subClients?.[0];
+      window.__t02TokenViewerClient = subClient;
+      return subClient?.token;
+    })()`);
+    await publisher.cdp.evalScript(`(() => {
+      window.__t02PublisherTokenRefreshCalls = 0;
+      client.autoReconnect = true;
+      client.tokenProvider = async context => {
+        window.__t02PublisherTokenRefreshCalls++;
+        const response = await fetch('/browser-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            room_id: context.room,
+            subject: context.subject,
+            role: context.role
+          })
+        });
+        if (!response.ok) throw new Error('browser token refresh failed');
+        return (await response.json()).token;
+      };
+      window.__t02PublisherPCBeforeExpiry = client.publishPC;
+      return true;
+    })()`);
+    await viewer.cdp.evalScript(`(() => {
+      window.__t02ViewerTokenRefreshCalls = 0;
+      client.tokenProvider = async context => {
+        window.__t02ViewerTokenRefreshCalls++;
+        const response = await fetch('/browser-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            room_id: context.room,
+            subject: context.subject,
+            role: context.role
+          })
+        });
+        if (!response.ok) throw new Error('browser token refresh failed');
+        return (await response.json()).token;
+      };
+      window.__t02ViewerPCBeforeExpiry = window.__t02TokenViewerClient.pc;
+      return true;
+    })()`);
+
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    await publisher.cdp.evalScript(`(
+      client.publishPC.close(),
+      client.publishPC.dispatchEvent(new Event('iceconnectionstatechange')),
+      true
+    )`);
+    const publisherRejoined = await waitUntil(
+      async () => publisher.cdp.evalScript(`(
+        client.publishPC &&
+        client.publishPC !== window.__t02PublisherPCBeforeExpiry &&
+        ['connected', 'completed'].includes(client.publishPC.iceConnectionState)
+      )`),
+      'publisher to rejoin with a refreshed token',
+      30000
+    );
+    const viewerReattached = await waitUntil(
+      async () => viewer.cdp.evalScript(`(() => {
+        const subClient = members.get('t02-token-publisher')?.subClients?.[0];
+        if (!subClient?.pc || subClient.pc === window.__t02ViewerPCBeforeExpiry ||
+            !['connected', 'completed'].includes(subClient.pc.iceConnectionState)) return false;
+        window.__t02TokenViewerClient = subClient;
+        return true;
+      })()`),
+      'viewer to reattach with a refreshed token',
+      30000
+    );
+    const publisherTokenRefreshed = publisherRejoined &&
+      await publisher.cdp.evalScript(`client.token !== ${JSON.stringify(initialPublisherToken)} &&
+        window.__t02PublisherTokenRefreshCalls > 0`);
+    const viewerTokenRefreshed = viewerReattached &&
+      await viewer.cdp.evalScript(`window.__t02TokenViewerClient.token !== ${JSON.stringify(initialViewerToken)} &&
+        window.__t02ViewerTokenRefreshCalls > 0`);
+    const publisherIdentityPreserved = publisherRejoined &&
+      await publisher.cdp.evalScript(`({
+        publisherID: client.publisherID,
+        tokenSubject: window.inspectHamiToken(client.token)?.sub
+      })`).then(identity =>
+        identity.publisherID === 't02-token-publisher' &&
+        identity.tokenSubject === 't02-token-publisher'
+      );
+    const viewerIdentityPreserved = viewerReattached &&
+      await viewer.cdp.evalScript(`({
+        viewerID: window.__t02TokenViewerClient.viewerID,
+        subscriberID: window.__t02TokenViewerClient.subscriberID,
+        tokenSubject: window.inspectHamiToken(window.__t02TokenViewerClient.token)?.sub
+      })`).then(identity =>
+        identity.viewerID === 't02-token-viewer' &&
+        identity.subscriberID === 't02-token-viewer-t02-token-publisher' &&
+        identity.tokenSubject === 't02-token-viewer'
+      );
+    const refreshedEndpoints = await waitUntil(async () => {
+      const stats = await getServerStats();
+      return stats.publishers === 1 && stats.subscribers === 1;
+    }, 'one refreshed publisher and viewer endpoint', 15000);
+
+    await viewer.cdp.evalScript(`Array.from(members.values()).forEach(member =>
+      (member.subClients || []).forEach(subClient => subClient.leave())
+    )`);
+    await publisher.cdp.evalScript(`client.leave()`);
+    const cleanedEndpoints = await waitUntil(async () => {
+      const stats = await getServerStats();
+      return stats.publishers === 0 && stats.subscribers === 0;
+    }, 'refreshed publisher and viewer cleanup', 15000);
+
+    testResults.T02TokenRefresh = {
+      pass: publisherRejoined && viewerReattached &&
+        publisherTokenRefreshed && viewerTokenRefreshed &&
+        publisherIdentityPreserved && viewerIdentityPreserved &&
+        refreshedEndpoints && cleanedEndpoints,
+      publisherRejoined,
+      viewerReattached,
+      publisherTokenRefreshed,
+      viewerTokenRefreshed,
+      publisherIdentityPreserved,
+      viewerIdentityPreserved,
+      refreshedEndpoints,
+      cleanedEndpoints
+    };
+    fs.writeFileSync(resultsPath, JSON.stringify(testResults, null, 2));
+    console.log('T02 token refresh result:', testResults.T02TokenRefresh.pass ? 'PASS' : 'FAIL');
+    console.log(JSON.stringify(testResults.T02TokenRefresh, null, 2));
+    console.log('Saved browser results to:', resultsPath);
+    cleanup();
+    process.exitCode = testResults.T02TokenRefresh.pass ? 0 : 1;
     return;
   }
 

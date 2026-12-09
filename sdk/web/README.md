@@ -50,8 +50,10 @@ const publisher = new HamiClient({
   viewerID: currentUser.id,
   displayName: currentUser.displayName,
   // Optional: recover media after terminal PeerConnection failure.
-  // A fresh token is not fetched automatically.
-  autoReconnect: true
+  autoReconnect: true,
+  // Optional: obtain a fresh scoped token from the application backend.
+  tokenProvider: async ({ room, subject, role, reason }) =>
+    appBackend.mintHamiToken({ room, subject, role, reason })
 });
 
 await publisher.publish(stream);
@@ -101,10 +103,14 @@ uses a 15-second cleanup grace), and immediately starts bounded retries after
 viewer endpoint through the existing leave route. Retries preserve the same
 room, participant/subscriber IDs, token, local stream, and selected viewer
 tracks. Authentication failures
-are reported through `onError` and stop retrying; the SDK does not refresh or
-mint tokens. Explicit `leave()` and `stopPublishing()` cancel retries. This
-does not guarantee recovery from server restarts, token expiry, or network
-paths unavailable to the browser; validate the target browser and network.
+are reported through `onError` and stop retrying unless `tokenProvider`
+returns a valid replacement token. The provider is called for an expired
+current token or once after a 401; concurrent calls share one result. The SDK
+rejects replacement tokens whose room, subject, role, or expiry does not
+match the request. The application backend owns minting and keeps the HMAC key
+server-side. Explicit `leave()` and `stopPublishing()` cancel retries. This
+does not guarantee recovery from server restarts or network paths unavailable
+to the browser; validate the target browser and network.
 
 For a layout that needs multiple audio/video tracks, use
 `subscribeTracks([{ publisherID, trackID, kind }, ...])` on one client. It

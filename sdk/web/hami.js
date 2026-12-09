@@ -101,7 +101,12 @@
     if (!opts.serverUrl) {
       throw HamiError('INVALID_CONFIG', 'serverUrl must be a complete http(s) URI');
     }
-    if (!opts.token) throw HamiError('INVALID_CONFIG', 'token is required');
+    if (!opts.token) {
+      throw HamiError('INVALID_CONFIG', 'token is required');
+    }
+    if (opts.tokenProvider !== undefined && typeof opts.tokenProvider !== 'function') {
+      throw HamiError('INVALID_CONFIG', 'tokenProvider must be a function');
+    }
     if (!opts.room) throw HamiError('INVALID_CONFIG', 'room is required');
     var parsedServerURL;
     try {
@@ -114,6 +119,7 @@
     }
     this.serverUrl = opts.serverUrl.replace(/\/$/, '');
     this.token = opts.token;
+    this.tokenProvider = opts.tokenProvider || null;
     this.room = opts.room;
     this.publisherID = opts.publisherID || '';
     this.viewerID = opts.viewerID || '';
@@ -159,6 +165,7 @@
     this._viewerDisconnectTimer = null;
     this._publisherRetryCancel = null;
     this._viewerRetryCancel = null;
+    this._tokenRefreshPromise = null;
     this._setTimer = global.setTimeout.bind(global);
     this._clearTimer = global.clearTimeout.bind(global);
     this._audioMuted = false;
@@ -320,6 +327,9 @@
 
   HamiClient.prototype._post = async function (path, body) {
     if (!this._fetch) throw HamiError('UNSUPPORTED_PLATFORM', 'fetch is not available in this runtime');
+    var requirement = this._tokenRequirement(path, body);
+    await this._ensureToken(requirement.roles, requirement.subject, 'expired', null, requirement.room);
+    body.token = this.token;
     var res;
     try {
       res = await this._fetch(this.serverUrl + path, {
@@ -329,6 +339,26 @@
       });
     } catch (e) {
       throw HamiError('NETWORK_ERROR', scrubDetail(e.message));
+    }
+    if (res.status === 401) {
+      var failedToken = this.token;
+      var refreshedToken = await this._ensureToken(
+        requirement.roles,
+        requirement.subject,
+        'unauthorized',
+        failedToken,
+        requirement.room
+      );
+      body.token = refreshedToken;
+      try {
+        res = await this._fetch(this.serverUrl + path, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      } catch (e) {
+        throw HamiError('NETWORK_ERROR', scrubDetail(e.message));
+      }
     }
     if (res.status === 401) {
       var authMessage = path === '/viewer'
@@ -343,6 +373,105 @@
       try { var errBody = await res.json(); errText = errBody.error || ''; } catch (_) {}
       throw HamiError('SERVER_ERROR', 'POST ' + path + ' failed: ' + res.status + ' ' + errText);
     }
+    return res.json();
+  };
+
+  HamiClient.prototype._tokenRequirement = function (path, body) {
+    if (path === '/publisher' || path === '/publisher/leave') {
+      return { roles: ['publish'], subject: body.publisher_id || this.publisherID, room: this.room };
+    }
+    if (path === '/viewer' || path === '/viewer/leave' || path === this.viewerLeavePath) {
+      return { roles: ['subscribe'], subject: body.viewer_id || this.viewerID, room: this.room };
+    }
+    if (path.indexOf('/peer-signal') >= 0) {
+      return {
+        roles: body.kind === 'offer' ? ['publish', 'relay'] : ['subscribe'],
+        subject: body.kind === 'offer'
+          ? (this.publisherID || this.viewerID)
+          : (this.viewerID || this.publisherID),
+        room: this.room
+      };
+    }
+    return {
+      roles: ['publish', 'subscribe'],
+      subject: this.publisherID || this.viewerID,
+      room: this.room
+    };
+  };
+
+  HamiClient.prototype._tokenIsValid = function (token, roles, subject, room) {
+    var claims = decodeTokenClaims(token);
+    if (!claims || claims.room !== (room || this.room) ||
+        claims.sub !== subject || !Number.isFinite(claims.exp) ||
+        claims.exp <= Math.floor(Date.now() / 1000) ||
+        !Array.isArray(claims.roles)) {
+      return false;
+    }
+    return roles.some(function (role) { return claims.roles.indexOf(role) >= 0; });
+  };
+
+  HamiClient.prototype._ensureToken = async function (roles, subject, reason, failedToken, room) {
+    roles = Array.isArray(roles) ? roles : [roles];
+    room = room || this.room;
+    if (this._tokenIsValid(this.token, roles, subject, room) &&
+        (!failedToken || this.token !== failedToken)) {
+      return this.token;
+    }
+    if (!this.tokenProvider) {
+      throw HamiError('AUTH_ERROR', 'token is expired or does not match the required room, subject, and role');
+    }
+    if (this._tokenRefreshPromise) {
+      var sharedToken = await this._tokenRefreshPromise;
+      if (this._tokenIsValid(sharedToken, roles, subject, room)) return sharedToken;
+      throw HamiError('AUTH_ERROR', 'refreshed token does not match the required room, subject, and role');
+    }
+
+    var self = this;
+    var refresh = Promise.resolve().then(async function () {
+      var token;
+      try {
+        token = await self.tokenProvider({
+          room: room,
+          subject: subject,
+          role: roles.length === 1 ? roles[0] : roles.join('|'),
+          reason: reason
+        });
+      } catch (error) {
+        throw HamiError('AUTH_ERROR', 'token refresh failed: ' + scrubDetail(error && error.message));
+      }
+      if (!self._tokenIsValid(token, roles, subject, room)) {
+        throw HamiError('AUTH_ERROR', 'refreshed token does not match the required room, subject, role, or expiry');
+      }
+      self.token = token;
+      return token;
+    });
+    this._tokenRefreshPromise = refresh;
+    try {
+      return await refresh;
+    } finally {
+      if (this._tokenRefreshPromise === refresh) this._tokenRefreshPromise = null;
+    }
+  };
+
+  HamiClient.prototype._get = async function (path, roles, subject, room) {
+    if (!this._fetch) throw HamiError('UNSUPPORTED_PLATFORM', 'fetch is not available in this runtime');
+    room = room || this.room;
+    await this._ensureToken(roles, subject, 'expired', null, room);
+    var url = this.serverUrl + path + '?token=' + encodeURIComponent(this.token);
+    var res;
+    try { res = await this._fetch(url); }
+    catch (e) { throw HamiError('NETWORK_ERROR', scrubDetail(e.message)); }
+    if (res.status === 401) {
+      var failedToken = this.token;
+      await this._ensureToken(roles, subject, 'unauthorized', failedToken, room);
+      url = this.serverUrl + path + '?token=' + encodeURIComponent(this.token);
+      try { res = await this._fetch(url); }
+      catch (e) { throw HamiError('NETWORK_ERROR', scrubDetail(e.message)); }
+    }
+    if (res.status === 401) {
+      throw HamiError('AUTH_ERROR', 'token rejected; it may be expired, for another room, or missing the required role');
+    }
+    if (!res.ok) throw HamiError('SERVER_ERROR', 'GET ' + path + ' failed: ' + res.status);
     return res.json();
   };
 
@@ -780,33 +909,24 @@
 
   // S8: get the member list.
   HamiClient.prototype.getMembers = async function (room) {
-    var url = this.serverUrl + '/rooms/' + encodeURIComponent(room || this.room) +
-              '/members?token=' + encodeURIComponent(this.token);
-    var res;
-    try {
-      res = await this._fetch(url);
-    } catch (e) {
-      throw HamiError('NETWORK_ERROR', scrubDetail(e.message));
-    }
-    if (res.status === 401) {
-      throw HamiError('AUTH_ERROR', 'subscribe token rejected; it may be expired, for another room, or missing subscribe permission');
-    }
-    if (!res.ok) throw HamiError('SERVER_ERROR', 'GET members failed: ' + res.status);
-    return res.json();
+    return this._get(
+      '/rooms/' + encodeURIComponent(room || this.room) + '/members',
+      ['subscribe'],
+      this.viewerID || this.publisherID,
+      room || this.room
+    );
   };
 
   // switchLayer() replaces this subscriber with one bound to the requested RID.
 
   // getPeers returns the authenticated live peer roster and explicit relay capability.
   HamiClient.prototype.getPeers = async function (room) {
-    var url = this.serverUrl + '/rooms/' + encodeURIComponent(room || this.room) +
-              '/peers?token=' + encodeURIComponent(this.token);
-    var res;
-    try { res = await this._fetch(url); }
-    catch (e) { throw HamiError('NETWORK_ERROR', scrubDetail(e.message)); }
-    if (res.status === 401) throw HamiError('AUTH_ERROR', 'peer roster requires a valid subscribe token');
-    if (!res.ok) throw HamiError('SERVER_ERROR', 'GET peers failed: ' + res.status);
-    return res.json();
+    return this._get(
+      '/rooms/' + encodeURIComponent(room || this.room) + '/peers',
+      ['subscribe'],
+      this.viewerID || this.publisherID,
+      room || this.room
+    );
   };
 
   HamiClient.prototype.switchLayer = async function (layer) {

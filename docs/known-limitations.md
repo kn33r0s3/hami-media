@@ -10,7 +10,8 @@ limitation is not in this file, it is either fixed or it was missed
 
 ## T02 reconnect check (9 Dec 2026)
 
-**Status: PARTIAL — TESTED_LOCAL / same-host browser transport only.**
+**Status: PARTIAL — natural UDP recovery and token refresh PASS at same-host
+browser/loopback scope; server restart and remote recovery remain open.**
 `HamiClient` has an opt-in `autoReconnect` path. Focused SDK tests cover
 publisher and viewer terminal rejoin, endpoint release before replacement,
 stable identity/track selection, a 16-second disconnected grace, bounded
@@ -29,8 +30,8 @@ after explicit leave. The pass-after log is
 `93f8fa2bb5402ba24dbb23fb99713ddaa00b60d94ef14f281afdd1df40d37159`.
 
 This is same-host Codespaces evidence; it does not establish remote-device,
-remote-network, NAT/TURN, token refresh/expiry, server restart, or
-production-capacity recovery. T02 remains OPEN.
+remote-network, NAT/TURN, server restart, or production-capacity recovery.
+The natural UDP-interruption recovery acceptance gate is PASS at this scope.
 
 On this Linux host, the same proof passed once with Chromium
 `156.0.8078.129` after the browser harness's CDP readiness window was
@@ -41,10 +42,26 @@ publisher/subscriber endpoint, and clean endpoint release. The pass-after log
 is `/tmp/hami-t02-linux-cdp-pass-after-20261209.log`, SHA-256
 `ffa076eff8831aecbc720cebf26d66580acd933862754b1215de1d7bc9722c88`.
 
+The HamiClient token-expiry/refresh gate also passed on this Linux host.
+`tokenProvider` is application-supplied; the SDK refreshes before an expired
+signaling request and once after 401, deduplicates concurrent refreshes, and
+rejects replacement tokens that do not match room, subject, role, or expiry.
+Focused SDK regressions cover publisher/viewer initial expiry, reconnect,
+mismatched credentials, and concurrent provider calls. A real Chromium run
+through the production browser-serving handlers and loopback `/browser-token`
+endpoint confirmed publisher and viewer rejoin with fresh tokens, stable
+identities, one endpoint each, and clean cleanup. The pass-after logs are
+`/tmp/hami-t02-token-refresh-pass-after-20261209.log`, SHA-256
+`6bafdd5d7bbf51c4bebcaa20b9cab2fb9a82c98b89348e733a3566f7fc0b7dcc`, and
+`/tmp/hami-t02-token-refresh-browser-pass-after-20261209.log`, SHA-256
+`e4d9c590caa8c166db1242f8e343fe8a47c449be2e7ffe993c8894a0f7ce2fb9`.
+This proves same-host browser/loopback token refresh, not remote network,
+server restart, or production credential lifecycle.
+
 ## Local validation on 07e4cd7 plus restored T02 changes (9 Dec 2026)
 
 On this Linux host, `gofmt -l .`, `go vet ./...`, `go build ./...`,
-the 56 browser SDK tests, parser fuzz smoke, leak scan, source-manifest
+the 61 browser SDK tests, parser fuzz smoke, leak scan, source-manifest
 generation/check, and the real Chromium UDP impairment proof passed. The
 complete normal Go suite passed with
 `TestClusterDWHIPFFmpegEncoderAttempt` excluded because the installed Debian

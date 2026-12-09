@@ -60,6 +60,14 @@ HamiClient, and the production browser-serving handlers exercise actual ICE
 disconnection/recovery. Three consecutive runs passed on one Codespaces host;
 the atlas-wide source pin above remains stale relative to current `main`.
 
+**Incremental T02 token-refresh note (9 December 2026):** Chapter 10 now lists
+`TestBrowserServeTokenRefreshReconnect`. The real Chromium proof uses short-lived
+publisher/viewer tokens, the production browser-serving handlers, and the
+loopback `/browser-token` endpoint. It verifies fresh-token publisher/viewer
+rejoin, stable identities, endpoint counts, and cleanup. The SDK also has
+focused expiry, 401, mismatch, and concurrent-refresh tests. This does not
+close server-restart or remote-network recovery.
+
 ## Chapters
 
 1. [System context, repository topology, startup and room ownership](01-system-process-room.md)
