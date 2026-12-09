@@ -57,6 +57,208 @@ func TestServeICEPeerSettingsAcceptsPublicMapping(t *testing.T) {
 	}
 	_ = settings
 }
+
+func newBrowserServeTestServer(
+	t *testing.T,
+	adminKey string,
+) (*m7hRemoteSFUServer, *sfuAuthVerifier, profileConfig) {
+	t.Helper()
+	t.Setenv("HAMI_ADMIN_KEY", adminKey)
+	verifier := testSFUAuthVerifier(t)
+	server := &m7hRemoteSFUServer{
+		auth:        verifier,
+		requireAuth: true,
+		apis:        []*webrtc.API{webrtc.NewAPI()},
+		publishers:  make(map[string]m7hRemotePublisherState),
+		viewers:     make(map[string]viewerEndpoint),
+	}
+	profile, err := loadProfileConfig("")
+	if err != nil {
+		t.Fatalf("load test room profile: %v", err)
+	}
+	if err := server.initializeRooms(verifier.room, 4, profile); err != nil {
+		t.Fatalf("initialize browser serve test server: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := server.closeRooms(); err != nil {
+			t.Errorf("close browser serve test server: %v", err)
+		}
+	})
+	return server, verifier, profile
+}
+
+func TestRemoteClientIPCanonicalizesAndRejectsMalformedAddresses(t *testing.T) {
+	for _, tc := range []struct {
+		remoteAddr string
+		want       string
+	}{
+		{remoteAddr: "192.0.2.10:12345", want: "192.0.2.10"},
+		{remoteAddr: "[::ffff:192.0.2.10]:12345", want: "192.0.2.10"},
+		{remoteAddr: "[fe80::1%en0]:12345", want: "fe80::1"},
+	} {
+		got, err := remoteClientIP(tc.remoteAddr)
+		if err != nil {
+			t.Errorf("remoteClientIP(%q): %v", tc.remoteAddr, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("remoteClientIP(%q) = %q, want %q", tc.remoteAddr, got, tc.want)
+		}
+	}
+	if _, err := remoteClientIP("not-an-address"); err == nil {
+		t.Fatal("malformed remote address was accepted")
+	}
+}
+
+func TestBrowserMetricsRouteRequiresAdminAuthentication(t *testing.T) {
+	t.Run("missing admin key fails closed", func(t *testing.T) {
+		server, verifier, _ := newBrowserServeTestServer(t, "")
+		mux := newBrowserServeMux(server, newServeState(), verifier, false)
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated metrics status = %d, want %d: %s", response.Code, http.StatusUnauthorized, response.Body.String())
+		}
+	})
+
+	t.Run("missing admin authenticator fails closed", func(t *testing.T) {
+		server, verifier, _ := newBrowserServeTestServer(t, "")
+		server.admin = nil
+		mux := newBrowserServeMux(server, newServeState(), verifier, false)
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if response.Code != http.StatusServiceUnavailable {
+			t.Fatalf("metrics without admin authenticator status = %d, want %d", response.Code, http.StatusServiceUnavailable)
+		}
+	})
+
+	t.Run("configured admin key is required", func(t *testing.T) {
+		const adminKey = "serve-metrics-admin-key-with-at-least-32-bytes"
+		server, verifier, _ := newBrowserServeTestServer(t, adminKey)
+		mux := newBrowserServeMux(server, newServeState(), verifier, false)
+
+		for _, authorization := range []string{"", "Bearer wrong-key"} {
+			request := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+			request.Header.Set("Authorization", authorization)
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, request)
+			if response.Code != http.StatusUnauthorized {
+				t.Fatalf("metrics authorization %q status = %d, want %d", authorization, response.Code, http.StatusUnauthorized)
+			}
+		}
+
+		request := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+		request.Header.Set("Authorization", "Bearer "+adminKey)
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, request)
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "hami_sfu_rooms 1") {
+			t.Fatalf("authorized metrics status=%d body=%q", response.Code, response.Body.String())
+		}
+	})
+}
+
+func TestServePublisherJoinRateLimitsAtRoute(t *testing.T) {
+	testServeJoinRateLimitAtRoute(t, "/publisher", sfuTokenRolePublish)
+}
+
+func TestServeViewerJoinRateLimitsAtRoute(t *testing.T) {
+	testServeJoinRateLimitAtRoute(t, "/viewer", sfuTokenRoleSubscribe)
+}
+
+func testServeJoinRateLimitAtRoute(t *testing.T, path, role string) {
+	t.Helper()
+	for _, dimension := range []string{"account", "ip"} {
+		t.Run(dimension, func(t *testing.T) {
+			server, verifier, profile := newBrowserServeTestServer(t, "")
+			if _, err := server.rooms.createRoom("cold-room", "H264", profile); err != nil {
+				t.Fatalf("create cold room: %v", err)
+			}
+			state := newServeState()
+			mux := newBrowserServeMux(server, state, verifier, false)
+
+			limit := joinLimitPerAccountPerMin
+			if dimension == "ip" {
+				limit = joinLimitPerIPPerMin
+			}
+			for i := 0; i < limit; i++ {
+				subject := "same-account"
+				ip := fmt.Sprintf("198.51.100.%d", i+1)
+				if dimension == "ip" {
+					subject = fmt.Sprintf("account-%d", i)
+					ip = "203.0.113.10"
+				}
+				status := sendBrowserJoinRequest(t, mux, verifier, path, role, "default", subject, ip)
+				if status == http.StatusTooManyRequests {
+					t.Fatalf("request %d was rate-limited before the configured %d-request threshold", i+1, limit)
+				}
+			}
+
+			subject, ip := "same-account", "198.51.100.99"
+			if dimension == "ip" {
+				subject, ip = "account-over-limit", "203.0.113.10"
+			}
+			status := sendBrowserJoinRequest(t, mux, verifier, path, role, "cold-room", subject, ip)
+			if status != http.StatusTooManyRequests {
+				t.Fatalf("over-limit %s request status = %d, want %d", dimension, status, http.StatusTooManyRequests)
+			}
+
+			room, ok := server.rooms.getRoom("cold-room")
+			if !ok {
+				t.Fatal("cold room disappeared")
+			}
+			room.lifecycleMu.Lock()
+			runtimeCreated := room.runtime != nil
+			room.lifecycleMu.Unlock()
+			if runtimeCreated {
+				t.Fatal("rate-limited request created the cold room media runtime")
+			}
+		})
+	}
+}
+
+func sendBrowserJoinRequest(
+	t *testing.T,
+	mux *http.ServeMux,
+	verifier *sfuAuthVerifier,
+	path, role, room, subject, ip string,
+) int {
+	t.Helper()
+	token, err := mintBrowserSFUTokenForRoom(verifier, room, subject, role, browserTokenDefaultTTL)
+	if err != nil {
+		t.Fatalf("mint %s token: %v", role, err)
+	}
+	var body string
+	if role == sfuTokenRolePublish {
+		encoded, err := json.Marshal(map[string]string{
+			"room_id": room, "publisher_id": subject, "offer": "not-an-SDP-offer", "token": token,
+		})
+		if err != nil {
+			t.Fatalf("marshal publisher request: %v", err)
+		}
+		body = string(encoded)
+	} else {
+		encoded, err := json.Marshal(m7hRemoteViewerRequest{
+			RoomID: room, ViewerID: subject,
+			Key:   sfuTrackKey{PublisherID: "publisher", TrackID: "video"},
+			Offer: "not-an-SDP-offer", Token: token,
+		})
+		if err != nil {
+			t.Fatalf("marshal viewer request: %v", err)
+		}
+		body = string(encoded)
+	}
+	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	request.RemoteAddr = net.JoinHostPort(ip, "12345")
+	if role == sfuTokenRoleSubscribe {
+		ctx, cancel := context.WithCancel(request.Context())
+		cancel()
+		request = request.WithContext(ctx)
+	}
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, request)
+	return response.Code
+}
+
 func TestPublisherMediaTracksReturnsSortedUniqueTracks(t *testing.T) {
 	router := &sfuRouter{
 		tracks: map[sfuTrackKey]*sfuPublishedTrack{

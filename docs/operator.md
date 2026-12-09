@@ -50,8 +50,11 @@ recommends past a measurement. See `docs/capacity.md`.
 
 - `/health` returns `{"status":"ready"}` (bearer-token protected;
   it does not check dependencies — job 14.4 is partial).
-- `/metrics` (loopback-only, `-metrics-listen 127.0.0.1:9464`)
-  exposes Prometheus `hami_sfu_rtp_*` metrics.
+- Browser `serve` mode exposes `GET /metrics` on its serve listener; require
+  `Authorization: Bearer <HAMI_ADMIN_KEY>` and keep that key server-side.
+- The separate proof/harness listener enabled by
+  `-metrics-listen 127.0.0.1:9464` is loopback-only and exposes Prometheus
+  `hami_sfu_rtp_*` metrics.
 - Heap budget samples are logged to stderr (`heap budget sample:`).
 - If the host degrades mid-run the watchdog aborts with
   `ABORTED-BY-HOST`, not a capacity failure (job 18.4).

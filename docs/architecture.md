@@ -8,6 +8,8 @@ Independent review (by someone who did not write it) is still owed.
 
 The 9 Dec 2026 CPU-stall evidence below qualifies the test claim only; the
 architecture snapshot above remains pinned to its recorded source revision.
+The browser-serve metrics authorization and rate-limit integration are
+incremental corrections against that snapshot.
 
 ## What hami-media is
 
@@ -32,7 +34,7 @@ cloud service is needed. H.264 only; Opus audio on the audio rung.
 | Room manager | `rooms.go`, `room_runtime.go` | Concurrent room registry, per-room media runtimes, lifecycle leases, and process-wide publisher/subscriber admission. |
 | TURN | `turn.go` | Built-in TURN server with time-limited credentials; password file 0600-checked |
 | Capacity detector | `capacity.go` + `platform_*.go` | Reads the device (cores, RAM, swap, disk, NICs) and recommends max publishers/viewers from measured anchors, scaled down for weaker machines |
-| Metrics | `main.go` (`/metrics`) | Prometheus `hami_sfu_rtp_*` metrics; loopback-only endpoint |
+| Metrics | `room_runtime.go`, `serve.go`, `main.go` | Browser `serve` `/metrics` requires `HAMI_ADMIN_KEY`; M7-H inherited `/metrics` and the separate proof/harness `-metrics-listen` endpoint are loopback-only |
 | Latency / scoring | `latency.go` | Per-viewer latency stats, strict vs dissolve scoring, 50 ms p99-median stall gate; deterministic policy tests plus host-dependent local CPU-contention timing evidence |
 | WHIP handler prototype | `whip_prototype_test.go` | SDP offer/answer handler with track callback; not wired to the live room router or production signaling path |
 | Multi-node prototype | `multinode_prototype_test.go` | In-memory node registry, logical room placement/recovery, and in-process worker cascade; no cross-host transport or durable shared state |

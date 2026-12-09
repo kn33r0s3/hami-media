@@ -22,11 +22,10 @@ for a future session and does not itself execute its audit or work phases.
 timing-integration test. This does not refresh the atlas-wide source pin above,
 which remains stale relative to current `main`.
 
-**Incremental test-inventory note (9 December 2026):** The
-`TestHeapBudgetMonitorCancelsProofWhenLimitIsReached` row in Chapter 10 now
-covers cancellation-before-result ordering for the heap-budget monitor. The
-atlas-wide source pin above remains intentionally identified as stale relative
-to current `main`.
+**Incremental serving-path note (9 December 2026):** Browser `serve`
+`/metrics` is admin-authenticated, and join/signaling rate policies are wired
+before room acquisition; Chapter 10 lists the route-level regressions. The
+atlas-wide source pin above remains stale relative to current `main`.
 
 ## Chapters
 

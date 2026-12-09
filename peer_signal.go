@@ -54,24 +54,17 @@ func serveHandlePeerSignal(w http.ResponseWriter, r *http.Request, server *m7hRe
 		return
 	}
 
-	runtime, roomID, release, err := server.acquireRoomForBrowserToken(
-		request.Token, sfuTokenRoleSubscribe, "", room,
-	)
-	if err != nil {
-		writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired room token or missing subscribe permission"))
-		return
-	}
-	defer release()
 	var claims *browserSFUTokenClaims
+	var err error
 	if request.Kind == "offer" {
-		claims, err = verifyBrowserSFUToken(runtime.auth, request.Token, sfuTokenRolePublish, "")
+		claims, err = server.verifyBrowserToken(request.Token, sfuTokenRolePublish, "", room)
 		if err != nil {
-			claims, err = verifyBrowserSFUToken(runtime.auth, request.Token, sfuTokenRoleRelay, "")
+			claims, err = server.verifyBrowserToken(request.Token, sfuTokenRoleRelay, "", room)
 		}
 	} else {
-		claims, err = verifyBrowserSFUToken(runtime.auth, request.Token, sfuTokenRoleSubscribe, "")
+		claims, err = server.verifyBrowserToken(request.Token, sfuTokenRoleSubscribe, "", room)
 	}
-	if err != nil {
+	if err != nil || claims == nil {
 		writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired room token or missing peer signaling permission"))
 		return
 	}
@@ -79,14 +72,26 @@ func serveHandlePeerSignal(w http.ResponseWriter, r *http.Request, server *m7hRe
 		writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("a participant cannot signal itself"))
 		return
 	}
-	if !state.hasPeerPresence(roomID, request.To) {
+	if !state.hasPeerPresence(claims.Room, request.To) {
 		writeM7HJSONError(w, http.StatusConflict, fmt.Errorf("target participant is not connected to room signaling"))
 		return
 	}
-	if !state.peerSignalLimiter.allow(claims.Subject, time.Now()) {
-		writeM7HJSONError(w, http.StatusTooManyRequests, fmt.Errorf("peer signaling rate limit exceeded"))
+	ip, err := remoteClientIP(r.RemoteAddr)
+	if err != nil {
+		writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("invalid remote client address"))
 		return
 	}
+	if err := state.joinLimits.allowSignal(ip, claims.Subject, time.Now()); err != nil {
+		writeM7HJSONError(w, http.StatusTooManyRequests, err)
+		return
+	}
+	_, releaseRoom, err := server.acquireRoom(claims.Room)
+	if err != nil {
+		writeRoomScopeError(w, err)
+		return
+	}
+	defer releaseRoom()
+	roomID := claims.Room
 	event := sseEvent{
 		Type: "peer-signal",
 		Data: servePeerSignalEvent{

@@ -552,7 +552,7 @@ scoped). Every endpoint is Bearer-gated.
 | `/cpu-profile` | CPU profile (diagnostic). |
 | `/cleanup` | Clean shutdown of a room. |
 | `/shutdown` | Stop the server process. |
-| `/metrics` | Prometheus metrics, loopback listener only. |
+| `/metrics` | M7-H inherited listener is loopback-only and not Bearer-protected; browser `serve` mode requires `HAMI_ADMIN_KEY` bearer authentication. |
 
 Capacity limits are enforced at insert time: past the limit,
 `/publisher` returns 503 `publisher limit reached: max N

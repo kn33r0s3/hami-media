@@ -93,6 +93,7 @@ paths:
         '400': { description: Invalid request or SDP. }
         '401': { description: Invalid, expired, wrong-room, or wrong-subject token. }
         '409': { description: Publisher identity already active. }
+        '429': { description: Per-IP or per-subject join rate limit reached. }
         '503': { description: Publisher admission limit reached. }
   /publisher/leave:
     post:
@@ -176,6 +177,7 @@ paths:
                   rendition_decision: {}
         '401': { description: Invalid or expired subscribe token. }
         '404': { description: Publisher or track not found. }
+        '429': { description: Per-IP or per-subject join rate limit reached. }
         '503': { description: Subscriber admission limit reached. }
   /viewer/leave:
     post:
@@ -282,7 +284,7 @@ paths:
     post:
       tags: [peers]
       summary: Send an authenticated direct-peer SDP offer or answer
-      description: Offers require publish or relay role; answers require subscribe role. Media itself is peer-to-peer when ICE establishes a direct path. TURN may still relay media.
+      description: Offers require publish or relay role; answers require subscribe role. Requests are limited to 60/minute per TCP peer IP and 30/minute per signed token subject. Media itself is peer-to-peer when ICE establishes a direct path. TURN may still relay media.
       parameters:
         - $ref: '#/components/parameters/Room'
       requestBody:
@@ -304,7 +306,7 @@ paths:
         '400': { description: Invalid target, signal ID, kind, or SDP. }
         '401': { description: Invalid token or missing signaling role. }
         '409': { description: Target has no live peer-signaling presence. }
-        '429': { description: Peer signaling rate limit exceeded. }
+        '429': { description: Per-IP or per-subject peer signaling rate limit exceeded. }
         '503': { description: Recipient signal queue unavailable or full. }
   /rooms/{room}/chat:
     post:
@@ -375,6 +377,22 @@ paths:
         '200': { description: Room and media resources removed. }
         '401': { description: Admin bearer key required. }
         '404': { description: Room not found. }
+  /metrics:
+    get:
+      tags: [operations]
+      summary: Scrape browser serve-mode Prometheus metrics
+      description: Requires the separate server-side HAMI_ADMIN_KEY bearer credential. This is distinct from the proof/harness loopback-only -metrics-listen endpoint.
+      security:
+        - AdminBearer: []
+      responses:
+        '200':
+          description: Prometheus text-format metrics.
+          content:
+            text/plain:
+              schema:
+                type: string
+        '401': { description: Admin bearer key required or invalid. }
+        '503': { description: Admin authentication is unavailable. }
   /stats:
     get:
       tags: [operations]

@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -244,14 +245,14 @@ func (b *sseBroker) publishTo(target chan sseEvent, ev sseEvent) bool {
 
 // serveState holds per-room state for the browser-facing server.
 type serveState struct {
-	mu                sync.Mutex
-	members           map[serveMemberKey]*serveMember
-	brokers           map[string]*sseBroker         // room -> broker
-	chat              map[string][]serveChatMessage // room -> last 50 messages
-	closedRooms       map[string]bool
-	peerPresence      map[serveMemberKey]map[chan sseEvent]servePeerPresence
-	chatLimiter       *rateLimiter
-	peerSignalLimiter *rateLimiter
+	mu           sync.Mutex
+	members      map[serveMemberKey]*serveMember
+	brokers      map[string]*sseBroker         // room -> broker
+	chat         map[string][]serveChatMessage // room -> last 50 messages
+	closedRooms  map[string]bool
+	peerPresence map[serveMemberKey]map[chan sseEvent]servePeerPresence
+	chatLimiter  *rateLimiter
+	joinLimits   *joinRateLimits
 }
 
 type serveMemberKey struct {
@@ -314,14 +315,26 @@ type serveChatMessage struct {
 
 func newServeState() *serveState {
 	return &serveState{
-		members:           make(map[serveMemberKey]*serveMember),
-		brokers:           make(map[string]*sseBroker),
-		chat:              make(map[string][]serveChatMessage),
-		closedRooms:       make(map[string]bool),
-		peerPresence:      make(map[serveMemberKey]map[chan sseEvent]servePeerPresence),
-		chatLimiter:       newRateLimiter(joinLimitPerIPPerMin, time.Minute),
-		peerSignalLimiter: newRateLimiter(joinLimitPerIPPerMin, time.Minute),
+		members:      make(map[serveMemberKey]*serveMember),
+		brokers:      make(map[string]*sseBroker),
+		chat:         make(map[string][]serveChatMessage),
+		closedRooms:  make(map[string]bool),
+		peerPresence: make(map[serveMemberKey]map[chan sseEvent]servePeerPresence),
+		chatLimiter:  newRateLimiter(joinLimitPerIPPerMin, time.Minute),
+		joinLimits:   newJoinRateLimits(),
 	}
+}
+
+func remoteClientIP(remoteAddr string) (string, error) {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		return "", fmt.Errorf("split remote client address: %w", err)
+	}
+	address, err := netip.ParseAddr(host)
+	if err != nil {
+		return "", fmt.Errorf("parse remote client IP: %w", err)
+	}
+	return address.WithZone("").Unmap().String(), nil
 }
 
 func (s *serveState) broker(room string) *sseBroker {
@@ -765,7 +778,7 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 	}
 	return newM7HSFUMux(server, "", m7hSFURouteOverrides{
 		handlers: handlers,
-		metrics:  server.metricsHandler(),
+		metrics:  browserMetricsHandler(server),
 		register: func(mux *http.ServeMux) {
 			mux.Handle("/publisher/leave", serveHandlePublisherLeave(server, state))
 			mux.Handle("/viewer/leave", serveHandleViewerLeave(server))
@@ -1036,6 +1049,21 @@ func browserStatsHandler(server *m7hRemoteSFUServer) http.HandlerFunc {
 	}
 }
 
+func browserMetricsHandler(server *m7hRemoteSFUServer) http.Handler {
+	root := server.rootServer()
+	metrics := root.metricsHandler()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if root.admin == nil {
+			writeM7HJSONError(w, http.StatusServiceUnavailable, errors.New("admin authentication is unavailable"))
+			return
+		}
+		if !root.admin.requireAdmin(w, r) {
+			return
+		}
+		metrics.ServeHTTP(w, r)
+	})
+}
+
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -1047,6 +1075,39 @@ func corsMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func acquireRateLimitedBrowserRoom(
+	w http.ResponseWriter,
+	r *http.Request,
+	server *m7hRemoteSFUServer,
+	state *serveState,
+	token, role, identity, requestedRoom string,
+) (*m7hRemoteSFUServer, string, func(), bool) {
+	claims, err := server.verifyBrowserToken(token, role, identity, requestedRoom)
+	if err != nil {
+		writeRoomScopeError(w, err)
+		return nil, "", nil, false
+	}
+	if claims == nil {
+		writeRoomScopeError(w, errSFUAuthNoKey)
+		return nil, "", nil, false
+	}
+	ip, err := remoteClientIP(r.RemoteAddr)
+	if err != nil {
+		writeM7HJSONError(w, http.StatusBadRequest, errors.New("invalid remote client address"))
+		return nil, "", nil, false
+	}
+	if err := state.joinLimits.allowJoin(ip, claims.Subject, time.Now()); err != nil {
+		writeM7HJSONError(w, http.StatusTooManyRequests, err)
+		return nil, "", nil, false
+	}
+	scoped, release, err := server.acquireRoom(claims.Room)
+	if err != nil {
+		writeRoomScopeError(w, err)
+		return nil, "", nil, false
+	}
+	return scoped, claims.Room, release, true
 }
 
 // serveHandlePublisher handles POST /publisher for browser clients.
@@ -1074,11 +1135,10 @@ func serveHandlePublisher(server *m7hRemoteSFUServer, state *serveState) http.Ha
 			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("publisher_id and offer are required"))
 			return
 		}
-		scoped, roomID, releaseRoom, err := root.acquireRoomForBrowserToken(
-			request.Token, sfuTokenRolePublish, request.PublisherID, request.RoomID,
+		scoped, roomID, releaseRoom, ok := acquireRateLimitedBrowserRoom(
+			w, r, root, state, request.Token, sfuTokenRolePublish, request.PublisherID, request.RoomID,
 		)
-		if err != nil {
-			writeRoomScopeError(w, err)
+		if !ok {
 			return
 		}
 		defer releaseRoom()
@@ -1234,11 +1294,10 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("viewer_id, key or keys (publisher_id, track_id), and offer are required"))
 			return
 		}
-		scoped, _, releaseRoom, err := root.acquireRoomForBrowserToken(
-			request.Token, sfuTokenRoleSubscribe, request.ViewerID, request.RoomID,
+		scoped, _, releaseRoom, ok := acquireRateLimitedBrowserRoom(
+			w, r, root, state, request.Token, sfuTokenRoleSubscribe, request.ViewerID, request.RoomID,
 		)
-		if err != nil {
-			writeRoomScopeError(w, err)
+		if !ok {
 			return
 		}
 		defer releaseRoom()

@@ -87,11 +87,12 @@ const (
 // simple (no leaky bucket): the window and counts are inspectable in
 // tests, and the behaviour at the boundary is exact.
 type rateLimiter struct {
-	mu      sync.Mutex
-	limit   int
-	window  time.Duration
-	counts  map[string]int
-	started map[string]time.Time
+	mu          sync.Mutex
+	limit       int
+	window      time.Duration
+	counts      map[string]int
+	started     map[string]time.Time
+	lastCleanup time.Time
 }
 
 func newRateLimiter(limit int, window time.Duration) *rateLimiter {
@@ -102,6 +103,15 @@ func newRateLimiter(limit int, window time.Duration) *rateLimiter {
 func (l *rateLimiter) allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.lastCleanup.IsZero() || now.Sub(l.lastCleanup) >= l.window {
+		for expiredKey, started := range l.started {
+			if now.Sub(started) >= l.window {
+				delete(l.started, expiredKey)
+				delete(l.counts, expiredKey)
+			}
+		}
+		l.lastCleanup = now
+	}
 	start, ok := l.started[key]
 	if !ok || now.Sub(start) >= l.window {
 		l.started[key] = now

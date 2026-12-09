@@ -225,10 +225,14 @@ runners. They are sandbox failures, not code failures.
   browser-facing HTTP service and can bind to a non-loopback address, but it
   does not terminate TLS. Its automatic `/browser-token` endpoint is
   loopback-only; remote clients require operator-minted room/role tokens.
-  Public ICE address and UDP-range settings exist, but remote-network media
-  and NAT/TURN behavior have not passed an end-to-end test. Put signaling
-  behind trusted HTTPS, expose only required UDP ranges, and do not treat this
-  mode as production-ready without independent security and network review.
+  Browser-serve `/metrics` now requires `HAMI_ADMIN_KEY`, and publisher,
+  viewer, and peer-signaling routes enforce per-IP/per-subject rate limits.
+  IP identity uses the TCP `RemoteAddr`; forwarded headers are not trusted, so
+  clients behind a reverse proxy share the proxy's IP quota. Public ICE
+  address and UDP-range settings exist, but remote-network media and NAT/TURN
+  behavior have not passed an end-to-end test. Put signaling behind trusted
+  HTTPS, expose only required UDP ranges, and do not treat this mode as
+  production-ready without independent security and network review.
 - **No live packager/egress service** — the file-based H.264 packager exists,
   but it does not consume live room output. See the prototype boundaries above.
 - **No cross-host multi-node operation** and no physical-device matrix

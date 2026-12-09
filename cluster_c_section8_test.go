@@ -133,6 +133,37 @@ func TestClusterCRateLimits(t *testing.T) {
 	t.Logf("8.5: joins 10/min/IP and 5/min/account; signaling 60/min/IP and 30/min/account — exceed-tests pass, window rolls over")
 }
 
+func TestRateLimiterEvictsExpiredKeys(t *testing.T) {
+	limiter := newRateLimiter(10, time.Minute)
+	start := time.Unix(1_000, 0)
+	if !limiter.allow("expired", start) {
+		t.Fatal("first event for expired key was rejected")
+	}
+	if !limiter.allow("active", start.Add(30*time.Second)) {
+		t.Fatal("first event for active key was rejected")
+	}
+	if !limiter.allow("new", start.Add(61*time.Second)) {
+		t.Fatal("first event for new key was rejected")
+	}
+
+	limiter.mu.Lock()
+	defer limiter.mu.Unlock()
+	if _, exists := limiter.started["expired"]; exists {
+		t.Fatal("expired rate-limit key was retained")
+	}
+	if _, exists := limiter.counts["expired"]; exists {
+		t.Fatal("expired rate-limit count was retained")
+	}
+	for _, key := range []string{"active", "new"} {
+		if _, exists := limiter.started[key]; !exists {
+			t.Errorf("active rate-limit key %q was removed", key)
+		}
+		if _, exists := limiter.counts[key]; !exists {
+			t.Errorf("active rate-limit count %q was removed", key)
+		}
+	}
+}
+
 // 8.8: secrets from env/store only + runtime refuses to start without
 // a required secret (fail-closed path).
 func TestClusterCSecretsFailClosed(t *testing.T) {

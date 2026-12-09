@@ -8,10 +8,12 @@ The repository has two server paths with different HTTP contracts:
   process Bearer token is private to the harness and must never be given to a
   browser or exposed publicly.
 - The browser-facing **`serve` mode** authenticates requests with the
-  room/role/subject-scoped HMAC client token only. It does not require the
-  process Bearer token. Its automatic `/browser-token` endpoint is restricted
-  to same-origin loopback requests; remote clients need operator-minted
-  tokens. See [the serve API](api.md#browser-signaling-contract-serve-mode).
+  room/role/subject-scoped HMAC client token for browser media/state
+  operations. It does not require the M7-H process Bearer token. The
+  `/metrics` and `/admin/rooms` endpoints separately require the
+  server-side `HAMI_ADMIN_KEY`. Its automatic `/browser-token` endpoint is
+  restricted to same-origin loopback requests; remote clients need
+  operator-minted tokens. See [the serve API](api.md#browser-signaling-contract-serve-mode).
 
 ### M7-H proof-harness credentials
 
@@ -57,8 +59,9 @@ offers; incoming offers still require the receiving application to approve them.
 ## M7-H harness endpoints
 
 These endpoints belong to the M7-H harness server, not browser `serve` mode.
-Every endpoint needs the Bearer token. The base URL is the server's loopback
-listener (the harness owns the address).
+The base URL is the server's loopback listener (the harness owns the
+address). Every listed control/signaling endpoint needs the Bearer token;
+`/metrics` is the loopback-only exception and does not require that token.
 
 | Endpoint | Method | Needs role | What it does |
 |---|---|---|---|
@@ -73,8 +76,9 @@ listener (the harness owns the address).
 | `/cpu-profile` | — | — | CPU profile. |
 | `/cleanup` | — | — | Clean up state. |
 | `/shutdown` | — | — | Shut the server down. |
+| `/metrics` | GET | — | Prometheus metrics on the inherited loopback listener; no Bearer token. |
 
-A request without the Bearer token gets 401. A publisher request with a token that lacks `publish` is refused. Same for viewers and `subscribe`. An expired client token is refused. An unauthorised subscription is denied by the router itself, not just by the HTTP layer: `TestLocalSFURoutesAuthorizedStreamsAndRTCP` proves it.
+A request to a listed control/signaling endpoint without the Bearer token gets 401. A publisher request with a token that lacks `publish` is refused. Same for viewers and `subscribe`. An expired client token is refused. An unauthorised subscription is denied by the router itself, not just by the HTTP layer: `TestLocalSFURoutesAuthorizedStreamsAndRTCP` proves it.
 
 ## How an M7-H harness client connects
 
@@ -91,6 +95,8 @@ A client that drops can resume on the same room and token. Frames flow again aft
 
 ## Metrics
 
-For proof/harness modes, pass `-metrics-listen 127.0.0.1:9464` to expose a
-loopback-only Prometheus endpoint. Browser `serve` mode has its own stats and
-metrics routes; see [the serve API](api.md).
+The M7-H inherited listener's `/metrics` route is loopback-only and is not
+Bearer-protected. The optional `-metrics-listen 127.0.0.1:9464` listener is
+also loopback-only. Browser `serve` mode instead mounts `/metrics` on its
+listener and protects it with `HAMI_ADMIN_KEY`; see
+[the serve API](api.md#metrics-endpoints).

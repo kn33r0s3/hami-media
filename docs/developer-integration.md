@@ -211,8 +211,11 @@ ceilings, not measured safe-capacity guarantees.
 
 - `GET /health`: process readiness response.
 - `GET /stats`: aggregate room/publisher/subscriber and media counters.
-- `GET /metrics`: enable a loopback-only Prometheus listener as described
-  in the configuration guide; do not expose the metrics listener publicly.
+- `GET /metrics` in browser `serve` mode requires the server-side
+  `HAMI_ADMIN_KEY` bearer credential. Do not send this key to browsers or
+  expose it in client configuration.
+- The separate proof/harness `-metrics-listen` endpoint is loopback-only, as
+  described in the configuration guide; do not expose it publicly.
 - Keep server logs and deployment alerts. A successful HTTP health request
   does not prove that UDP media is reachable.
 

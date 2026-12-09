@@ -94,7 +94,7 @@ flowchart TB
   READY --> ALERT[observability/alerts.yaml]
 ```
 
-`observability_prototype_test.go` defines test-only in-process metrics, Prometheus text formatting, structured logging, alert rule evaluation, dependency readiness and shutdown coordination. It is not wired into the serving path. `observability.go` contains the production startup validator and readiness helper used by the M7-H health path; `room_runtime.go` and `main.go` expose SFU stats, counters and `/metrics`. Do not present the test-only prototype as a production operations subsystem. `admin.go` exposes authenticated room create/list/delete only; moderation and webhook behavior is test-only and not mounted by the live server.
+`observability_prototype_test.go` defines test-only in-process metrics, Prometheus text formatting, structured logging, alert rule evaluation, dependency readiness and shutdown coordination. It is not wired into the serving path. `observability.go` contains the production startup validator and readiness helper used by the M7-H health path; `room_runtime.go` and `main.go` expose SFU stats, counters and `/metrics`. Browser `serve` protects `/metrics` with the existing admin bearer key. The M7-H inherited metrics route and separate proof/harness metrics listener are loopback-only; the inherited route is not Bearer-protected. Do not present the test-only prototype as a production operations subsystem. `admin.go` exposes authenticated room create/list/delete only; moderation and webhook behavior is test-only and not mounted by the live server.
 
 ## 17. Existing tests and what they validate
 

@@ -63,6 +63,8 @@ Check the detector's answer without starting a server: `go run . capacity`. It p
 The default room is created at startup. In `serve` mode, set
 `HAMI_ADMIN_KEY` to a secret of at least 32 bytes to enable authenticated
 `POST /admin/rooms`, `GET /admin/rooms`, and `DELETE /admin/rooms/{room}`.
+The same key protects `GET /metrics` on the browser-facing serve listener.
+Keep it server-side; metrics access fails closed when the key is unavailable.
 These controls do not imply that the room ceiling has been benchmarked;
 consult the current multi-room verification status before production sizing.
 
@@ -128,7 +130,7 @@ listens on loopback; remote clients need operator-minted tokens.
 | `HAMI_SFU_HMAC_KEY_FILE` | Path to a file holding the HMAC key. Preferred. File should be `0600`. |
 | `HAMI_SFU_HMAC_KEY` | The HMAC key itself. Set only one of this and the file. |
 | `HAMI_SFU_ROOM` | Default room created at startup. Default `default`. |
-| `HAMI_ADMIN_KEY` | Optional bearer secret for room-management APIs; minimum 32 bytes. |
+| `HAMI_ADMIN_KEY` | Optional bearer secret for room-management APIs and browser serve `/metrics`; minimum 32 bytes. |
 | `HAMI_SFU_TURN_URL` | TURN URL clients use. Default `turn:127.0.0.1:3478`. |
 | `HAMI_SFU_TURN_USERNAME` | TURN username. |
 | `HAMI_SFU_TURN_PASSWORD` | TURN password. |

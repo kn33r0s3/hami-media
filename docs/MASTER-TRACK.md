@@ -172,7 +172,7 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 
 **Exit:** threat model covers signaling, identity, isolation, admin, TURN; independent review/pen test where approved; readiness fails for critical dependencies; shutdown drains rooms/peers; metrics explain capacity/failure; clean Linux deployment from docs; backup/restore/rollback documented.
 
-**Today:** scoped tokens, admin, limits, metrics/readiness/shutdown helpers, systemd/Caddy examples, and deploy docs exist. They do not prove independent security review, SLOs, or every environment. External pen test and certain field tests need explicit approval in docs/approval-register.md.
+**Today:** scoped tokens, admin, limits, metrics/readiness/shutdown helpers, systemd/Caddy examples, and deploy docs exist. Browser `serve` now requires `HAMI_ADMIN_KEY` for `/metrics` and applies the existing per-IP/per-subject join and signaling limits before room acquisition; route-level tests cover those paths. The M7-H inherited metrics route and separate proof/harness metrics listener are loopback-only; the inherited route is not Bearer-protected. This does not prove independent security review, SLOs, or every environment. External pen test and certain field tests need explicit approval in docs/approval-register.md.
 
 ### T08 — Multi-node placement and high availability
 
@@ -308,23 +308,41 @@ commands, exit codes, and evidence artifacts when work is performed.
    or every confirmed defect has a reproduced failing regression, a narrowly
    scoped fix, and passing after-evidence; unconfirmed claims are reported as
    such, not fixed speculatively.
-   **Status (9 Dec 2026): IN PROGRESS.** The reported packet-lifetime,
-   security, and Hami Core claims were not substantiated by a specific audit
-   artifact; the checked-in source and tests provide existing owners and
-   coverage, so no speculative production fix was made. A full race-20
-   attempt exposed a nondeterministic CPU-stall test expectation and was
-   stopped before the root package completed. After changing that test to
-   deterministic injected p99 measurements and retaining a separate timing
-   integration test, the focused race-20 test and root-package race test
-   passed. The same incomplete run also exposed
-   `TestHeapBudgetMonitorCancelsProofWhenLimitIsReached` observing a nil
-   context error because the monitor published its budget error before calling
-   cancel. A deterministic failing regression reproduced that ordering; the
-   monitor now cancels before publishing the error. The focused race-20 test,
-   root-package race test, vet, and build passed. This fix is local commit
-   `f5a0029`; the earlier CPU-stall test correction is local commit `b901365`.
-   The repository-wide race-20 gate remains incomplete and was not rerun, so
-   V1 remains open and V2 is not authorized. See
+   **Status (updated 9 Dec 2026): IN PROGRESS.** The initial source review
+   did not have an audit artifact that substantiated the reported security
+   gaps. Subsequent owner-reviewed route inspection confirmed that browser
+   `serve` exposed `/metrics` without admin authentication and that the
+   existing `joinRateLimits` policy was not connected to publisher/viewer
+   joins or peer signaling. Route-level regressions failed before the fix:
+   unauthenticated metrics returned 200, over-limit joins reached SDP
+   handling, and peer signaling accepted requests beyond the per-IP policy
+   while its separate subject limiter rejected earlier than the documented
+   account policy. Browser `serve` now requires `HAMI_ADMIN_KEY` for
+   `/metrics`, enforces join/signaling limits using the signed token subject
+   and TCP peer IP before room acquisition, and fails closed if auth identity
+   or the client address is unavailable. Focused route and race tests and
+   `go test ./... -count=1` pass; see the V1 security-integration row in
+   `docs/fail-before-pass-after-register.md`.
+
+   The earlier repository race-20 attempt exposed nondeterministic
+   CPU-stall-test threshold assumptions and a confirmed heap-budget
+   cancellation-ordering bug. The synthetic policy test is now named
+   `TestStallGateRejectsInjectedHighP99`; the separate timing integration
+   test remains observational and does not prove CPU-starvation detection.
+   The heap monitor now cancels before publishing its error. Focused tests,
+   root-package race tests, vet, and build passed for those prior fixes. A
+   later `go test -race -count=1 ./...` attempt was stopped before it emitted
+   output; its log is empty (SHA-256
+   `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`) and
+   has no exit code, so it is INCOMPLETE. The bounded package-by-package
+   replacement passed: root package `go test -json -race -count=1
+   -timeout=5m .` in 213.263s, then each remaining package passed separately
+   with `-timeout=90s`; these one-repeat checks do not satisfy the
+   repository-wide race-20 gate. `TestSplitM7HPublisherViewerScaleReceivesRTP`
+   (87.000s) and
+   `TestSplitM7HM7HProofRecoversActualLossAndNoLossControlStaysQuiet`
+   (70.020s) were the longest root tests. V1 remains open and V2 is not
+   authorized. See
    `docs/fail-before-pass-after-register.md` and the 9 Dec 2026 session-log
    entries.
 2. **V2 — Exclude build binaries from the source manifest** — parent track:

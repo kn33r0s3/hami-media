@@ -289,9 +289,9 @@ func gcStallControl(stop <-chan struct{}, done chan<- struct{}) {
 	wg.Wait()
 }
 
-// TestStallGateFailsCPUStall (5.6): injected per-viewer latency
+// TestStallGateRejectsInjectedHighP99 (5.6): injected per-viewer latency
 // samples representing CPU starvation must fail the p99 median gate.
-func TestStallGateFailsCPUStall(t *testing.T) {
+func TestStallGateRejectsInjectedHighP99(t *testing.T) {
 	wantP99s := []time.Duration{60 * time.Millisecond, 75 * time.Millisecond, 90 * time.Millisecond}
 	p99s := make([]time.Duration, 0, len(wantP99s))
 	for _, wantP99 := range wantP99s {

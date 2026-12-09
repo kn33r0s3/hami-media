@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -87,6 +89,98 @@ func TestServePeerSignalRejectsInvalidAuthorizationAndPayload(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServePeerSignalRateLimitsAtHandler(t *testing.T) {
+	for _, dimension := range []string{"account", "ip"} {
+		t.Run(dimension, func(t *testing.T) {
+			server, verifier, profile := newBrowserServeTestServer(t, "")
+			if _, err := server.rooms.createRoom("cold-room", "H264", profile); err != nil {
+				t.Fatalf("create cold room: %v", err)
+			}
+			state := newServeState()
+			broker, events, ok := state.subscribeRoom(verifier.room)
+			if !ok {
+				t.Fatal("room broker unavailable")
+			}
+			state.addPeerPresence(verifier.room, "target", events, []string{sfuTokenRoleSubscribe})
+			defer broker.unsubscribe(events)
+			coldBroker, coldEvents, ok := state.subscribeRoom("cold-room")
+			if !ok {
+				t.Fatal("cold-room broker unavailable")
+			}
+			state.addPeerPresence("cold-room", "target", coldEvents, []string{sfuTokenRoleSubscribe})
+			defer coldBroker.unsubscribe(coldEvents)
+
+			limit := signalLimitPerAccountPerMin
+			if dimension == "ip" {
+				limit = signalLimitPerIPPerMin
+			}
+			for i := 0; i < limit; i++ {
+				subject := "same-account"
+				ip := fmt.Sprintf("198.51.100.%d", i+1)
+				if dimension == "ip" {
+					subject = fmt.Sprintf("account-%d", i)
+					ip = "203.0.113.10"
+				}
+				status := sendPeerSignalRequest(t, server, state, verifier, verifier.room, subject, ip, i)
+				if status != http.StatusAccepted {
+					t.Fatalf("request %d before the %d-request %s threshold returned %d, want %d", i+1, limit, dimension, status, http.StatusAccepted)
+				}
+				select {
+				case <-events:
+				default:
+					t.Fatal("accepted signal was not delivered to its target")
+				}
+			}
+
+			subject, ip := "same-account", "198.51.100.99"
+			if dimension == "ip" {
+				subject, ip = "account-over-limit", "203.0.113.10"
+			}
+			status := sendPeerSignalRequest(t, server, state, verifier, "cold-room", subject, ip, limit)
+			if status != http.StatusTooManyRequests {
+				t.Fatalf("over-limit %s signal status = %d, want %d", dimension, status, http.StatusTooManyRequests)
+			}
+			room, ok := server.rooms.getRoom("cold-room")
+			if !ok {
+				t.Fatal("cold room disappeared")
+			}
+			room.lifecycleMu.Lock()
+			runtimeCreated := room.runtime != nil
+			room.lifecycleMu.Unlock()
+			if runtimeCreated {
+				t.Fatal("rate-limited signal created the cold room media runtime")
+			}
+		})
+	}
+}
+
+func sendPeerSignalRequest(
+	t *testing.T,
+	server *m7hRemoteSFUServer,
+	state *serveState,
+	verifier *sfuAuthVerifier,
+	room, subject, ip string,
+	sequence int,
+) int {
+	t.Helper()
+	token, err := mintBrowserSFUTokenForRoom(verifier, room, subject, sfuTokenRolePublish, browserTokenDefaultTTL)
+	if err != nil {
+		t.Fatalf("mint signal token: %v", err)
+	}
+	body, err := json.Marshal(servePeerSignalRequest{
+		Token: token, To: "target", SignalID: fmt.Sprintf("signal-%d", sequence),
+		Kind: "offer", SDP: "v=0\r\n",
+	})
+	if err != nil {
+		t.Fatalf("marshal signal request: %v", err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/rooms/"+room+"/peer-signal", strings.NewReader(string(body)))
+	request.RemoteAddr = net.JoinHostPort(ip, "12345")
+	response := httptest.NewRecorder()
+	serveHandlePeerSignal(response, request, server, state, room)
+	return response.Code
 }
 
 func TestPeerSignalSSEVisibilityIsRecipientOnly(t *testing.T) {

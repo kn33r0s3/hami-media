@@ -5,7 +5,8 @@ flowchart LR
   BROWSER[Browser: sdk/web/hami.js] --> HTTP[serve.go: runServeMode + browser mux]
   HTTP --> CORS[CORS / method / request-size / input checks]
   CORS --> TOKEN[auth.go: verify room + subject + role + expiry]
-  TOKEN --> LEASE[room_runtime.go: acquire room lease]
+  TOKEN --> RATE[limits.go: join/signaling policy]
+  RATE --> LEASE[room_runtime.go: acquire room lease]
   LEASE --> ROUTES{route}
   ROUTES --> PUB[serveHandlePublisher]
   ROUTES --> VIEW[serveHandleViewer]
@@ -30,7 +31,9 @@ flowchart LR
 - **Browser service (`serve.go`):** owns the standalone listener, embedded static assets (`examples/`, `sdk/web/`), browser token minting (loopback/same-origin restriction), publisher/viewer endpoints, leave endpoints, room member lists, SSE events, chat and browser stats/control endpoints. Publisher and viewer paths also register `watchServePeerLifecycle` so terminal peer states release the exact server-side endpoint.
 - **M7-H server (`main.go`, `sfu_mux.go`):** separate internal proof/server contract. It handles publisher/viewer peer setup, readiness/health, stats/receive-stats, test fault injection (when explicitly allowed), profiles, cleanup/shutdown and Prometheus metrics; its listener/token lifecycle is distinct from the browser service contract.
 - **Admin (`admin.go`):** authenticated room create/list/delete only through `roomManagementOnly()`. Participant controls and webhooks are test-only and are not mounted by the live server.
-- **Peer rendezvous (`peer_signal.go`):** validates bounded offer/answer payloads, verifies sender claims, enforces target room presence and rate limits, then delivers an SSE event to the target participant. Offers require publish or relay permission; answers require subscribe permission. The sender identity is derived from the signed token, not trusted from the JSON body. It does not relay the subsequent media packets.
+- **Peer rendezvous (`peer_signal.go`):** validates bounded offer/answer payloads, verifies sender claims, applies rate limits before room acquisition, enforces target room presence, then delivers an SSE event to the target participant. Offers require publish or relay permission; answers require subscribe permission. The sender identity is derived from the signed token, not trusted from the JSON body. It does not relay the subsequent media packets.
+- **Browser join/signaling limits (`limits.go`, `serve.go`, `peer_signal.go`):** browser publisher/viewer joins are limited to 10/minute per TCP peer IP and 5/minute per signed token subject; peer signaling is limited to 60/minute per TCP peer IP and 30/minute per signed token subject. The verified token and client IP are checked before acquiring a room runtime. `X-Forwarded-For` is not trusted.
+- **Metrics auth (`serve.go`, `admin.go`):** browser `serve` `/metrics` requires the existing `HAMI_ADMIN_KEY` bearer guard and fails closed when admin auth is unavailable. The M7-H inherited `/metrics` route is loopback-only and not Bearer-protected; the separate proof/harness `-metrics-listen` endpoint is also loopback-only.
 - **SSE broker (`serve.go`):** bounded per-client channels; broadcast drops when a client queue is full; peer signalling targets one currently subscribed recipient. Unsubscribe/room close must be synchronized with channel sends to avoid sends on closed channels.
 - **Browser PeerConnection lifecycle (`serve.go`):** `watchServePeerLifecycle` treats New/Connecting/Connected as live; starts a 15-second grace timer for Disconnected; cancels it if connectivity returns; and cleans immediately for Failed/Closed. `cleanupServePublisherPeer` and `cleanupServeViewerPeer` verify exact peer identity before removing registrations, room presence, subscriptions, and process-wide admission. `sync.Once` prevents duplicate cleanup. `TestServePublisherPeerCloseReleasesPublisherAndRoomPresence` and `TestServeViewerPeerCloseReleasesSubscriptionAndAdmission` exercise local Pion peer closure; they do not establish remote-network failure detection or browser-client reconnection.
 - **Room registry (`rooms.go`):** process-wide room IDs, lazy per-room runtime creation, operation leases and room draining. It no longer carries participant, track, subscriber, metadata or profile maps. `room_state_helpers_test.go` contains a separate test-only domain model, fake resume store and in-memory message bus; those are not live room state, reconnect, or Pion DataChannel.
@@ -40,12 +43,12 @@ flowchart LR
 ```mermaid
 flowchart TD
   REQ[HTTP / signaling / admin request] --> PARSE[bounded parse + shape validation]
-  PARSE --> RATE[rate / count / size limits]
-  RATE --> TOKEN{signed credential?}
+  PARSE --> TOKEN{signed credential?}
   TOKEN -->|browser / SFU HMAC token| VERIFY[HMAC-SHA256 + expiry + room + identity + role]
   TOKEN -->|admin| ADMINKEY[admin key verification]
   TOKEN -->|not needed for local helper| LOCAL[loopback / local-only gate]
-  VERIFY --> SCOPE{role and room allow operation?}
+  VERIFY --> RATE[route-specific rate / count / size limits]
+  RATE --> SCOPE{role and room allow operation?}
   ADMINKEY --> SCOPE
   LOCAL --> SCOPE
   SCOPE -->|yes| LEASE[acquire room/runtime lease]
@@ -53,7 +56,7 @@ flowchart TD
   LEASE --> HANDLER[endpoint / room operation]
 ```
 
-`auth.go` contains separate token claims/minting/verifying paths for browser and SFU tokens, with roles including `publish`, `subscribe`, and `relay`. A token's room, subject, expiry and allowed role are checked before a protected room operation. Browser tokens can carry short-lived TURN REST credentials; secrets are sourced from protected files/environment and must not be logged. `limits.go` bounds SDP, candidates, tracks, rooms and join/signaling rates. `security.go` contains secret-file and signaling-TLS helpers; its presence does not mean the browser `serve` listener itself terminates TLS.
+`auth.go` contains separate token claims/minting/verifying paths for browser and SFU tokens, with roles including `publish`, `subscribe`, and `relay`. A token's room, subject, expiry and allowed role are checked before a protected room operation. Browser tokens can carry short-lived TURN REST credentials; secrets are sourced from protected files/environment and must not be logged. `limits.go` bounds SDP, candidates, tracks, rooms and join/signaling rates; browser `serve` wires these rate policies before room acquisition. `security.go` contains secret-file and signaling-TLS helpers; its presence does not mean the browser `serve` listener itself terminates TLS.
 
 ## 6. Live media plane — current RTP forwarding graph
 

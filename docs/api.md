@@ -1,6 +1,6 @@
 # API
 
-Status: updated 8 Dec 2026. Covers the M7-H proof-harness API and the
+Status: updated 9 Dec 2026. Covers the M7-H proof-harness API and the
 browser-facing serve mode. The machine-readable serve-mode schema is
 [`openapi.yaml`](../openapi.yaml). Independent API review remains owed.
 
@@ -19,11 +19,12 @@ tokens (see `docs/api-auth.md`), not the process bearer token.
 **M7-H mode:** Every endpoint takes the server's bearer token:
 `Authorization: Bearer <token>` (passed on fd 4). Without it: **401**.
 
-**Serve mode:** Browser endpoints take an HMAC token in the JSON request
-body (`"token"` field) or query parameter (`?token=`). Browser client tokens
-are minted with `-mode=mint-browser-token` or by the loopback-only development
-helper. Tokens are HMAC-SHA256 scoped to room, identity, roles, and expiry —
-see `docs/api-auth.md`.
+**Serve mode:** Browser media/state endpoints take an HMAC token in the JSON
+request body (`"token"` field) or query parameter (`?token=`). Browser client
+tokens are minted with `-mode=mint-browser-token` or by the loopback-only
+development helper. Tokens are HMAC-SHA256 scoped to room, identity, roles,
+and expiry — see `docs/api-auth.md`. `GET /metrics` is the exception: it
+requires the separate server-side `HAMI_ADMIN_KEY` bearer credential.
 
 For a same-machine browser test, `-mode=serve` also provides
 `POST /browser-token` when its HTTP listener is bound to a loopback
@@ -92,7 +93,7 @@ Publish media tracks. Requires a publish token.
 ```
 
 **Errors:** 400 (bad request), 401 (invalid token), 409 (already exists),
-503 (publisher limit reached).
+429 (join rate limit reached), 503 (publisher limit reached).
 
 ### POST /publisher/leave
 
@@ -173,6 +174,10 @@ video layer.
   "answer": "<SDP answer string>"
 }
 ```
+
+**Errors:** 400 (invalid request), 401 (invalid token), 404 (publisher or
+track not found), 429 (join rate limit reached), 503 (subscriber limit
+reached).
 
 ### POST /viewer/leave
 
@@ -273,8 +278,9 @@ signal only to that recipient.
 **Response (202):** `{"accepted":"unique-signal-id"}`
 
 **Errors:** 400 (invalid target, signal ID, kind, or SDP), 401 (invalid role,
-room, identity, or expiry), 409 (target offline), 429 (rate limit), 503
-(recipient signaling queue unavailable/full).
+room, identity, or expiry), 409 (target offline), 429 (60/minute per TCP peer
+IP or 30/minute per signed token subject), 503 (recipient signaling queue
+unavailable/full).
 
 The browser helper HamiDirectPeer is experimental. Its peer-tree planner is
 not a server-enforced production relay scheduler. See
@@ -375,17 +381,34 @@ latency percentiles or establish sustained media capacity by themselves.
 | `GET /cpu-profile` | CPU profile, bounded duration (max enforced, rejects over-limit requests). |
 | `POST /cleanup` | Remove stale publishers/tracks; returns cleanup verification. |
 | `POST /shutdown` | Graceful shutdown. |
+| `GET /metrics` | Prometheus metrics on the inherited loopback listener; no M7-H Bearer token. |
 
-## Metrics endpoint (separate)
+## Metrics endpoints
 
-`-metrics-listen 127.0.0.1:9464` enables `GET /metrics` (Prometheus
-`hami_sfu_rtp_*`). Loopback-only; rejected otherwise (pinned by
-`TestMetricsEndpointIsLoopbackOnlyAndServesPrometheus`).
+In browser `serve` mode, `GET /metrics` is mounted on the serve listener and
+requires `Authorization: Bearer <HAMI_ADMIN_KEY>`. It fails closed when the
+key is not configured. Keep this key on trusted server-side infrastructure;
+never put it in browser code or application bundles.
+
+The separate proof/harness metrics listener enabled with
+`-metrics-listen 127.0.0.1:9464` remains loopback-only and is rejected
+otherwise (pinned by `TestMetricsEndpointIsLoopbackOnlyAndServesPrometheus`).
+It exposes Prometheus `hami_sfu_rtp_*` metrics. The M7-H inherited listener's
+`/metrics` route is also loopback-only and is not Bearer-protected.
 
 ## Request limits
 
 - Browser signaling JSON bodies are bounded by the serve decoder and
   individual SDP/chat fields have stricter limits.
+- Publisher and viewer joins are limited to 10 requests/minute per TCP peer IP
+  and 5/minute per signed token subject. Peer signaling is limited to 60/minute
+  per TCP peer IP and 30/minute per signed token subject. Exceeding either
+  limit returns 429. Use a stable application account identifier as the token
+  subject when the per-account limit should correspond to an account.
+- Rate-limit IP identity comes from the connection's `RemoteAddr`;
+  `X-Forwarded-For` is not trusted. Behind a reverse proxy, requests therefore
+  share the proxy's IP limit unless the deployment provides distinct trusted
+  TCP peers.
 - Chat messages are capped at 300 characters and rate-limited at
   10 messages/minute per IP.
 - The production admin API supports room create/list/delete when the admin

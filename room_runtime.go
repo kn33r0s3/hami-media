@@ -258,11 +258,28 @@ func (server *m7hRemoteSFUServer) acquireRoomForToken(
 func (server *m7hRemoteSFUServer) acquireRoomForBrowserToken(
 	token, role, identity, requestedRoom string,
 ) (*m7hRemoteSFUServer, string, func(), error) {
+	claims, err := server.verifyBrowserToken(token, role, identity, requestedRoom)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	if claims == nil {
+		return server, "", func() {}, nil
+	}
+	runtime, release, err := server.acquireRoom(claims.Room)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return runtime, claims.Room, release, nil
+}
+
+func (server *m7hRemoteSFUServer) verifyBrowserToken(
+	token, role, identity, requestedRoom string,
+) (*browserSFUTokenClaims, error) {
 	if server.auth == nil {
 		if server.requireAuth {
-			return nil, "", nil, errSFUAuthNoKey
+			return nil, errSFUAuthNoKey
 		}
-		return server, "", func() {}, nil
+		return nil, nil
 	}
 	expectedRoom := server.auth.room
 	if server.rootServer().rooms != nil {
@@ -270,16 +287,12 @@ func (server *m7hRemoteSFUServer) acquireRoomForBrowserToken(
 	}
 	claims, err := verifyBrowserSFUTokenForRoom(server.auth, token, role, identity, expectedRoom)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, err
 	}
 	if requestedRoom != "" && requestedRoom != claims.Room {
-		return nil, "", nil, errSFUAuthWrongRoom
+		return nil, errSFUAuthWrongRoom
 	}
-	runtime, release, err := server.acquireRoom(claims.Room)
-	if err != nil {
-		return nil, "", nil, err
-	}
-	return runtime, claims.Room, release, nil
+	return claims, nil
 }
 
 func (server *m7hRemoteSFUServer) closeRoom() error {
