@@ -317,8 +317,10 @@ commands, exit codes, and evidence artifacts when work is performed.
    deterministic injected p99 measurements and retaining a separate timing
    integration test, the focused race-20 test and root-package race test
    passed. The repository-wide race-20 gate has not passed and has not been
-   rerun; V1 remains open. See `docs/fail-before-pass-after-register.md` and
-   the 9 Dec 2026 session-log entry.
+   rerun; V1 remains open. The test correction and current evidence are
+   recorded in local commit `b901365`. See
+   `docs/fail-before-pass-after-register.md` and the 9 Dec 2026 session-log
+   entry.
 2. **V2 — Exclude build binaries from the source manifest** — parent track:
    T00. **Evidence: RAN (as supplied; independently verify).** Ensure
    `/hami-core` and `*.test` build artifacts are ignored, ELF and Mach-O
