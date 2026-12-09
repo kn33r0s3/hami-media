@@ -308,44 +308,47 @@ commands, exit codes, and evidence artifacts when work is performed.
    or every confirmed defect has a reproduced failing regression, a narrowly
    scoped fix, and passing after-evidence; unconfirmed claims are reported as
    such, not fixed speculatively.
-   **Status (updated 9 Dec 2026): IN PROGRESS.** The initial source review
-   did not have an audit artifact that substantiated the reported security
-   gaps. Subsequent owner-reviewed route inspection confirmed that browser
-   `serve` exposed `/metrics` without admin authentication and that the
-   existing `joinRateLimits` policy was not connected to publisher/viewer
-   joins or peer signaling. Route-level regressions failed before the fix:
-   unauthenticated metrics returned 200, over-limit joins reached SDP
-   handling, and peer signaling accepted requests beyond the per-IP policy
-   while its separate subject limiter rejected earlier than the documented
-   account policy. Browser `serve` now requires `HAMI_ADMIN_KEY` for
-   `/metrics`, enforces join/signaling limits using the signed token subject
-   and TCP peer IP before room acquisition, and fails closed if auth identity
-   or the client address is unavailable. Focused route and race tests and
-   `go test ./... -count=1` pass; see the V1 security-integration row in
-   `docs/fail-before-pass-after-register.md`. The implementation and route
-   regressions are in local commit `cebf14b` (T01, V1).
+   **Status (updated 9 Dec 2026): COMPLETE via the alternative evidence
+   route.** The initial source review did not have an audit artifact that
+   substantiated the reported security gaps. Subsequent owner-reviewed route
+   inspection confirmed that browser `serve` exposed `/metrics` without
+   admin authentication and that the existing `joinRateLimits` policy was
+   not connected to publisher/viewer joins or peer signaling. Route-level
+   regressions failed before the fix: unauthenticated metrics returned 200,
+   over-limit joins reached SDP handling, and peer signaling accepted
+   requests beyond the per-IP policy while its separate subject limiter
+   rejected earlier than the documented account policy. Browser `serve` now
+   requires `HAMI_ADMIN_KEY` for `/metrics`, enforces join/signaling limits
+   using the signed token subject and TCP peer IP before room acquisition,
+   and fails closed if auth identity or the client address is unavailable.
+   The existing rate limiter also evicts expired keys. See the V1
+   fail-before/pass-after records.
 
-   The earlier repository race-20 attempt exposed nondeterministic
-   CPU-stall-test threshold assumptions and a confirmed heap-budget
-   cancellation-ordering bug. The synthetic policy test is now named
-   `TestStallGateRejectsInjectedHighP99`; the separate timing integration
-   test remains observational and does not prove CPU-starvation detection.
-   The heap monitor now cancels before publishing its error. Focused tests,
-   root-package race tests, vet, and build passed for those prior fixes. A
-   later `go test -race -count=1 ./...` attempt was stopped before it emitted
-   output; its log is empty (SHA-256
-   `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`) and
-   has no exit code, so it is INCOMPLETE. The bounded package-by-package
-   replacement passed: root package `go test -json -race -count=1
-   -timeout=5m .` in 213.263s, then each remaining package passed separately
-   with `-timeout=90s`; these one-repeat checks do not satisfy the
-   repository-wide race-20 gate. `TestSplitM7HPublisherViewerScaleReceivesRTP`
-   (87.000s) and
-   `TestSplitM7HM7HProofRecoversActualLossAndNoLossControlStaysQuiet`
-   (70.020s) were the longest root tests. V1 remains open and V2 is not
-   authorized. See
-   `docs/fail-before-pass-after-register.md` and the 9 Dec 2026 session-log
-   entries.
+   The interrupted repository race-20 attempt is still **INCOMPLETE**, not a
+   pass. Its preserved JSON log is
+   `/tmp/hami-v1-646356a-race20-progress.jsonl` (24,215,991 bytes; SHA-256
+   `947e23e83aa6a1a97f6f8c082ce946bec0d38feabc4c8d9edda2353106f974b3`).
+   It contains nine timing-dependent CPU-stall test failures and the
+   heap-budget cancellation-ordering regression, and stops during
+   `TestSFUTURNRelayCarriesMedia` without a final package result. The
+   CPU-stall policy test now uses injected measurements; the separate real
+   timing test remains observational and does not prove reliable
+   CPU-starvation detection. The heap monitor now cancels before publishing
+   its error. A later one-repeat repository race command was also stopped
+   before output and has no recorded exit code; the previous session note
+   incorrectly identified the preserved progress JSON as its empty log, so
+   its exact empty-log path is not asserted here.
+
+   The documented alternative route is satisfied: each confirmed V1 defect
+   has fail-before, narrow-fix, and pass-after evidence, while the pooled
+   packet panic, Hami Core leak/race claims, and reliable CPU-starvation
+   detection remain unconfirmed or unproven and are explicitly recorded as
+   such. The bounded package race checks, focused regressions, normal full
+   suite, vet, and build passed in their recorded runs; those results do not
+   certify all concurrency behavior or production security. This closes V1
+   only. T01 room-isolation, forwarding, shutdown, and network-evidence
+   requirements remain open; V2 is not authorized. See
+   `docs/fail-before-pass-after-register.md` and the 9 Dec 2026 session log.
 2. **V2 — Exclude build binaries from the source manifest** — parent track:
    T00. **Evidence: RAN (as supplied; independently verify).** Ensure
    `/hami-core` and `*.test` build artifacts are ignored, ELF and Mach-O
