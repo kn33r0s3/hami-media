@@ -1,7 +1,7 @@
 # Known limitations
 
 Status: reconciled 9 Dec 2026 against upstream HEAD
-`c0cb0b91160676894d4459c2f3c60a2b0f9f7bab` and the restored local changes.
+`07e4cd7594ef8074dd9f0883749b1840396dec7f` and the restored local changes.
 The validation snapshots below remain bound to their recorded source revisions
 and test runs; they are not new CI or VM claims.
 Every failing test and every disabled feature is listed here. If a
@@ -10,28 +10,50 @@ limitation is not in this file, it is either fixed or it was missed
 
 ## T02 reconnect check (9 Dec 2026)
 
-**Status: PARTIAL — TESTED_LOCAL only.** `HamiClient` has an opt-in
-`autoReconnect` path. Focused SDK tests cover publisher and viewer terminal
-rejoin, stable identity/track selection, a 16-second disconnected grace,
-bounded concurrent retries, authentication failure, and explicit-leave
-cancellation.
+**Status: PARTIAL — TESTED_LOCAL / same-host browser transport only.**
+`HamiClient` has an opt-in `autoReconnect` path. Focused SDK tests cover
+publisher and viewer terminal rejoin, endpoint release before replacement,
+stable identity/track selection, a 16-second disconnected grace, bounded
+concurrent retries, authentication failure, and explicit-leave cancellation.
 
-A manually driven browser pass-after used the rebuilt `-mode serve` binary,
-embedded streamer/viewer examples, and loopback HTTP/WebRTC. A canvas video
-and generated audio track provided synthetic media. The publisher and viewer
-each rejoined through their production signaling handlers with stable identity;
-viewer video time advanced after rejoin; stats returned to one publisher and
-one subscriber, then both returned to zero after explicit leave. This is local
-browser evidence, not remote-device or network evidence.
+The test-only `udp_impairment_test.go` wraps the real Pion `ice.UDPMux` with a
+per-peer datagram filter. It requires ordinary UDP sockets, not
+`CAP_NET_ADMIN`, and drops only the selected Chromium ICE candidate in both
+directions. The browser harness uses the real `HamiClient`, production
+browser-serving handlers, synthetic camera/audio media, and Chromium. Three
+consecutive runs observed actual `disconnected` ICE states, publisher
+PeerConnection replacement, viewer reattachment, decoded-frame progress,
+stable identities, one publisher/subscriber endpoint, and endpoint cleanup
+after explicit leave. The pass-after log is
+`/tmp/hami-t02-udp-impairment-repeat-fixed-20261209.log`, SHA-256
+`93f8fa2bb5402ba24dbb23fb99713ddaa00b60d94ef14f281afdd1df40d37159`.
 
-The browser pane changed `iceConnectionState` to `closed` on
-`RTCPeerConnection.close()` without emitting an ICE state event. To exercise
-the SDK's state callback, the pass-after manually dispatched
-`iceconnectionstatechange` after closing the peer. This does not demonstrate a
-real transient network interruption. The automated Chrome runner was not run
-because its configured Chrome executable is unavailable. Token refresh/expiry,
-server restart, a natural `disconnected` transition, and second-device or
-remote-network recovery remain unverified; T02 remains OPEN.
+This is same-host Codespaces evidence; it does not establish remote-device,
+remote-network, NAT/TURN, token refresh/expiry, server restart, or
+production-capacity recovery. T02 remains OPEN.
+
+On this Linux host, the same proof passed once with Chromium
+`156.0.8078.129` after the browser harness's CDP readiness window was
+extended from five to 30 seconds. The run observed a publisher
+`disconnected`/`connected`/`disconnected` sequence, publisher replacement,
+viewer reattachment, decoded-frame progress, stable identities, one
+publisher/subscriber endpoint, and clean endpoint release. The pass-after log
+is `/tmp/hami-t02-linux-cdp-pass-after-20261209.log`, SHA-256
+`ffa076eff8831aecbc720cebf26d66580acd933862754b1215de1d7bc9722c88`.
+
+## Local validation on 07e4cd7 plus restored T02 changes (9 Dec 2026)
+
+On this Linux host, `gofmt -l .`, `go vet ./...`, `go build ./...`,
+the 56 browser SDK tests, parser fuzz smoke, leak scan, source-manifest
+generation/check, and the real Chromium UDP impairment proof passed. The
+complete normal Go suite passed with
+`TestClusterDWHIPFFmpegEncoderAttempt` excluded because the installed Debian
+FFmpeg 7.1.6 has no `whip` muxer; the unmodified test failed before any offer
+with `Requested output format 'whip' is not known`. The complete race suite
+passed with the same explicit exclusion after a one-off
+`TestDirectMediaPublisherCancellationEscalatesAndReaps` failure was rerun
+ten times under `-race` and passed. These are local environment results, not
+remote-network or production certification.
 
 ## Local validation for ead1aa9 (9 Dec 2026)
 

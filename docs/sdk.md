@@ -55,13 +55,14 @@ Other options: `displayName`, `simulcast`, `autoReconnect`,
 
 Automatic media reconnection is opt-in with `autoReconnect: true`. The client
 waits 16 seconds after ICE `disconnected` (the server cleanup grace is 15
-seconds), then uses at most four rejoin attempts with bounded exponential
+seconds), then uses at most 12 rejoin attempts with bounded exponential
 backoff and jitter after a terminal state or expired disconnect grace. It
-reuses the current room, identity, token, publisher stream, and viewer track
-selection. Authentication failure is reported through `onError` and stops
-retrying; there is no automatic token refresh. Explicit `leave()` and
-`stopPublishing()` cancel retries. Network recovery, token expiry, and server
-restart behavior still require separate verification.
+releases the old publisher/viewer endpoint before replacement and reuses the
+current room, identity, token, publisher stream, and viewer track selection.
+Authentication failure is reported through `onError` and stops retrying;
+there is no automatic token refresh. Explicit `leave()` and `stopPublishing()`
+cancel retries. Network recovery, token expiry, and server restart behavior
+still require separate verification.
 
 ## Publishing
 

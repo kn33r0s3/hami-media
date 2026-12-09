@@ -12,7 +12,7 @@
   'use strict';
   var VERSION = '0.4.0';
   var LAYERS = ['base', 'middle', 'top']; // 180p15, 360p30, 720p30
-  var RECONNECT_MAX_ATTEMPTS = 4;
+  var RECONNECT_MAX_ATTEMPTS = 12;
   var RECONNECT_GRACE_MS = 16000;
   var SIMULCAST_ENCODINGS = [
     { rid: 'base', scaleResolutionDownBy: 4, maxBitrate: 180000, maxFramerate: 15 },
@@ -232,6 +232,26 @@
     var activeField = isPublisher ? '_publisherActive' : '_viewerActive';
     var generationField = isPublisher ? '_publisherReconnectGeneration' : '_viewerReconnectGeneration';
     if (this[peerField] !== peer || !this[activeField]) return;
+    try {
+      if (isPublisher) {
+        await this._post('/publisher/leave', {
+          room_id: this.room,
+          publisher_id: this.publisherID,
+          token: this.token
+        });
+      } else if (this.viewerLeavePath && this.viewerID && this.subscriberID) {
+        await this._post(this.viewerLeavePath, {
+          room_id: this.room,
+          viewer_id: this.viewerID,
+          subscriber_id: this.subscriberID,
+          token: this.token
+        });
+      }
+    } catch (_) {
+      // A failed cleanup request must not prevent the bounded reconnect path.
+    }
+    if (this[generationField] !== generation || this._state === 'left' ||
+        !this[activeField] || this[peerField] !== peer) return;
     this[peerField] = null;
     try { peer.close(); } catch (_) { /* already closed */ }
     this._state = isPublisher

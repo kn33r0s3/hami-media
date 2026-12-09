@@ -1,6 +1,10 @@
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
+
+const WebSocketImpl = globalThis.WebSocket ||
+  createRequire(import.meta.url)('undici').WebSocket;
 
 const binaryPath = process.env.HAMI_E2E_BINARY || './hami-media';
 const coreBinaryPath = process.env.HAMI_E2E_CORE_BINARY || '';
@@ -9,14 +13,16 @@ const productionLoadDurationMS = Number(process.env.HAMI_E2E_PRODUCTION_LOAD_MS 
 const productionStressRepeats = Number(process.env.HAMI_E2E_PRODUCTION_STRESS_REPEATS || 3);
 const productionOnly = process.env.HAMI_E2E_PRODUCTION_ONLY === '1';
 const reconnectOnly = process.env.HAMI_E2E_RECONNECT_ONLY === '1';
+const networkImpairmentOnly = process.env.HAMI_E2E_NETWORK_IMPAIRMENT_ONLY === '1';
 const browserScaleRooms = Number(process.env.HAMI_E2E_BROWSER_SCALE_ROOMS || 0);
 const chromePath = process.env.HAMI_E2E_CHROME ||
   '/Users/nirojpaudyal/Library/Caches/ms-playwright/chromium-1243/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing';
 const testRunID = new Date().toISOString().replace(/[:.]/g, '-');
 const resultsPath = process.env.HAMI_E2E_RESULTS || `test/multiroom_browser_results-${testRunID}.json`;
+const externalServerURI = (process.env.HAMI_E2E_SERVER_URL || '').replace(/\/$/, '');
 const SERVER_PORT = 8095;
 const CDP_PORT = 9225;
-const HMAC_KEY = 'hami-local-browser-e2e-key-32-bytes-minimum';
+const HMAC_KEY = 'part3-test-hmac-key-0123456789abcdef';
 const ADMIN_KEY = 'hami-local-browser-e2e-admin-key-32-bytes';
 const children = new Set();
 const sessions = new Set();
@@ -128,8 +134,8 @@ async function main() {
 
   console.log("Tokens minted.");
 
-  // 2. Start server
-  const serverProc = spawnTracked(binaryPath, [
+  // 2. Start server, unless the test owns a wrapped test-only server.
+  const serverProc = externalServerURI ? null : spawnTracked(binaryPath, [
     '-mode', 'serve',
     '-serve-listen', `127.0.0.1:${SERVER_PORT}`,
     '-max-rooms', '10',
@@ -138,9 +144,9 @@ async function main() {
     '-max-room-publishers', '3',
     '-max-room-subscribers', '24'
   ], { env: testEnv });
-  serverProc.stderr.on('data', d => process.stderr.write(`[server] ${d}`));
+  if (serverProc) serverProc.stderr.on('data', d => process.stderr.write(`[server] ${d}`));
 
-  const serverURI = `http://127.0.0.1:${SERVER_PORT}`;
+  const serverURI = externalServerURI || `http://127.0.0.1:${SERVER_PORT}`;
   async function getServerStats() {
     const response = await fetch(`${serverURI}/stats`, {
       headers: { 'Authorization': `Bearer ${ADMIN_KEY}` }
@@ -149,7 +155,7 @@ async function main() {
     return response.json();
   }
   let serverReady = false;
-  for (let attempt = 0; attempt < 50; attempt++) {
+  for (let attempt = 0; attempt < 300; attempt++) {
     try {
       const response = await fetch(`${serverURI}/health`);
       if (response.ok) {
@@ -172,7 +178,18 @@ async function main() {
     'about:blank'
   ]);
 
-  await new Promise(r => setTimeout(r, 1500));
+  let cdpReady = false;
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`);
+      if (response.ok) {
+        cdpReady = true;
+        break;
+      }
+    } catch {}
+    await new Promise(r => setTimeout(r, 100));
+  }
+  if (!cdpReady) throw new Error('Chromium CDP endpoint did not become ready');
 
   async function cdpFetch(endpoint, method = 'GET', body = null) {
     const res = await fetch(`http://127.0.0.1:${CDP_PORT}${endpoint}`, {
@@ -186,7 +203,7 @@ async function main() {
   // Helper for CDP session over WebSocket
   function createCDPSession(wsUrl) {
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(wsUrl);
+      const ws = new WebSocketImpl(wsUrl);
       let idCounter = 1;
       const callbacks = new Map();
 
@@ -599,6 +616,309 @@ async function main() {
     delete testResults.productionLoad.current_phase;
     return phase;
   };
+
+  if (networkImpairmentOnly) {
+    const impairmentControlURL = process.env.HAMI_E2E_UDP_IMPAIRMENT_CONTROL_URL;
+    if (!impairmentControlURL) {
+      throw new Error('HAMI_E2E_UDP_IMPAIRMENT_CONTROL_URL is required for the network impairment scenario');
+    }
+    const setUDPImpairment = async enabled => {
+      const response = await fetch(impairmentControlURL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled })
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(`UDP impairment control failed: HTTP ${response.status} ${JSON.stringify(body)}`);
+      return body;
+    };
+
+    console.log('--- Testing T02: real browser UDP interruption and recovery ---');
+    const publisher = await startPublisher('default', 't02-udp-publisher');
+    const viewer = await startViewer('default', 't02-udp-viewer', 1);
+    await publisher.cdp.evalScript(`client.autoReconnect = true`);
+    await viewer.cdp.evalScript(`(() => {
+      const subClient = members.get('t02-udp-publisher')?.subClients?.[0];
+      if (!subClient) return false;
+      subClient.autoReconnect = true;
+      window.__t02UDPViewerClient = subClient;
+      return true;
+    })()`);
+
+    const initialStats = await getServerStats();
+    const initialPublisherIdentity = await publisher.cdp.evalScript(`({
+      publisherID: client.publisherID,
+      tokenSubject: window.inspectHamiToken(client.token)?.sub,
+      trackIDs: client._localStream.getTracks().map(track => track.id)
+    })`);
+    const initialViewerIdentity = await viewer.cdp.evalScript(`({
+      viewerID: window.__t02UDPViewerClient.viewerID,
+      subscriberID: window.__t02UDPViewerClient.subscriberID,
+      tokenSubject: window.inspectHamiToken(window.__t02UDPViewerClient.token)?.sub
+    })`);
+    await publisher.cdp.evalScript(`
+      window.__t02PublisherPCBeforeImpairment = client.publishPC
+    `);
+    await publisher.cdp.evalScript(`(
+      window.__t02PublisherICEStates = [],
+      client.publishPC.addEventListener('iceconnectionstatechange', () =>
+        window.__t02PublisherICEStates.push(client.publishPC.iceConnectionState)
+      ),
+      true
+    )`);
+    await viewer.cdp.evalScript(`(
+      window.__t02ViewerICEStates = [],
+      window.__t02UDPViewerClient.pc.addEventListener('iceconnectionstatechange', () =>
+        window.__t02ViewerICEStates.push(window.__t02UDPViewerClient.pc.iceConnectionState)
+      ),
+      true
+    )`);
+
+    let selectedCandidate = null;
+    const selectedCandidateFound = await waitUntil(async () => {
+      selectedCandidate = await publisher.cdp.evalScript(`(async () => {
+        const stats = await client.publishPC.getStats();
+        let selectedPair = null;
+        stats.forEach(report => {
+          if (report.type === 'candidate-pair' &&
+              report.state === 'succeeded' &&
+              (report.nominated || report.selected)) selectedPair = report;
+        });
+        if (!selectedPair) return null;
+        const local = stats.get(selectedPair.localCandidateId);
+        if (!local || !local.address || !local.port) return null;
+        return { address: local.address, port: local.port };
+      })()`);
+      return selectedCandidate !== null;
+    }, 'publisher selected ICE candidate', 15000);
+    if (!selectedCandidateFound || !selectedCandidate) {
+      throw new Error('publisher selected ICE candidate was unavailable');
+    }
+
+    const targetResponse = await fetch(impairmentControlURL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ address: `${selectedCandidate.address}:${selectedCandidate.port}`, enabled: true })
+    });
+    const targetBody = await targetResponse.json();
+    if (!targetResponse.ok) {
+      throw new Error(`UDP impairment target failed: HTTP ${targetResponse.status} ${JSON.stringify(targetBody)}`);
+    }
+
+    const disconnectedObserved = await waitUntil(
+      async () => publisher.cdp.evalScript(`window.__t02PublisherICEStates.some(state =>
+        state === 'disconnected' || state === 'failed'
+      )`),
+      'publisher ICE to enter disconnected or failed',
+      15000
+    );
+    const viewerStayedConnected = await viewer.cdp.evalScript(`(
+      window.__t02UDPViewerClient.pc &&
+      ['connected', 'completed'].includes(window.__t02UDPViewerClient.pc.iceConnectionState) &&
+      !window.__t02ViewerICEStates.some(state => state === 'disconnected' || state === 'failed')
+    )`);
+    await new Promise(resolve => setTimeout(resolve, 8000));
+    const impairmentSnapshotBeforeRestore = await setUDPImpairment(false);
+
+    const firstICERecovered = disconnectedObserved && await waitUntil(
+      async () => publisher.cdp.evalScript(`client.publishPC &&
+        ['connected', 'completed'].includes(client.publishPC.iceConnectionState)
+      `),
+      'publisher ICE to recover',
+      30000
+    );
+    const reconnectDropStartedAt = Date.now();
+    await setUDPImpairment(true);
+    const publisherRejoined = firstICERecovered && await waitUntil(
+      async () => publisher.cdp.evalScript(`client.publishPC &&
+        client.publishPC !== window.__t02PublisherPCBeforeImpairment
+      `),
+      'publisher HamiClient to replace the interrupted PeerConnection',
+      30000
+    );
+    const reconnectDropElapsedMS = Date.now() - reconnectDropStartedAt;
+    if (reconnectDropElapsedMS < 18000) {
+      await new Promise(resolve => setTimeout(resolve, 18000 - reconnectDropElapsedMS));
+    }
+    const reconnectImpairmentSnapshot = await setUDPImpairment(false);
+    const publisherReconnected = publisherRejoined && await waitUntil(
+      async () => publisher.cdp.evalScript(`client.publishPC &&
+        ['connected', 'completed'].includes(client.publishPC.iceConnectionState)
+      `),
+      'replacement publisher PeerConnection to connect',
+      30000
+    );
+    const viewerReattached = publisherReconnected && await waitUntil(
+      async () => viewer.cdp.evalScript(`(async () => {
+        const subClient = members.get('t02-udp-publisher')?.subClients?.[0];
+        if (!subClient || subClient === window.__t02UDPViewerClient ||
+            !subClient.pc || !['connected', 'completed'].includes(subClient.pc.iceConnectionState)) {
+          return false;
+        }
+        subClient.autoReconnect = true;
+        window.__t02UDPViewerClient = subClient;
+        window.__t02ViewerICEStates = [subClient.pc.iceConnectionState];
+        subClient.pc.addEventListener('iceconnectionstatechange', () =>
+          window.__t02ViewerICEStates.push(subClient.pc.iceConnectionState)
+        );
+        const stats = await subClient.pc.getStats();
+        window.__t02ViewerMediaStartFrames = 0;
+        stats.forEach(report => {
+          if (report.type === 'inbound-rtp' && report.kind === 'video') {
+            window.__t02ViewerMediaStartFrames = report.framesDecoded || 0;
+          }
+        });
+        return true;
+      })()`),
+      'viewer to reattach to the recovered publisher',
+      30000
+    );
+    const publisherSamePeerConnection = await publisher.cdp.evalScript(`
+      client.publishPC === window.__t02PublisherPCBeforeImpairment
+    `);
+    const publisherMediaRecovered = viewerReattached && await waitUntil(
+      async () => viewer.cdp.evalScript(`(async () => {
+        const subClient = window.__t02UDPViewerClient;
+        if (!subClient?.pc) return false;
+        const stats = await subClient.pc.getStats();
+        let framesDecoded = 0;
+        stats.forEach(report => {
+          if (report.type === 'inbound-rtp' && report.kind === 'video') {
+            framesDecoded = report.framesDecoded || 0;
+          }
+        });
+        return framesDecoded > window.__t02ViewerMediaStartFrames;
+      })()`),
+      'viewer decoded frames to advance after UDP restore',
+      30000
+    );
+    const viewerMediaDiagnostics = viewerReattached
+      ? await viewer.cdp.evalScript(`(async () => {
+        const member = members.get('t02-udp-publisher');
+        const subClient = window.__t02UDPViewerClient;
+        const video = member?.videoEl;
+        const stream = video?.srcObject;
+        const inbound = [];
+        if (subClient?.pc) {
+          const stats = await subClient.pc.getStats();
+          stats.forEach(report => {
+            if (report.type === 'inbound-rtp') {
+              inbound.push({
+                kind: report.kind,
+                bytesReceived: report.bytesReceived,
+                packetsReceived: report.packetsReceived,
+                framesDecoded: report.framesDecoded
+              });
+            }
+          });
+        }
+        return {
+          currentTime: video?.currentTime,
+          readyState: video?.readyState,
+          paused: video?.paused,
+          ended: video?.ended,
+          videoWidth: video?.videoWidth,
+          videoHeight: video?.videoHeight,
+          streamTracks: stream ? stream.getTracks().map(track => ({
+            kind: track.kind,
+            readyState: track.readyState,
+            enabled: track.enabled,
+            muted: track.muted
+          })) : [],
+          inbound,
+          peerState: subClient?.pc?.iceConnectionState,
+          clientState: subClient?.getState()
+        };
+      })()`)
+      : null;
+    const recoveredStats = await getServerStats();
+    const publisherIdentityPreserved = publisherRejoined &&
+      await publisher.cdp.evalScript(`({
+        publisherID: client.publisherID,
+        tokenSubject: window.inspectHamiToken(client.token)?.sub,
+        trackIDs: client._localStream.getTracks().map(track => track.id)
+      })`).then(identity =>
+        identity.publisherID === initialPublisherIdentity.publisherID &&
+        identity.tokenSubject === initialPublisherIdentity.tokenSubject &&
+        JSON.stringify(identity.trackIDs) === JSON.stringify(initialPublisherIdentity.trackIDs)
+      );
+    const viewerIdentityPreserved = viewerReattached &&
+      await viewer.cdp.evalScript(`({
+        viewerID: window.__t02UDPViewerClient.viewerID,
+        subscriberID: window.__t02UDPViewerClient.subscriberID,
+        tokenSubject: window.inspectHamiToken(window.__t02UDPViewerClient.token)?.sub
+      })`).then(identity =>
+        identity.viewerID === initialViewerIdentity.viewerID &&
+        identity.subscriberID === initialViewerIdentity.subscriberID &&
+        identity.tokenSubject === initialViewerIdentity.tokenSubject
+      );
+    const publisherICEStates = await publisher.cdp.evalScript(`window.__t02PublisherICEStates`);
+    const viewerICEStates = await viewer.cdp.evalScript(`window.__t02ViewerICEStates`);
+    const recoveryObserved = publisherICEStates.some(state =>
+      state === 'connected' || state === 'completed'
+    ) && publisherICEStates.some(state =>
+      state === 'disconnected' || state === 'failed'
+    );
+
+    await viewer.cdp.evalScript(`window.__t02UDPViewerClient.leave()`);
+    const viewerLeaveDrained = await waitUntil(async () => {
+      const stats = await getServerStats();
+      return stats.publishers === 1 && stats.subscribers === 0;
+    }, 'viewer endpoint cleanup after UDP recovery');
+    await publisher.cdp.evalScript(`client.leave()`);
+    const publisherLeaveDrained = await waitUntil(async () => {
+      const stats = await getServerStats();
+      return stats.publishers === 0 && stats.subscribers === 0;
+    }, 'publisher endpoint cleanup after UDP recovery');
+
+    testResults.T02UDPImpairment = {
+      pass: initialStats.publishers === 1 && initialStats.subscribers === 1 &&
+        disconnectedObserved && viewerStayedConnected && firstICERecovered &&
+      publisherRejoined && publisherReconnected && viewerReattached && !publisherSamePeerConnection &&
+        publisherMediaRecovered && publisherIdentityPreserved && viewerIdentityPreserved &&
+        recoveredStats.publishers === 1 && recoveredStats.subscribers === 1 &&
+        impairmentSnapshotBeforeRestore.DroppedReads > 0 &&
+        impairmentSnapshotBeforeRestore.DroppedWrites > 0 &&
+        reconnectImpairmentSnapshot.DroppedReads > 0 &&
+        reconnectImpairmentSnapshot.DroppedWrites > 0 &&
+        recoveryObserved && viewerLeaveDrained && publisherLeaveDrained,
+      selectedCandidate,
+      firstImpairmentDurationMS: 8000,
+      reconnectImpairmentDurationMS: 18000,
+      publisherICEStates,
+      viewerICEStates,
+      publisherRejoined,
+      publisherReconnected,
+      viewerReattached,
+      publisherSamePeerConnection,
+      publisherIdentityPreserved,
+      viewerIdentityPreserved,
+      impairmentSnapshots: {
+        first: impairmentSnapshotBeforeRestore,
+        reconnect: reconnectImpairmentSnapshot
+      },
+      initialEndpoints: {
+        publishers: initialStats.publishers,
+        subscribers: initialStats.subscribers
+      },
+      recoveredEndpoints: {
+        publishers: recoveredStats.publishers,
+        subscribers: recoveredStats.subscribers
+      },
+      viewerStayedConnected,
+      publisherMediaRecovered,
+      viewerMediaDiagnostics,
+      viewerLeaveDrained,
+      publisherLeaveDrained
+    };
+    fs.writeFileSync(resultsPath, JSON.stringify(testResults, null, 2));
+    console.log('T02 UDP impairment result:', testResults.T02UDPImpairment.pass ? 'PASS' : 'FAIL');
+    console.log(JSON.stringify(testResults.T02UDPImpairment, null, 2));
+    console.log('Saved browser results to:', resultsPath);
+    cleanup();
+    process.exitCode = testResults.T02UDPImpairment.pass ? 0 : 1;
+    return;
+  }
 
   if (reconnectOnly) {
     console.log('--- Testing T02: browser client continuity and reconnect ---');

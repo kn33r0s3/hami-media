@@ -465,6 +465,50 @@ test('viewer reconnect preserves selected tracks and subscriber identity after t
       { publisher_id: 'publisher-1', track_id: 'audio-runtime-id' }
     ]
   ]);
+  const viewerRequests = posts
+    .map((call, index) => ({ path: call.path, index }))
+    .filter(call => call.path === '/viewer');
+  const releaseRequest = posts
+    .map((call, index) => ({ path: call.path, index }))
+    .find(call => call.path === '/viewer/leave');
+  assert.ok(releaseRequest);
+  assert.ok(releaseRequest.index < viewerRequests[1].index);
+  assert.deepEqual(posts[releaseRequest.index].body, {
+    room_id: 'test-room',
+    viewer_id: 'stable-viewer',
+    subscriber_id: 'stable-subscription',
+    token: 'stable-token'
+  });
+  await client.leave();
+});
+
+test('publisher reconnect releases the old server endpoint before replacing the PeerConnection', async () => {
+  const { client, peers, posts } = newClient({
+    autoReconnect: true,
+    publisherID: 'stable-publisher',
+    token: 'stable-token'
+  });
+  client._reconnectDelay = async () => {};
+
+  await client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+  const firstPeer = client.publishPC;
+  firstPeer.setICEState('failed');
+  await client._publisherReconnectPromise;
+
+  const publisherRequests = posts
+    .map((call, index) => ({ path: call.path, index }))
+    .filter(call => call.path === '/publisher');
+  const releaseRequest = posts
+    .map((call, index) => ({ path: call.path, index }))
+    .find(call => call.path === '/publisher/leave');
+  assert.equal(peers.length, 2);
+  assert.ok(releaseRequest);
+  assert.ok(releaseRequest.index < publisherRequests[1].index);
+  assert.deepEqual(posts[releaseRequest.index].body, {
+    room_id: 'test-room',
+    publisher_id: 'stable-publisher',
+    token: 'stable-token'
+  });
   await client.leave();
 });
 
@@ -541,6 +585,36 @@ test('duplicate terminal callbacks do not start concurrent reconnect attempts', 
 
   assert.equal(peers.length, 2);
   assert.equal(posts.filter(call => call.path === '/publisher').length, 2);
+  await client.leave();
+});
+
+test('publisher reconnect retries beyond the old bound while the server releases its grace slot', async () => {
+  let reportedError;
+  let publisherAttempts = 0;
+  const { client, peers, posts } = newClient({
+    autoReconnect: true,
+    onError: error => { reportedError = error; }
+  });
+  client._reconnectDelay = async () => {};
+  client._post = async (path, body) => {
+    posts.push({ path, body });
+    if (path === '/publisher') {
+      publisherAttempts++;
+      if (publisherAttempts > 1 && publisherAttempts < 12) {
+        throw Object.assign(new Error('publisher registration still locked'), { code: 'SERVER_ERROR' });
+      }
+    }
+    return { answer: 'answer-sdp' };
+  };
+
+  await client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+  client.publishPC.setICEState('failed');
+  await client._publisherReconnectPromise;
+
+  assert.equal(reportedError, undefined);
+  assert.equal(posts.filter(call => call.path === '/publisher').length, 12);
+  assert.equal(peers.length, 12);
+  assert.equal(client.getState(), 'live');
   await client.leave();
 });
 

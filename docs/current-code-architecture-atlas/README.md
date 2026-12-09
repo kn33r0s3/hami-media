@@ -52,6 +52,14 @@ normal, repeated, race, and full Go-suite results are recorded in the session
 log. T01 is complete at local unit/loopback scope; the atlas-wide source pin
 above remains stale relative to current `main`.
 
+**Incremental T02 UDP recovery note (9 December 2026):** Chapter 10 now lists
+`TestUDPImpairmentMuxDropsOnlySelectedPeerInBothDirections` and
+`TestBrowserServeUDPImpairmentReconnect`. The test-only Pion mux wrapper drops
+only the selected browser UDP candidate in both directions, while Chromium,
+HamiClient, and the production browser-serving handlers exercise actual ICE
+disconnection/recovery. Three consecutive runs passed on one Codespaces host;
+the atlas-wide source pin above remains stale relative to current `main`.
+
 ## Chapters
 
 1. [System context, repository topology, startup and room ownership](01-system-process-room.md)
