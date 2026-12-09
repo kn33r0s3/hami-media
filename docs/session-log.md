@@ -1,5 +1,19 @@
 # Session log
 
+## 2026-12-09 — T02 second-device / separate-network gate blocked
+
+- **Task:** Assess and, if infrastructure permits, execute the T02 remote publisher/viewer recovery gate from two real devices on separate networks. No code change was authorized or made because the required infrastructure and approval are absent.
+- **Track and order:** T02 — Session lifecycle, signaling, reconnect, and recovery; order 3/11.
+- **Scope clause:** “publisher/viewer recovery; server restart behavior; token refresh/expiry; explicit leave vs unexpected loss; idempotent server cleanup; second-device/network recovery.”
+- **Existing owners:** `sdk/web/hami.js`, `serve.go`, `test/browser_e2e.mjs`, `server_restart_test.go`, and the existing token-refresh/browser proofs. No second lifecycle or signaling owner was introduced.
+- **Current classification:** BLOCKED — same-host loopback evidence remains valid, but the separate-network gate has no real execution evidence.
+- **Infrastructure check:** The existing Codespaces host has one private address (`10.0.1.17`) and outbound public NAT, but no second browser device, no independent client network, no public HTTPS signaling endpoint with reachable ICE media ports, and no public TURN relay. The approval register has no owner approval for real-phone/mobile-data field testing (`7.9`).
+- **Commands/results:** `git status --short --branch` exit 0, clean `main`; `git rev-parse HEAD` exit 0, `fb6d6856c32a872c5e4dee714fa034fb0fb4bfbd`; `hostname -I && ip -brief address && ip route` exit 0, one `eth0` private address and default route; `curl --fail --silent --show-error --max-time 10 https://api.ipify.org` exit 0, outbound public NAT observed; `env | grep -E '^CODESPACE|^GITHUB_CODESPACES|^GITHUB_PORT|^GITHUB_TOKEN'` exit 0, Codespaces forwarding variables present but no device; `ss -ltnp` exit 0, no Hami media/signaling listener.
+- **Evidence decision:** No fail-before/pass-after run was added because no production defect was reproduced. A remote pass was not simulated. The gate remains BLOCKED until two real devices, distinct networks, public HTTPS/ICE/TURN infrastructure, and owner approval are available.
+- **Unfinished:** Obtain the missing devices/networks/public endpoint/TURN route and owner approval, then run the required remote publisher/viewer interruption/recovery/server-restart/token-refresh/explicit-leave proof.
+- **Commit:** `17a1c10` (`T02 (3/11): block remote recovery gate`) records the canonical blocker and missing infrastructure/approval.
+- **Repository state:** Local `main` at `17a1c10`; session-log follow-up pending. No push.
+
 ## 2026-12-09 — T02 server process restart recovery
 
 - **Task:** Add a real-browser regression proving that publisher/viewer media and room-event presence recover after the production `serve` process restarts without a page reload, duplicate endpoints, or identity loss.
