@@ -27,6 +27,31 @@ which remains stale relative to current `main`.
 before room acquisition; Chapter 10 lists the route-level regressions. The
 atlas-wide source pin above remains stale relative to current `main`.
 
+**Incremental T01 RTCP note (9 December 2026):** Chapter 10 now lists
+`TestBrowserServeCrossRoomRTPAndRTCPFeedbackIsolation`, a local Pion
+browser-serving regression for two-room RTP/RTCP feedback isolation and room
+deletion continuity. Its passing evidence is recorded in the session log. This
+incremental inventory does not move the atlas-wide source pin above, which
+remains stale relative to current `main`.
+
+**Incremental T01 room-churn note (9 December 2026):** Chapter 10 now lists
+`TestBrowserServeConcurrentFiveRoomChurn`, a local Pion browser-serving
+regression covering concurrent five-room creation, publisher/viewer joins and
+leaves, deletion/recreation, room-local RTP, admission cleanup, and
+post-recreation media delivery. Its passing normal and focused race evidence is
+recorded in the session log. At that checkpoint, T01 remained open for
+integrated shutdown drain; the atlas-wide source pin above remains stale
+relative to current `main`.
+
+**Incremental T01 shutdown note (9 December 2026):** Chapter 10 now lists
+`TestBrowserServeShutdownDrainsActiveRooms`. It exercises two active rooms
+through browser token/publisher/viewer handlers, sends PLI/FIR and NACK, then
+performs HTTP shutdown followed by the production room-close owner. The test
+checks peer/queue/admission/state cleanup and a non-increasing goroutine count;
+normal, repeated, race, and full Go-suite results are recorded in the session
+log. T01 is complete at local unit/loopback scope; the atlas-wide source pin
+above remains stale relative to current `main`.
+
 ## Chapters
 
 1. [System context, repository topology, startup and room ownership](01-system-process-room.md)

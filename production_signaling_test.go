@@ -23,9 +23,17 @@ import (
 )
 
 type productionPionClient struct {
-	peer    *webrtc.PeerConnection
-	packets atomic.Uint64
-	closed  atomic.Bool
+	peer       *webrtc.PeerConnection
+	rtcpSender *webrtc.RTPSender
+	readerDone chan struct{}
+	packets    atomic.Uint64
+	closed     atomic.Bool
+}
+
+type productionRTPPacket struct {
+	ssrc     uint32
+	sequence uint16
+	payload  []byte
 }
 
 type productionScaleResult struct {
@@ -190,7 +198,8 @@ func startProductionPublisher(ctx context.Context, client *http.Client, baseURL,
 		_ = pc.Close()
 		return nil, nil, err
 	}
-	if _, err := pc.AddTrack(track); err != nil {
+	sender, err := pc.AddTrack(track)
+	if err != nil {
 		_ = pc.Close()
 		return nil, nil, err
 	}
@@ -233,17 +242,27 @@ func startProductionPublisher(ctx context.Context, client *http.Client, baseURL,
 		_ = pc.Close()
 		return nil, nil, err
 	}
-	return &productionPionClient{peer: pc}, track, nil
+	return &productionPionClient{peer: pc, rtcpSender: sender}, track, nil
 }
 
 func startProductionViewer(ctx context.Context, client *http.Client, baseURL, room, viewerID, subscriberID, publisherID, token string) (*productionPionClient, error) {
+	return startProductionViewerObserving(ctx, client, baseURL, room, viewerID, subscriberID, publisherID, token, nil)
+}
+
+func startProductionViewerObserving(
+	ctx context.Context,
+	client *http.Client,
+	baseURL, room, viewerID, subscriberID, publisherID, token string,
+	observe func(productionRTPPacket),
+) (*productionPionClient, error) {
 	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		return nil, err
 	}
-	result := &productionPionClient{peer: pc}
+	result := &productionPionClient{peer: pc, readerDone: make(chan struct{})}
 	pc.OnTrack(func(track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
 		go func() {
+			defer close(result.readerDone)
 			for !result.closed.Load() {
 				pkt, _, err := track.ReadRTP()
 				if err != nil {
@@ -251,6 +270,13 @@ func startProductionViewer(ctx context.Context, client *http.Client, baseURL, ro
 				}
 				if pkt != nil {
 					result.packets.Add(1)
+					if observe != nil {
+						observe(productionRTPPacket{
+							ssrc:     pkt.SSRC,
+							sequence: pkt.SequenceNumber,
+							payload:  append([]byte(nil), pkt.Payload...),
+						})
+					}
 				}
 			}
 		}()

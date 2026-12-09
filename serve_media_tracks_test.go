@@ -8,10 +8,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"runtime"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/pion/interceptor"
+	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -62,13 +68,30 @@ func newBrowserServeTestServer(
 	t *testing.T,
 	adminKey string,
 ) (*m7hRemoteSFUServer, *sfuAuthVerifier, profileConfig) {
+	return newBrowserServeTestServerWithAPI(t, adminKey, webrtc.NewAPI())
+}
+
+func newBrowserServeTestServerWithAPI(
+	t *testing.T,
+	adminKey string,
+	api *webrtc.API,
+) (*m7hRemoteSFUServer, *sfuAuthVerifier, profileConfig) {
+	return newBrowserServeTestServerWithRoomLimit(t, adminKey, api, 4)
+}
+
+func newBrowserServeTestServerWithRoomLimit(
+	t *testing.T,
+	adminKey string,
+	api *webrtc.API,
+	maxRooms int,
+) (*m7hRemoteSFUServer, *sfuAuthVerifier, profileConfig) {
 	t.Helper()
 	t.Setenv("HAMI_ADMIN_KEY", adminKey)
 	verifier := testSFUAuthVerifier(t)
 	server := &m7hRemoteSFUServer{
 		auth:        verifier,
 		requireAuth: true,
-		apis:        []*webrtc.API{webrtc.NewAPI()},
+		apis:        []*webrtc.API{api},
 		publishers:  make(map[string]m7hRemotePublisherState),
 		viewers:     make(map[string]viewerEndpoint),
 	}
@@ -76,7 +99,7 @@ func newBrowserServeTestServer(
 	if err != nil {
 		t.Fatalf("load test room profile: %v", err)
 	}
-	if err := server.initializeRooms(verifier.room, 4, profile); err != nil {
+	if err := server.initializeRooms(verifier.room, maxRooms, profile); err != nil {
 		t.Fatalf("initialize browser serve test server: %v", err)
 	}
 	t.Cleanup(func() {
@@ -85,6 +108,160 @@ func newBrowserServeTestServer(
 		}
 	})
 	return server, verifier, profile
+}
+
+type browserServeRTCPRecorder struct {
+	mu     sync.Mutex
+	writes []browserServeRTCPWrite
+}
+
+type browserServeRTCPWrite struct {
+	peerID  string
+	packets []browserServeRTCPPacket
+	bytes   int
+	err     string
+}
+
+type browserServeRTCPPacket struct {
+	typeName   string
+	senderSSRC uint32
+	mediaSSRC  uint32
+	firSSRCs   []uint32
+	nackPairs  []rtcp.NackPair
+}
+
+type browserServePublisherIdentity struct {
+	peerID string
+	ssrc   uint32
+}
+
+type browserServeRTCPRecorderFactory struct {
+	recorder *browserServeRTCPRecorder
+}
+
+func (factory browserServeRTCPRecorderFactory) NewInterceptor(id string) (interceptor.Interceptor, error) {
+	return &browserServeRTCPRecorderInterceptor{
+		peerID:   id,
+		recorder: factory.recorder,
+	}, nil
+}
+
+type browserServeRTCPRecorderInterceptor struct {
+	interceptor.NoOp
+	peerID   string
+	recorder *browserServeRTCPRecorder
+}
+
+func (recording *browserServeRTCPRecorderInterceptor) BindRTCPWriter(writer interceptor.RTCPWriter) interceptor.RTCPWriter {
+	return interceptor.RTCPWriterFunc(func(packets []rtcp.Packet, attributes interceptor.Attributes) (int, error) {
+		snapshots := make([]browserServeRTCPPacket, 0, len(packets))
+		for _, packet := range packets {
+			switch feedback := packet.(type) {
+			case *rtcp.PictureLossIndication:
+				snapshots = append(snapshots, browserServeRTCPPacket{
+					typeName:   "PLI",
+					senderSSRC: feedback.SenderSSRC,
+					mediaSSRC:  feedback.MediaSSRC,
+				})
+			case *rtcp.FullIntraRequest:
+				snapshot := browserServeRTCPPacket{
+					typeName:   "FIR",
+					senderSSRC: feedback.SenderSSRC,
+				}
+				for _, entry := range feedback.FIR {
+					snapshot.firSSRCs = append(snapshot.firSSRCs, entry.SSRC)
+				}
+				snapshots = append(snapshots, snapshot)
+			case *rtcp.TransportLayerNack:
+				snapshots = append(snapshots, browserServeRTCPPacket{
+					typeName:   "NACK",
+					senderSSRC: feedback.SenderSSRC,
+					mediaSSRC:  feedback.MediaSSRC,
+					nackPairs:  append([]rtcp.NackPair(nil), feedback.Nacks...),
+				})
+			}
+		}
+
+		written, err := writer.Write(packets, attributes)
+		if len(snapshots) != 0 {
+			write := browserServeRTCPWrite{
+				peerID:  recording.peerID,
+				packets: snapshots,
+				bytes:   written,
+			}
+			if err != nil {
+				write.err = err.Error()
+			}
+			recording.recorder.mu.Lock()
+			recording.recorder.writes = append(recording.recorder.writes, write)
+			recording.recorder.mu.Unlock()
+		}
+		return written, err
+	})
+}
+
+func (recorder *browserServeRTCPRecorder) snapshot() []browserServeRTCPWrite {
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	return append([]browserServeRTCPWrite(nil), recorder.writes...)
+}
+
+func browserServeNegotiatedRTCPFeedback(peer *webrtc.PeerConnection) []string {
+	description := peer.RemoteDescription()
+	if description == nil {
+		return nil
+	}
+	var feedback []string
+	inVideo := false
+	seen := make(map[string]bool, 2)
+	for _, line := range strings.Split(description.SDP, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "m=") {
+			inVideo = strings.HasPrefix(line, "m=video ")
+			continue
+		}
+		if inVideo && strings.HasPrefix(line, "a=rtcp-fb:") {
+			line = strings.ToLower(line)
+			kind := ""
+			switch {
+			case strings.HasSuffix(line, "nack pli"):
+				kind = "nack pli"
+			case strings.HasSuffix(line, "ccm fir"):
+				kind = "ccm fir"
+			}
+			if kind != "" && !seen[kind] {
+				feedback = append(feedback, line)
+				seen[kind] = true
+			}
+		}
+	}
+	return feedback
+}
+
+func browserServeHasNegotiatedRTCPFeedback(feedback []string, want string) bool {
+	for _, item := range feedback {
+		if strings.HasSuffix(item, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func newBrowserServeRTCPRecordingAPI(t *testing.T, recorder *browserServeRTCPRecorder) *webrtc.API {
+	t.Helper()
+	mediaEngine := &webrtc.MediaEngine{}
+	if err := mediaEngine.RegisterDefaultCodecs(); err != nil {
+		t.Fatalf("register default codecs for RTCP recorder: %v", err)
+	}
+	registry := &interceptor.Registry{}
+	registry.Add(browserServeRTCPRecorderFactory{recorder: recorder})
+	if err := webrtc.RegisterDefaultInterceptors(mediaEngine, registry); err != nil {
+		t.Fatalf("register default interceptors for RTCP recorder: %v", err)
+	}
+	return webrtc.NewAPI(
+		webrtc.WithMediaEngine(mediaEngine),
+		webrtc.WithInterceptorRegistry(registry),
+	)
 }
 
 func TestRemoteClientIPCanonicalizesAndRejectsMalformedAddresses(t *testing.T) {
@@ -663,4 +840,1353 @@ func TestServeViewerPeerCloseReleasesSubscriptionAndAdmission(t *testing.T) {
 		_, subscribers := admission.counts()
 		return !registered && !routed && subscribers == 0
 	})
+}
+
+type serveIsolationRTPFeeder struct {
+	stop     chan struct{}
+	done     chan struct{}
+	errors   chan error
+	stopOnce sync.Once
+}
+
+func startServeIsolationRTPFeeder(track *webrtc.TrackLocalStaticRTP, marker byte) *serveIsolationRTPFeeder {
+	feeder := &serveIsolationRTPFeeder{
+		stop:   make(chan struct{}),
+		done:   make(chan struct{}),
+		errors: make(chan error, 1),
+	}
+	go func() {
+		defer close(feeder.done)
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		var sequence uint16 = 100
+		var timestamp uint32 = 9000
+		write := func() bool {
+			err := track.WriteRTP(&rtp.Packet{
+				Header: rtp.Header{
+					Version:        2,
+					PayloadType:    96,
+					SequenceNumber: sequence,
+					Timestamp:      timestamp,
+					Marker:         true,
+				},
+				Payload: []byte{0x65, marker, byte(sequence >> 8), byte(sequence)},
+			})
+			if err != nil {
+				select {
+				case feeder.errors <- err:
+				default:
+				}
+				return false
+			}
+			sequence++
+			timestamp += 3000
+			return true
+		}
+		if !write() {
+			return
+		}
+		for {
+			select {
+			case <-feeder.stop:
+				return
+			case <-ticker.C:
+				if !write() {
+					return
+				}
+			}
+		}
+	}()
+	return feeder
+}
+
+func (feeder *serveIsolationRTPFeeder) stopAndWait(t *testing.T) {
+	t.Helper()
+	feeder.stopOnce.Do(func() { close(feeder.stop) })
+	<-feeder.done
+	select {
+	case err := <-feeder.errors:
+		t.Fatalf("write isolation RTP: %v", err)
+	default:
+	}
+}
+
+type serveIsolationFeedbackWatch struct {
+	packets chan rtcp.Packet
+	stop    chan struct{}
+	done    chan struct{}
+}
+
+func watchServePublisherFeedback(sender *webrtc.RTPSender) *serveIsolationFeedbackWatch {
+	watch := &serveIsolationFeedbackWatch{
+		packets: make(chan rtcp.Packet, 128),
+		stop:    make(chan struct{}),
+		done:    make(chan struct{}),
+	}
+	go func() {
+		defer close(watch.done)
+		for {
+			packets, _, err := sender.ReadRTCP()
+			if err != nil {
+				return
+			}
+			for _, packet := range packets {
+				select {
+				case watch.packets <- packet:
+				case <-watch.stop:
+					return
+				}
+			}
+		}
+	}()
+	return watch
+}
+
+func assertServeRoomMedia(
+	t *testing.T,
+	packets <-chan productionRTPPacket,
+	wantMarker byte,
+	minPackets int,
+) productionRTPPacket {
+	t.Helper()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	var latest productionRTPPacket
+	seen := 0
+	for seen < minPackets {
+		select {
+		case packet := <-packets:
+			if len(packet.payload) < 2 {
+				t.Fatalf("received short RTP payload: %v", packet.payload)
+			}
+			if packet.payload[1] != wantMarker {
+				t.Fatalf("viewer received media marker %#x, want only %#x", packet.payload[1], wantMarker)
+			}
+			latest = packet
+			seen++
+		case <-deadline.C:
+			t.Fatalf("received %d room-local packets, want %d", seen, minPackets)
+		}
+	}
+	quietWindow := time.NewTimer(200 * time.Millisecond)
+	defer quietWindow.Stop()
+	for {
+		select {
+		case packet := <-packets:
+			if len(packet.payload) < 2 || packet.payload[1] != wantMarker {
+				t.Fatalf("viewer received cross-room media payload: %v", packet.payload)
+			}
+			latest = packet
+		case <-quietWindow.C:
+			return latest
+		}
+	}
+}
+
+func assertServeUpstreamNACK(
+	t *testing.T,
+	watch *serveIsolationFeedbackWatch,
+	publisherSSRC uint32,
+	nackSequence uint16,
+	feedbackSnapshot func() sfuFeedbackCounts,
+) {
+	t.Helper()
+	gotNACK := false
+	var observed []string
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for !gotNACK {
+		select {
+		case packet := <-watch.packets:
+			observed = append(observed, fmt.Sprintf("%T %+v", packet, packet))
+			switch feedback := packet.(type) {
+			case *rtcp.TransportLayerNack:
+				if feedback.MediaSSRC == publisherSSRC {
+					for _, sequence := range nackPairSequences(feedback.Nacks) {
+						if sequence == nackSequence {
+							gotNACK = true
+						}
+					}
+				}
+			}
+		case <-deadline.C:
+			feedback := feedbackSnapshot()
+			t.Fatalf("publisher NACK missing: NACK=%t SSRC=%d NACK-sequence=%d observed=%v subscription=%+v",
+				gotNACK, publisherSSRC, nackSequence, observed, feedback)
+		}
+	}
+}
+
+func serveRoomSubscriptionFeedback(
+	t *testing.T,
+	server *m7hRemoteSFUServer,
+	room, subscriberID string,
+) sfuFeedbackCounts {
+	t.Helper()
+	runtime, release, err := server.acquireRoom(room)
+	if err != nil {
+		t.Fatalf("acquire %s runtime for feedback snapshot: %v", room, err)
+	}
+	defer release()
+	return runtime.router.subscriptionFeedback(subscriberID, sfuTrackKey{
+		PublisherID: "same-publisher",
+		TrackID:     "video-0",
+	})
+}
+
+func assertNoServeUpstreamFeedback(t *testing.T, watch *serveIsolationFeedbackWatch, window time.Duration) {
+	t.Helper()
+	timer := time.NewTimer(window)
+	defer timer.Stop()
+	for {
+		select {
+		case packet := <-watch.packets:
+			switch packet.(type) {
+			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest, *rtcp.TransportLayerNack:
+				t.Fatalf("publisher received unexpected upstream feedback: %T", packet)
+			}
+		case <-timer.C:
+			return
+		}
+	}
+}
+
+func sendServeViewerKeyframeFeedback(viewer *productionPionClient, received productionRTPPacket) error {
+	if received.ssrc == 0 {
+		return fmt.Errorf("viewer has no received RTP SSRC")
+	}
+	controlPackets := []rtcp.Packet{
+		&rtcp.PictureLossIndication{
+			SenderSSRC: received.ssrc + 1,
+			MediaSSRC:  received.ssrc,
+		},
+		&rtcp.FullIntraRequest{
+			SenderSSRC: received.ssrc + 1,
+			FIR: []rtcp.FIREntry{{
+				SSRC:           received.ssrc,
+				SequenceNumber: 1,
+			}},
+		},
+	}
+	return viewer.peer.WriteRTCP(controlPackets)
+}
+
+func sendServeViewerNACK(viewer *productionPionClient, received productionRTPPacket) (uint16, error) {
+	if received.ssrc == 0 {
+		return 0, fmt.Errorf("viewer has no received RTP SSRC")
+	}
+	missing := received.sequence + 1000
+	err := writeViewerNACK(viewer.peer, streamSnapshot{
+		SSRC:               received.ssrc,
+		LastSequenceNumber: received.sequence,
+		PacketsReceived:    1,
+	}, []uint16{missing})
+	return missing, err
+}
+
+func browserServeFeedbackTestRequest(
+	t *testing.T,
+	ctx context.Context,
+	client *http.Client,
+	method, target, adminKey string,
+) int {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, method, target, nil)
+	if err != nil {
+		t.Fatalf("create %s request: %v", method, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+adminKey)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, target, err)
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode
+}
+
+func assertServePublisherReceivesKeyframeFeedback(
+	t *testing.T,
+	watch *serveIsolationFeedbackWatch,
+	publisherSSRC uint32,
+	feedbackSnapshot func() sfuFeedbackCounts,
+	negotiatedFeedback []string,
+	publisherPeerID string,
+	outboundWrites *browserServeRTCPRecorder,
+) {
+	t.Helper()
+	gotPLI, gotFIR := false, false
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	for !gotPLI || !gotFIR {
+		select {
+		case packet := <-watch.packets:
+			switch feedback := packet.(type) {
+			case *rtcp.PictureLossIndication:
+				gotPLI = gotPLI || feedback.MediaSSRC == publisherSSRC
+			case *rtcp.FullIntraRequest:
+				for _, entry := range feedback.FIR {
+					gotFIR = gotFIR || entry.SSRC == publisherSSRC
+				}
+			}
+		case <-deadline.C:
+			t.Fatalf("publisher did not receive PLI/FIR: PLI=%t FIR=%t SSRC=%d peer=%s subscription=%+v negotiated SDP=%v outbound RTCP writes=%+v",
+				gotPLI, gotFIR, publisherSSRC, publisherPeerID, feedbackSnapshot(), negotiatedFeedback, outboundWrites.snapshot())
+		}
+	}
+
+	var matchingWrites []browserServeRTCPWrite
+	for _, write := range outboundWrites.snapshot() {
+		if write.peerID != publisherPeerID {
+			continue
+		}
+		for _, packet := range write.packets {
+			matches := packet.typeName == "PLI" && packet.mediaSSRC == publisherSSRC
+			if packet.typeName == "FIR" {
+				for _, ssrc := range packet.firSSRCs {
+					matches = matches || ssrc == publisherSSRC
+				}
+			}
+			if matches {
+				matchingWrites = append(matchingWrites, write)
+				break
+			}
+		}
+	}
+	if len(matchingWrites) == 0 {
+		t.Fatalf("publisher observed PLI/FIR but the expected server peer write was not recorded: peer=%s SSRC=%d writes=%+v",
+			publisherPeerID, publisherSSRC, outboundWrites.snapshot())
+	}
+	for _, write := range matchingWrites {
+		if write.bytes <= 0 || write.err != "" {
+			t.Fatalf("publisher RTCP writer boundary returned bytes=%d error=%q: %+v", write.bytes, write.err, write)
+		}
+	}
+	t.Logf("publisher RTCP received PLI/FIR: peer=%s SSRC=%d negotiated=%v writer results=%+v",
+		publisherPeerID, publisherSSRC, negotiatedFeedback, matchingWrites)
+}
+
+func TestBrowserServeCrossRoomRTPAndRTCPFeedbackIsolation(t *testing.T) {
+	const adminKey = "hami-cross-room-feedback-admin-key-32-bytes"
+	const publisherID = "same-publisher"
+	const viewerID = "same-viewer"
+	const subscriberID = "same-subscriber"
+	const markerRoomA = 0xa1
+	const markerRoomB = 0xb2
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	rtcpRecorder := &browserServeRTCPRecorder{}
+	api := newBrowserServeRTCPRecordingAPI(t, rtcpRecorder)
+	server, verifier, _ := newBrowserServeTestServerWithAPI(t, adminKey, api)
+	roomA := verifier.room
+	roomB := "cross-feedback-room-b"
+	state := newServeState()
+	state.openRoom(roomA)
+	server.rooms.onRoomCreated = state.openRoom
+	server.rooms.onRoomClosed = state.closeRoom
+	mux := newBrowserServeMux(server, state, verifier, false)
+	httpServer := httptest.NewServer(corsMiddleware(mux))
+	t.Cleanup(httpServer.Close)
+	client := &http.Client{Timeout: 5 * time.Second}
+	if err := createProductionRoom(ctx, client, httpServer.URL, adminKey, roomB); err != nil {
+		t.Fatalf("create room B through admin route: %v", err)
+	}
+
+	publishTokenA, err := mintBrowserSFUTokenForRoom(verifier, roomA, publisherID, sfuTokenRolePublish, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishTokenB, err := mintBrowserSFUTokenForRoom(verifier, roomB, publisherID, sfuTokenRolePublish, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewTokenA, err := mintBrowserSFUTokenForRoom(verifier, roomA, viewerID, sfuTokenRoleSubscribe, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewTokenB, err := mintBrowserSFUTokenForRoom(verifier, roomB, viewerID, sfuTokenRoleSubscribe, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var publishers []*productionPionClient
+	var viewers []*productionPionClient
+	var feeders []*serveIsolationRTPFeeder
+	var feedbackWatches []*serveIsolationFeedbackWatch
+	t.Cleanup(func() {
+		for _, feeder := range feeders {
+			feeder.stopAndWait(t)
+		}
+		for _, watch := range feedbackWatches {
+			close(watch.stop)
+		}
+		for _, endpoint := range append(publishers, viewers...) {
+			endpoint.close()
+		}
+		for _, endpoint := range viewers {
+			if endpoint.readerDone == nil {
+				continue
+			}
+			select {
+			case <-endpoint.readerDone:
+			case <-time.After(2 * time.Second):
+				t.Errorf("viewer RTP reader did not stop")
+			}
+		}
+		for _, watch := range feedbackWatches {
+			select {
+			case <-watch.done:
+			case <-time.After(2 * time.Second):
+				t.Errorf("publisher RTCP reader did not stop")
+			}
+		}
+	})
+
+	publisherA, trackA, err := startProductionPublisher(ctx, client, httpServer.URL, "", "", roomA, publisherID, publishTokenA)
+	if err != nil {
+		t.Fatalf("publish in room A through /publisher: %v", err)
+	}
+	publishers = append(publishers, publisherA)
+	feedbackA := watchServePublisherFeedback(publisherA.rtcpSender)
+	feedbackWatches = append(feedbackWatches, feedbackA)
+	negotiatedFeedbackA := browserServeNegotiatedRTCPFeedback(publisherA.peer)
+	for _, required := range []string{"nack pli", "ccm fir"} {
+		if !browserServeHasNegotiatedRTCPFeedback(negotiatedFeedbackA, required) {
+			t.Fatalf("room A publisher did not negotiate %q feedback: %v", required, negotiatedFeedbackA)
+		}
+	}
+
+	publisherB, trackB, err := startProductionPublisher(ctx, client, httpServer.URL, "", "", roomB, publisherID, publishTokenB)
+	if err != nil {
+		t.Fatalf("publish in room B through /publisher: %v", err)
+	}
+	publishers = append(publishers, publisherB)
+	feedbackB := watchServePublisherFeedback(publisherB.rtcpSender)
+	feedbackWatches = append(feedbackWatches, feedbackB)
+	negotiatedFeedbackB := browserServeNegotiatedRTCPFeedback(publisherB.peer)
+	for _, required := range []string{"nack pli", "ccm fir"} {
+		if !browserServeHasNegotiatedRTCPFeedback(negotiatedFeedbackB, required) {
+			t.Fatalf("room B publisher did not negotiate %q feedback: %v", required, negotiatedFeedbackB)
+		}
+	}
+
+	packetsA := make(chan productionRTPPacket, 4096)
+	feeders = append(feeders, startServeIsolationRTPFeeder(trackA, markerRoomA))
+	viewerA, err := startProductionViewerObserving(ctx, client, httpServer.URL, roomA, viewerID, subscriberID, publisherID, viewTokenA,
+		func(packet productionRTPPacket) { packetsA <- packet })
+	if err != nil {
+		t.Fatalf("subscribe in room A through /viewer: %v", err)
+	}
+	viewers = append(viewers, viewerA)
+	packetsB := make(chan productionRTPPacket, 4096)
+	feeders = append(feeders, startServeIsolationRTPFeeder(trackB, markerRoomB))
+	viewerB, err := startProductionViewerObserving(ctx, client, httpServer.URL, roomB, viewerID, subscriberID, publisherID, viewTokenB,
+		func(packet productionRTPPacket) { packetsB <- packet })
+	if err != nil {
+		t.Fatalf("subscribe in room B through /viewer: %v", err)
+	}
+	viewers = append(viewers, viewerB)
+
+	receivedA := assertServeRoomMedia(t, packetsA, markerRoomA, 10)
+	receivedB := assertServeRoomMedia(t, packetsB, markerRoomB, 10)
+	if receivedA.ssrc == receivedB.ssrc {
+		t.Fatalf("independent room viewers unexpectedly share RTP SSRC %d", receivedA.ssrc)
+	}
+	feeders[0].stopAndWait(t)
+	assertNoServeUpstreamFeedback(t, feedbackA, 150*time.Millisecond)
+	assertNoServeUpstreamFeedback(t, feedbackB, 150*time.Millisecond)
+
+	sourcePublisher := func(room string) browserServePublisherIdentity {
+		t.Helper()
+		runtime, release, err := server.acquireRoom(room)
+		if err != nil {
+			t.Fatalf("acquire %s runtime: %v", room, err)
+		}
+		defer release()
+		runtime.router.mu.RLock()
+		source := runtime.router.tracks[sfuTrackKey{PublisherID: publisherID, TrackID: "video-0"}]
+		viewer := runtime.router.viewers[subscriberID]
+		var subscription *sfuSubscription
+		if viewer != nil {
+			subscription = viewer.subscriptions[sfuTrackKey{PublisherID: publisherID, TrackID: "video-0"}]
+		}
+		runtime.router.mu.RUnlock()
+		if source == nil || source.remote == nil {
+			t.Fatalf("%s source track is not registered", room)
+		}
+		runtime.mu.RLock()
+		registeredPublisher := runtime.publishers[publisherID].peer
+		runtime.mu.RUnlock()
+		if source.publisherPeer != registeredPublisher {
+			t.Fatalf("%s source points at the wrong publisher PeerConnection", room)
+		}
+		if subscription == nil || subscription.currentSource() != source {
+			t.Fatalf("%s subscription points at the wrong source track", room)
+		}
+		return browserServePublisherIdentity{
+			peerID: registeredPublisher.ID(),
+			ssrc:   uint32(source.remote.SSRC()),
+		}
+	}
+	publisherAIdentity := sourcePublisher(roomA)
+	publisherBIdentity := sourcePublisher(roomB)
+	t.Logf("room A server publisher peer=%s source SSRC=%d; room B server publisher peer=%s source SSRC=%d",
+		publisherAIdentity.peerID, publisherAIdentity.ssrc, publisherBIdentity.peerID, publisherBIdentity.ssrc)
+	if err := sendServeViewerKeyframeFeedback(viewerA, receivedA); err != nil {
+		t.Fatalf("send room A PLI/FIR: %v", err)
+	}
+	assertServePublisherReceivesKeyframeFeedback(t, feedbackA, publisherAIdentity.ssrc, func() sfuFeedbackCounts {
+		return serveRoomSubscriptionFeedback(t, server, roomA, subscriberID)
+	}, negotiatedFeedbackA, publisherAIdentity.peerID, rtcpRecorder)
+	assertNoServeUpstreamFeedback(t, feedbackB, 200*time.Millisecond)
+	nackA, err := sendServeViewerNACK(viewerA, receivedA)
+	if err != nil {
+		t.Fatalf("send room A NACK: %v", err)
+	}
+	assertServeUpstreamNACK(t, feedbackA, publisherAIdentity.ssrc, nackA, func() sfuFeedbackCounts {
+		return serveRoomSubscriptionFeedback(t, server, roomA, subscriberID)
+	})
+	assertNoServeUpstreamFeedback(t, feedbackB, 200*time.Millisecond)
+
+	if err := sendServeViewerKeyframeFeedback(viewerB, receivedB); err != nil {
+		t.Fatalf("send room B PLI/FIR: %v", err)
+	}
+	assertServePublisherReceivesKeyframeFeedback(t, feedbackB, publisherBIdentity.ssrc, func() sfuFeedbackCounts {
+		return serveRoomSubscriptionFeedback(t, server, roomB, subscriberID)
+	}, negotiatedFeedbackB, publisherBIdentity.peerID, rtcpRecorder)
+	assertNoServeUpstreamFeedback(t, feedbackA, 200*time.Millisecond)
+	nackB, err := sendServeViewerNACK(viewerB, receivedB)
+	if err != nil {
+		t.Fatalf("send room B NACK: %v", err)
+	}
+	assertServeUpstreamNACK(t, feedbackB, publisherBIdentity.ssrc, nackB, func() sfuFeedbackCounts {
+		return serveRoomSubscriptionFeedback(t, server, roomB, subscriberID)
+	})
+	assertNoServeUpstreamFeedback(t, feedbackA, 200*time.Millisecond)
+
+	status, body, err := productionPostJSON(client, httpServer.URL+"/publisher/leave", "", map[string]string{
+		"room_id": roomA, "publisher_id": publisherID, "token": publishTokenA,
+	})
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("leave room A publisher: status=%d err=%v body=%s", status, err, body)
+	}
+	status, body, err = productionPostJSON(client, httpServer.URL+"/viewer/leave", "", map[string]string{
+		"room_id": roomA, "viewer_id": viewerID, "subscriber_id": subscriberID, "token": viewTokenA,
+	})
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("leave room A viewer: status=%d err=%v body=%s", status, err, body)
+	}
+	publisherA.close()
+	viewerA.close()
+	select {
+	case <-viewerA.readerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("room A viewer RTP reader did not stop after leave")
+	}
+	select {
+	case <-feedbackA.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("room A publisher RTCP reader did not stop after leave")
+	}
+	if status := browserServeFeedbackTestRequest(t, ctx, client, http.MethodDelete, httpServer.URL+"/admin/rooms/"+roomA, adminKey); status != http.StatusOK {
+		t.Fatalf("delete room A: status=%d, want %d", status, http.StatusOK)
+	}
+
+	runtimeB, releaseB, err := server.acquireRoom(roomB)
+	if err != nil {
+		t.Fatalf("room B unavailable after room A deletion: %v", err)
+	}
+	tracks, activeViewers, subscriptions, authorizations := runtimeB.router.counts()
+	releaseB()
+	if tracks != 1 || activeViewers != 1 || subscriptions != 1 || authorizations != 1 {
+		t.Fatalf("room B state changed after room A leave/delete: tracks=%d viewers=%d subscriptions=%d authorizations=%d",
+			tracks, activeViewers, subscriptions, authorizations)
+	}
+	baselineB := receivedB
+	for {
+		select {
+		case packet := <-packetsB:
+			if len(packet.payload) < 2 || packet.payload[1] != markerRoomB {
+				t.Fatalf("room B viewer received cross-room payload after room A deletion: %v", packet.payload)
+			}
+			baselineB = packet
+		default:
+			goto drainedRoomB
+		}
+	}
+drainedRoomB:
+	nextB := assertServeRoomMediaAfter(t, packetsB, markerRoomB, baselineB.sequence)
+	// This subscription forwards one PLI/FIR of each type; prove post-delete feedback with a fresh NACK instead.
+	nackAfterDelete, err := sendServeViewerNACK(viewerB, nextB)
+	if err != nil {
+		t.Fatalf("send room B NACK after room A deletion: %v", err)
+	}
+	assertServeUpstreamNACK(t, feedbackB, publisherBIdentity.ssrc, nackAfterDelete, func() sfuFeedbackCounts {
+		return serveRoomSubscriptionFeedback(t, server, roomB, subscriberID)
+	})
+}
+
+func assertServeRoomMediaAfter(
+	t *testing.T,
+	packets <-chan productionRTPPacket,
+	wantMarker byte,
+	sequence uint16,
+) productionRTPPacket {
+	t.Helper()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case packet := <-packets:
+			if len(packet.payload) < 2 || packet.payload[1] != wantMarker {
+				t.Fatalf("received cross-room RTP payload: %v", packet.payload)
+			}
+			if int16(packet.sequence-sequence) > 0 {
+				return packet
+			}
+		case <-deadline.C:
+			t.Fatalf("room B did not deliver media after room A deletion")
+		}
+	}
+}
+
+func TestBrowserServeShutdownDrainsActiveRooms(t *testing.T) {
+	const adminKey = "hami-active-room-shutdown-admin-key-32-bytes"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	server, verifier, _ := newBrowserServeTestServerWithRoomLimit(t, adminKey, webrtc.NewAPI(), 4)
+	roomA := verifier.room
+	roomB := "active-shutdown-room-b"
+	state := newServeState()
+	state.openRoom(roomA)
+	server.rooms.onRoomCreated = state.openRoom
+	server.rooms.onRoomClosed = state.closeRoom
+	httpServer := httptest.NewServer(corsMiddleware(newBrowserServeMux(server, state, verifier, true)))
+	t.Cleanup(httpServer.Close)
+	client := &http.Client{Timeout: 10 * time.Second}
+	if err := createProductionRoom(ctx, client, httpServer.URL, adminKey, roomB); err != nil {
+		t.Fatalf("create second shutdown room: %v", err)
+	}
+
+	type roomSession struct {
+		roomID         string
+		publisherID    string
+		viewerID       string
+		subscriberID   string
+		viewToken      string
+		marker         byte
+		publisher      *productionPionClient
+		publisherTrack *webrtc.TrackLocalStaticRTP
+		viewer         *productionPionClient
+		packets        chan productionRTPPacket
+		feeder         *serveIsolationRTPFeeder
+		feedback       *serveIsolationFeedbackWatch
+		runtime        *m7hRemoteSFUServer
+		serverPub      *webrtc.PeerConnection
+		serverViewer   *webrtc.PeerConnection
+		track          *sfuPublishedTrack
+		subscription   *sfuSubscription
+		received       productionRTPPacket
+		publisherSSRC  uint32
+	}
+	sessions := []roomSession{
+		{roomID: roomA, publisherID: "shutdown-publisher-a", viewerID: "shutdown-viewer-a", subscriberID: "shutdown-subscriber-a", marker: 0xa1},
+		{roomID: roomB, publisherID: "shutdown-publisher-b", viewerID: "shutdown-viewer-b", subscriberID: "shutdown-subscriber-b", marker: 0xb2},
+	}
+	var publishers, viewers []*productionPionClient
+	t.Cleanup(func() {
+		for i := range sessions {
+			if sessions[i].feeder != nil {
+				sessions[i].feeder.stopAndWait(t)
+			}
+			if sessions[i].feedback != nil {
+				select {
+				case <-sessions[i].feedback.done:
+				default:
+					close(sessions[i].feedback.stop)
+				}
+			}
+		}
+		for _, endpoint := range append(publishers, viewers...) {
+			endpoint.close()
+		}
+		for _, endpoint := range viewers {
+			if endpoint.readerDone == nil {
+				continue
+			}
+			select {
+			case <-endpoint.readerDone:
+			case <-time.After(2 * time.Second):
+				t.Errorf("viewer RTP reader did not stop")
+			}
+		}
+		for i := range sessions {
+			if sessions[i].feedback != nil {
+				select {
+				case <-sessions[i].feedback.done:
+				case <-time.After(2 * time.Second):
+					t.Errorf("publisher RTCP reader did not stop for room %s", sessions[i].roomID)
+				}
+			}
+		}
+		client.CloseIdleConnections()
+	})
+
+	for i := range sessions {
+		session := &sessions[i]
+		publishToken, err := mintProductionToken(
+			ctx, client, httpServer.URL, httpServer.URL, session.roomID,
+			sfuTokenRolePublish, session.publisherID, "",
+		)
+		if err != nil {
+			t.Fatalf("mint publisher token for room %s through /browser-token: %v", session.roomID, err)
+		}
+		session.viewToken, err = mintProductionToken(
+			ctx, client, httpServer.URL, httpServer.URL, session.roomID,
+			sfuTokenRoleSubscribe, session.viewerID, "",
+		)
+		if err != nil {
+			t.Fatalf("mint viewer token for room %s through /browser-token: %v", session.roomID, err)
+		}
+		session.publisher, session.publisherTrack, err = startProductionPublisher(
+			ctx, client, httpServer.URL, "", "", session.roomID, session.publisherID, publishToken,
+		)
+		if err != nil {
+			t.Fatalf("start publisher in room %s: %v", session.roomID, err)
+		}
+		publishers = append(publishers, session.publisher)
+	}
+
+	client.CloseIdleConnections()
+	baselineGoroutines := runtime.NumGoroutine()
+
+	for i := range sessions {
+		session := &sessions[i]
+		session.packets = make(chan productionRTPPacket, 4096)
+		session.feeder = startServeIsolationRTPFeeder(session.publisherTrack, session.marker)
+	}
+	for i := range sessions {
+		session := &sessions[i]
+		var err error
+		session.viewer, err = startProductionViewerObserving(
+			ctx, client, httpServer.URL, session.roomID, session.viewerID,
+			session.subscriberID, session.publisherID, session.viewToken,
+			func(packet productionRTPPacket) { session.packets <- packet },
+		)
+		if err != nil {
+			t.Fatalf("start viewer in room %s: %v", session.roomID, err)
+		}
+		viewers = append(viewers, session.viewer)
+		session.received = assertServeRoomMedia(t, session.packets, session.marker, 10)
+	}
+
+	for i := range sessions {
+		session := &sessions[i]
+		runtime, release, err := server.acquireRoom(session.roomID)
+		if err != nil {
+			t.Fatalf("acquire room %s runtime before shutdown: %v", session.roomID, err)
+		}
+		session.runtime = runtime
+		release()
+		key := sfuTrackKey{PublisherID: session.publisherID, TrackID: "video-0"}
+		if err := func() error {
+			runtime.router.mu.RLock()
+			defer runtime.router.mu.RUnlock()
+			viewer := runtime.router.viewers[session.subscriberID]
+			session.serverPub = runtime.router.publishers[session.publisherID]
+			if viewer != nil {
+				session.serverViewer = viewer.peer
+				session.subscription = viewer.subscriptions[key]
+			}
+			session.track = runtime.router.tracks[key]
+			if session.serverPub == nil || session.serverViewer == nil || session.subscription == nil ||
+				session.track == nil || session.track.remote == nil {
+				return fmt.Errorf("active publisher, viewer, subscription, or track is missing")
+			}
+			session.publisherSSRC = uint32(session.track.remote.SSRC())
+			return nil
+		}(); err != nil {
+			t.Fatalf("capture room %s shutdown resources: %v", session.roomID, err)
+		}
+
+		session.feedback = watchServePublisherFeedback(session.publisher.rtcpSender)
+		if err := sendServeViewerKeyframeFeedback(session.viewer, session.received); err != nil {
+			t.Fatalf("send PLI/FIR from room %s viewer: %v", session.roomID, err)
+		}
+		gotPLI, gotFIR := false, false
+		deadline := time.NewTimer(5 * time.Second)
+		for !gotPLI || !gotFIR {
+			select {
+			case packet := <-session.feedback.packets:
+				switch feedback := packet.(type) {
+				case *rtcp.PictureLossIndication:
+					gotPLI = gotPLI || feedback.MediaSSRC == session.publisherSSRC
+				case *rtcp.FullIntraRequest:
+					for _, entry := range feedback.FIR {
+						gotFIR = gotFIR || entry.SSRC == session.publisherSSRC
+					}
+				}
+			case <-deadline.C:
+				deadline.Stop()
+				t.Fatalf("publisher in room %s did not receive PLI/FIR before shutdown: PLI=%t FIR=%t",
+					session.roomID, gotPLI, gotFIR)
+			}
+		}
+		deadline.Stop()
+		nackSequence, err := sendServeViewerNACK(session.viewer, session.received)
+		if err != nil {
+			t.Fatalf("send NACK from room %s viewer: %v", session.roomID, err)
+		}
+		assertServeUpstreamNACK(t, session.feedback, session.publisherSSRC, nackSequence, func() sfuFeedbackCounts {
+			return runtime.router.subscriptionFeedback(session.subscriberID, key)
+		})
+	}
+
+	if gotPub, gotSub := server.admission.counts(); gotPub != 2 || gotSub != 2 {
+		t.Fatalf("active process admission before shutdown = publishers:%d subscribers:%d, want 2 each", gotPub, gotSub)
+	}
+	for i := range sessions {
+		session := &sessions[i]
+		tracks, viewers, subscriptions, authorizations := session.runtime.router.counts()
+		if tracks != 1 || viewers != 1 || subscriptions != 1 || authorizations != 1 {
+			t.Fatalf("room %s was not active before shutdown: tracks=%d viewers=%d subscriptions=%d authorizations=%d",
+				session.roomID, tracks, viewers, subscriptions, authorizations)
+		}
+	}
+
+	for i := range sessions {
+		sessions[i].feeder.stopAndWait(t)
+	}
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := httpServer.Config.Shutdown(shutdownCtx); err != nil {
+		shutdownCancel()
+		t.Fatalf("shutdown browser-serving HTTP server: %v", err)
+	}
+	shutdownCancel()
+	if err := server.closeRooms(); err != nil {
+		t.Fatalf("close all browser-serving rooms: %v", err)
+	}
+	httpServer.Close()
+
+	if got := server.rooms.listRooms(); len(got) != 0 {
+		t.Fatalf("room registry after shutdown = %v, want empty", got)
+	}
+	if gotPub, gotSub := server.admission.counts(); gotPub != 0 || gotSub != 0 {
+		t.Fatalf("process admission after shutdown = publishers:%d subscribers:%d, want 0 each", gotPub, gotSub)
+	}
+	for i := range sessions {
+		session := &sessions[i]
+		if session.serverPub.ConnectionState() != webrtc.PeerConnectionStateClosed {
+			t.Errorf("room %s server publisher state after shutdown = %s, want closed",
+				session.roomID, session.serverPub.ConnectionState())
+		}
+		if session.serverViewer.ConnectionState() != webrtc.PeerConnectionStateClosed {
+			t.Errorf("room %s server viewer state after shutdown = %s, want closed",
+				session.roomID, session.serverViewer.ConnectionState())
+		}
+		session.runtime.router.mu.RLock()
+		routerClosed := session.runtime.router.closed
+		session.runtime.router.mu.RUnlock()
+		if !routerClosed {
+			t.Errorf("room %s router was not closed", session.roomID)
+		}
+		if tracks, viewers, subscriptions, authorizations := session.runtime.router.counts(); tracks != 0 || viewers != 0 || subscriptions != 0 || authorizations != 0 {
+			t.Errorf("room %s router resources after shutdown: tracks=%d viewers=%d subscriptions=%d authorizations=%d",
+				session.roomID, tracks, viewers, subscriptions, authorizations)
+		}
+		session.runtime.mu.RLock()
+		runtimePublishers, runtimeViewers := len(session.runtime.publishers), len(session.runtime.viewers)
+		session.runtime.mu.RUnlock()
+		if runtimePublishers != 0 || runtimeViewers != 0 {
+			t.Errorf("room %s endpoint maps after shutdown: publishers=%d viewers=%d",
+				session.roomID, runtimePublishers, runtimeViewers)
+		}
+		session.runtime.router.mu.RLock()
+		routerPublishers, routerViewers, routerTracks := len(session.runtime.router.publishers), len(session.runtime.router.viewers), len(session.runtime.router.tracks)
+		session.runtime.router.mu.RUnlock()
+		if routerPublishers != 0 || routerViewers != 0 || routerTracks != 0 {
+			t.Errorf("room %s router maps after shutdown: publishers=%d viewers=%d tracks=%d",
+				session.roomID, routerPublishers, routerViewers, routerTracks)
+		}
+		if session.subscription.isActive() {
+			t.Errorf("room %s subscription remains active after shutdown", session.roomID)
+		}
+		if len(session.subscription.rtpQueue) != 0 {
+			t.Errorf("room %s RTP queue was not closed and drained", session.roomID)
+		} else {
+			select {
+			case _, ok := <-session.subscription.rtpQueue:
+				if ok {
+					t.Errorf("room %s RTP queue still contained a packet after shutdown", session.roomID)
+				}
+			default:
+				t.Errorf("room %s RTP queue remains open after shutdown", session.roomID)
+			}
+		}
+		if len(session.subscription.nackQueue) != 0 {
+			t.Errorf("room %s NACK queue was not closed and drained", session.roomID)
+		} else {
+			select {
+			case _, ok := <-session.subscription.nackQueue:
+				if ok {
+					t.Errorf("room %s NACK queue still contained feedback after shutdown", session.roomID)
+				}
+			default:
+				t.Errorf("room %s NACK queue remains open after shutdown", session.roomID)
+			}
+		}
+		session.track.upstreamMu.RLock()
+		upstreamClosed := session.track.upstreamClosed
+		session.track.upstreamMu.RUnlock()
+		if !upstreamClosed {
+			t.Errorf("room %s upstream feedback queue remains open", session.roomID)
+		}
+		if len(session.track.upstreamQueue) != 0 {
+			t.Errorf("room %s upstream feedback queue was not closed and drained", session.roomID)
+		} else {
+			select {
+			case _, ok := <-session.track.upstreamQueue:
+				if ok {
+					t.Errorf("room %s upstream feedback queue still contained a packet after shutdown", session.roomID)
+				}
+			default:
+				t.Errorf("room %s upstream feedback queue remains open after shutdown", session.roomID)
+			}
+		}
+		state.mu.Lock()
+		roomClosed := state.closedRooms[session.roomID]
+		_, hasBroker := state.brokers[session.roomID]
+		state.mu.Unlock()
+		if !roomClosed || hasBroker {
+			t.Errorf("room %s browser state after shutdown: closed=%t broker_present=%t", session.roomID, roomClosed, hasBroker)
+		}
+	}
+
+	for _, endpoint := range append(publishers, viewers...) {
+		peerClosed := make(chan struct{})
+		var peerClosedOnce sync.Once
+		endpoint.peer.OnConnectionStateChange(func(connectionState webrtc.PeerConnectionState) {
+			if connectionState == webrtc.PeerConnectionStateClosed {
+				peerClosedOnce.Do(func() { close(peerClosed) })
+			}
+		})
+		endpoint.close()
+		if endpoint.peer.ConnectionState() != webrtc.PeerConnectionStateClosed {
+			select {
+			case <-peerClosed:
+			case <-time.After(2 * time.Second):
+				t.Errorf("client peer state after shutdown = %s, want closed", endpoint.peer.ConnectionState())
+			}
+		}
+	}
+	for _, endpoint := range viewers {
+		select {
+		case <-endpoint.readerDone:
+		case <-time.After(2 * time.Second):
+			t.Errorf("viewer RTP reader did not stop after shutdown")
+		}
+	}
+	for i := range sessions {
+		select {
+		case <-sessions[i].feedback.done:
+		case <-time.After(2 * time.Second):
+			t.Errorf("publisher RTCP reader did not stop after shutdown in room %s", sessions[i].roomID)
+		}
+	}
+	client.CloseIdleConnections()
+	goroutineCountSoon(t, baselineGoroutines, 10*time.Second)
+	t.Logf("browser-serving shutdown drained %d active rooms; goroutines baseline=%d after=%d allowance=0",
+		len(sessions), baselineGoroutines, runtime.NumGoroutine())
+}
+
+func TestBrowserServeConcurrentFiveRoomChurn(t *testing.T) {
+	const (
+		adminKey     = "hami-five-room-churn-admin-key-32-bytes"
+		publisherID  = "same-five-room-publisher"
+		viewerID     = "same-five-room-viewer"
+		subscriberID = "same-five-room-subscriber"
+	)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+
+	server, verifier, _ := newBrowserServeTestServerWithRoomLimit(t, adminKey, webrtc.NewAPI(), 8)
+	state := newServeState()
+	state.openRoom(verifier.room)
+	server.rooms.onRoomCreated = state.openRoom
+	server.rooms.onRoomClosed = state.closeRoom
+	mux := newBrowserServeMux(server, state, verifier, true)
+	httpServer := httptest.NewServer(corsMiddleware(mux))
+	t.Cleanup(httpServer.Close)
+	client := &http.Client{Timeout: 10 * time.Second}
+
+	roomIDs := make([]string, 5)
+	for i := range roomIDs {
+		roomIDs[i] = fmt.Sprintf("five-room-churn-%d", i)
+	}
+
+	type operation struct {
+		name string
+		run  func() error
+	}
+	runConcurrent := func(label string, operations []operation) {
+		t.Helper()
+		start := make(chan struct{})
+		errs := make(chan error, len(operations))
+		var workers sync.WaitGroup
+		for _, op := range operations {
+			op := op
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				<-start
+				if err := op.run(); err != nil {
+					errs <- fmt.Errorf("%s: %w", op.name, err)
+				}
+			}()
+		}
+		close(start)
+		workers.Wait()
+		close(errs)
+		var failures []string
+		for err := range errs {
+			failures = append(failures, err.Error())
+		}
+		if len(failures) != 0 {
+			t.Fatalf("%s failed: %s", label, strings.Join(failures, "; "))
+		}
+	}
+
+	createRooms := func() {
+		operations := make([]operation, 0, len(roomIDs))
+		for _, roomID := range roomIDs {
+			roomID := roomID
+			operations = append(operations, operation{
+				name: "create " + roomID,
+				run:  func() error { return createProductionRoom(ctx, client, httpServer.URL, adminKey, roomID) },
+			})
+		}
+		runConcurrent("concurrent room creation", operations)
+	}
+
+	deleteRoom := func(roomID string) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, httpServer.URL+"/admin/rooms/"+roomID, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+adminKey)
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("HTTP %d", resp.StatusCode)
+		}
+		return nil
+	}
+
+	verifyRoomList := func(want []string) {
+		t.Helper()
+		status, body, err := productionGet(client, httpServer.URL+"/admin/rooms", adminKey)
+		if err != nil {
+			t.Fatalf("list rooms through admin route: %v", err)
+		}
+		if status != http.StatusOK {
+			t.Fatalf("list rooms through admin route: HTTP %d: %s", status, body)
+		}
+		var response struct {
+			Rooms []string `json:"rooms"`
+		}
+		if err := json.Unmarshal(body, &response); err != nil {
+			t.Fatalf("decode room list: %v", err)
+		}
+		want = append([]string(nil), want...)
+		sort.Strings(want)
+		if !reflect.DeepEqual(response.Rooms, want) {
+			t.Fatalf("listed rooms=%v, want %v", response.Rooms, want)
+		}
+	}
+
+	expectedRooms := func(includeChurnRooms bool) []string {
+		rooms := []string{verifier.room}
+		if includeChurnRooms {
+			rooms = append(rooms, roomIDs...)
+		}
+		return rooms
+	}
+
+	type roomRun struct {
+		publisher *productionPionClient
+		track     *webrtc.TrackLocalStaticRTP
+		viewer    *productionPionClient
+		feeder    *serveIsolationRTPFeeder
+		packets   chan productionRTPPacket
+		marker    byte
+	}
+	var endpoints []*productionPionClient
+	var feeders []*serveIsolationRTPFeeder
+	t.Cleanup(func() {
+		for _, feeder := range feeders {
+			feeder.stopAndWait(t)
+		}
+		for _, endpoint := range endpoints {
+			endpoint.close()
+		}
+		for _, endpoint := range endpoints {
+			if endpoint.readerDone == nil {
+				continue
+			}
+			select {
+			case <-endpoint.readerDone:
+			case <-time.After(2 * time.Second):
+				t.Errorf("viewer RTP reader did not stop")
+			}
+		}
+	})
+
+	runMediaCycle := func(previous map[string]*m7hRemoteSFUServer) map[string]*m7hRemoteSFUServer {
+		t.Helper()
+		publishTokens := make(map[string]string, len(roomIDs))
+		viewTokens := make(map[string]string, len(roomIDs))
+		for _, roomID := range roomIDs {
+			publishToken, err := mintProductionToken(ctx, client, httpServer.URL, httpServer.URL,
+				roomID, sfuTokenRolePublish, publisherID, "")
+			if err != nil {
+				t.Fatalf("mint publisher token for %s through /browser-token: %v", roomID, err)
+			}
+			viewToken, err := mintProductionToken(ctx, client, httpServer.URL, httpServer.URL,
+				roomID, sfuTokenRoleSubscribe, viewerID, "")
+			if err != nil {
+				t.Fatalf("mint viewer token for %s through /browser-token: %v", roomID, err)
+			}
+			publishTokens[roomID] = publishToken
+			viewTokens[roomID] = viewToken
+		}
+
+		runs := make([]roomRun, len(roomIDs))
+		publisherResults := make(chan struct {
+			index int
+			run   roomRun
+			err   error
+		}, len(roomIDs))
+		publisherStart := make(chan struct{})
+		for i, roomID := range roomIDs {
+			go func(index int, roomID string) {
+				<-publisherStart
+				publisher, track, err := startProductionPublisher(
+					ctx, client, httpServer.URL, "", "", roomID, publisherID, publishTokens[roomID],
+				)
+				publisherResults <- struct {
+					index int
+					run   roomRun
+					err   error
+				}{index: index, run: roomRun{publisher: publisher, track: track, marker: byte(0x41 + index)}, err: err}
+			}(i, roomID)
+		}
+		close(publisherStart)
+		var publisherFailures []string
+		for range roomIDs {
+			result := <-publisherResults
+			if result.err != nil {
+				publisherFailures = append(publisherFailures, fmt.Sprintf("%s publisher: %v", roomIDs[result.index], result.err))
+				continue
+			}
+			runs[result.index] = result.run
+			endpoints = append(endpoints, result.run.publisher)
+		}
+		if len(publisherFailures) != 0 {
+			t.Fatalf("concurrent publisher joins failed: %s", strings.Join(publisherFailures, "; "))
+		}
+
+		for i := range runs {
+			runs[i].feeder = startServeIsolationRTPFeeder(runs[i].track, runs[i].marker)
+			runs[i].packets = make(chan productionRTPPacket, 4096)
+			feeders = append(feeders, runs[i].feeder)
+		}
+
+		viewerResults := make(chan struct {
+			index  int
+			viewer *productionPionClient
+			err    error
+		}, len(roomIDs))
+		viewerStart := make(chan struct{})
+		for i, roomID := range roomIDs {
+			go func(index int, roomID string) {
+				<-viewerStart
+				viewer, err := startProductionViewerObserving(
+					ctx, client, httpServer.URL, roomID, viewerID, subscriberID, publisherID, viewTokens[roomID],
+					func(packet productionRTPPacket) { runs[index].packets <- packet },
+				)
+				viewerResults <- struct {
+					index  int
+					viewer *productionPionClient
+					err    error
+				}{index: index, viewer: viewer, err: err}
+			}(i, roomID)
+		}
+		close(viewerStart)
+		var viewerFailures []string
+		for range roomIDs {
+			result := <-viewerResults
+			if result.err != nil {
+				viewerFailures = append(viewerFailures, fmt.Sprintf("%s viewer: %v", roomIDs[result.index], result.err))
+				continue
+			}
+			runs[result.index].viewer = result.viewer
+			endpoints = append(endpoints, result.viewer)
+		}
+		if len(viewerFailures) != 0 {
+			t.Fatalf("concurrent viewer joins failed: %s", strings.Join(viewerFailures, "; "))
+		}
+
+		runtimes := make(map[string]*m7hRemoteSFUServer, len(roomIDs))
+		seenRuntimes := make(map[*m7hRemoteSFUServer]string, len(roomIDs))
+		for i, roomID := range roomIDs {
+			runtime, release, err := server.acquireRoom(roomID)
+			if err != nil {
+				t.Fatalf("acquire active runtime for %s: %v", roomID, err)
+			}
+			tracks, viewers, subscriptions, authorizations := runtime.router.counts()
+			if tracks != 1 || viewers != 1 || subscriptions != 1 || authorizations != 1 {
+				release()
+				t.Fatalf("%s active state: tracks=%d viewers=%d subscriptions=%d authorizations=%d",
+					roomID, tracks, viewers, subscriptions, authorizations)
+			}
+			if otherRoom, exists := seenRuntimes[runtime]; exists {
+				release()
+				t.Fatalf("%s and %s share one room runtime", otherRoom, roomID)
+			}
+			if oldRuntime := previous[roomID]; oldRuntime != nil && oldRuntime == runtime {
+				release()
+				t.Fatalf("%s reused its deleted room runtime after recreation", roomID)
+			}
+			seenRuntimes[runtime] = roomID
+			runtimes[roomID] = runtime
+			release()
+
+			received := assertServeRoomMedia(t, runs[i].packets, runs[i].marker, 10)
+			t.Logf("%s delivered %d room-local RTP packets with marker %#x (SSRC %d)",
+				roomID, 10, runs[i].marker, received.ssrc)
+		}
+		t.Logf("five rooms simultaneously active through /publisher and /viewer")
+
+		for _, run := range runs {
+			run.feeder.stopAndWait(t)
+		}
+
+		leaveOps := make([]operation, 0, len(roomIDs)*2)
+		for _, roomID := range roomIDs {
+			roomID := roomID
+			leaveOps = append(leaveOps,
+				operation{
+					name: roomID + " publisher leave",
+					run: func() error {
+						status, body, err := productionPostJSON(client, httpServer.URL+"/publisher/leave", "", map[string]string{
+							"room_id": roomID, "publisher_id": publisherID, "token": publishTokens[roomID],
+						})
+						if err != nil {
+							return err
+						}
+						if status != http.StatusOK {
+							return fmt.Errorf("HTTP %d: %s", status, body)
+						}
+						return nil
+					},
+				},
+				operation{
+					name: roomID + " viewer leave",
+					run: func() error {
+						status, body, err := productionPostJSON(client, httpServer.URL+"/viewer/leave", "", map[string]string{
+							"room_id": roomID, "viewer_id": viewerID, "subscriber_id": subscriberID, "token": viewTokens[roomID],
+						})
+						if err != nil {
+							return err
+						}
+						if status != http.StatusOK {
+							return fmt.Errorf("HTTP %d: %s", status, body)
+						}
+						return nil
+					},
+				},
+			)
+		}
+		runConcurrent("concurrent publisher/viewer leaves", leaveOps)
+		for _, run := range runs {
+			run.publisher.close()
+			run.viewer.close()
+		}
+		for i, run := range runs {
+			select {
+			case <-run.viewer.readerDone:
+			case <-time.After(2 * time.Second):
+				t.Fatalf("%s viewer RTP reader did not stop after leave", roomIDs[i])
+			}
+		}
+
+		publishers, subscribers := server.admission.counts()
+		if publishers != 0 || subscribers != 0 {
+			t.Fatalf("process admission not released after concurrent leaves: publishers=%d subscribers=%d", publishers, subscribers)
+		}
+		for _, roomID := range roomIDs {
+			runtime, release, err := server.acquireRoom(roomID)
+			if err != nil {
+				t.Fatalf("acquire %s after leave: %v", roomID, err)
+			}
+			tracks, viewers, subscriptions, authorizations := runtime.router.counts()
+			runtime.mu.RLock()
+			publisherCount, viewerCount := len(runtime.publishers), len(runtime.viewers)
+			runtime.mu.RUnlock()
+			release()
+			if tracks != 0 || viewers != 0 || subscriptions != 0 || authorizations != 0 ||
+				publisherCount != 0 || viewerCount != 0 {
+				t.Fatalf("%s not clean after leave: tracks=%d viewers=%d subscriptions=%d authorizations=%d publishers=%d endpoints=%d",
+					roomID, tracks, viewers, subscriptions, authorizations, publisherCount, viewerCount)
+			}
+			state.mu.Lock()
+			_, memberPresent := state.members[serveMemberKey{room: roomID, id: publisherID}]
+			state.mu.Unlock()
+			if memberPresent {
+				t.Fatalf("%s publisher presence remained after leave", roomID)
+			}
+		}
+		t.Logf("all five rooms released publisher/viewer endpoints, tracks, subscriptions, and process admission")
+		return runtimes
+	}
+
+	createRooms()
+	verifyRoomList(expectedRooms(true))
+	firstRuntimes := runMediaCycle(nil)
+
+	deleteOps := make([]operation, 0, len(roomIDs))
+	for _, roomID := range roomIDs {
+		roomID := roomID
+		deleteOps = append(deleteOps, operation{
+			name: "delete " + roomID,
+			run:  func() error { return deleteRoom(roomID) },
+		})
+	}
+	runConcurrent("concurrent room deletion", deleteOps)
+	verifyRoomList(expectedRooms(false))
+
+	createRooms()
+	verifyRoomList(expectedRooms(true))
+	// Each complete cycle uses the production default limits; reset only the test limiter state between cycles.
+	state.joinLimits = newJoinRateLimits()
+	runMediaCycle(firstRuntimes)
+
+	deleteOps = deleteOps[:0]
+	for _, roomID := range roomIDs {
+		roomID := roomID
+		deleteOps = append(deleteOps, operation{
+			name: "delete " + roomID,
+			run:  func() error { return deleteRoom(roomID) },
+		})
+	}
+	runConcurrent("concurrent final room deletion", deleteOps)
+	verifyRoomList(expectedRooms(false))
+	t.Logf("concurrent five-room create/join/leave/delete/recreate/media-recovery proof completed")
+
 }

@@ -1,5 +1,181 @@
 # Session log
 
+## 2026-12-09 — T01 integrated browser-serving shutdown anchor
+
+- **Task:** Verify that the production browser-serving HTTP shutdown order drains active room runtimes, subscribers, queues, Pion peers, process admission, browser room state, and their goroutines. Remain on T01; do not start T02.
+- **Track and order:** T01 — SFU correctness, room isolation, and forwarding core; order 2/11.
+- **Scope clause:** “room draining; publisher/viewer lifecycle cleanup; no cross-room packet, presence, or feedback leakage” and the T01 exit requirement “shutdown leaves no orphan tracks, queues, peers, or goroutines.”
+- **Existing owners:** `serve.go` `runServeMode` handles SIGINT/SIGTERM with `http.Server.Shutdown` before deferred `m7hRemoteSFUServer.closeRooms`; `room_runtime.go` `closeRooms`/`closeRoom`; `rooms.go` `roomManager.closeAll`/`room.shutdown`; `main.go` `sfuRouter.close`, `sfuSubscription.stop`, and per-track upstream queue closure. Existing `cluster_a_section2_test.go` router/queue/goroutine tests, `main_test.go` subscription queue tests, and `room_runtime_test.go` room-manager drain tests are component-level, not an active browser-serving shutdown test.
+- **Current classification:** Production shutdown wiring is implemented. Router closure closes queues and PeerConnections, while room shutdown waits for active room leases. The browser-serving active-peer + all-room cleanup + goroutine drain path is not yet demonstrated end to end; `runServeMode` currently discards its deferred `closeRooms` error.
+- **Acceptance evidence:** Add `TestBrowserServeShutdownDrainsActiveRooms` using actual loopback browser token/publisher/viewer handlers in two active rooms; run the HTTP `Shutdown` then the same production `closeRooms` owner; assert routers, endpoint maps, queues, room state, server/client PeerConnection states, and shared admission are drained; close test clients and verify goroutine count returns within the established bounded allowance. Browser-serving handlers do not register the separate `pcLifetime` diagnostic callbacks, so that map is not applicable. This is TEST / local loopback only. No production change unless the regression reproduces a concrete defect.
+- **Repository state:** `main` at `3c7a53f204e6bc901d213fb3353a3bd445d7fcfa`, six commits ahead of fetched `origin/main`; one worktree; seven modified tracked paths preserved. No commit or push.
+
+## 2026-12-09 — T01 integrated shutdown verification and closure
+
+- **Result (TEST / local loopback):** `TestBrowserServeShutdownDrainsActiveRooms` used the real browser-token, publisher, and viewer handlers for two simultaneous rooms with distinct publishers/viewers. It forwarded RTP, delivered PLI/FIR and NACK to each room's publisher, then called `http.Server.Shutdown` followed by the production `server.closeRooms()` owner used by `runServeMode`. It verified empty room registry, zero process publisher/subscriber admission, closed room routers and endpoint maps, closed/drained RTP, NACK, and upstream-feedback queues, inactive subscriptions, closed server/client PeerConnections, cleared browser room state, and a non-increasing goroutine count. The normal run measured 105 goroutines before the viewer/room workers were created and 2 after shutdown; the race run measured 109 then 2. Three more normal repetitions measured 109→2, 105→2, and 111→2. No production defect or shutdown error was reproduced; no production code changed.
+- **Shutdown commands and evidence:**
+  - `go test -run '^TestBrowserServeShutdownDrainsActiveRooms$' -count=1 -timeout=5m -v .` — exit 0; `/tmp/hami-t01-integrated-shutdown-final-20261209.log`; SHA-256 `73c9cda24ca487f4ecbf8cbf8666f121f040c5eeb9f9d692b2635cedcef9690c`. Last output: `--- PASS: TestBrowserServeShutdownDrainsActiveRooms (0.70s)`; `PASS`; `ok github.com/kn33r0s3/hami-media 1.441s`; `EXIT=0`.
+  - `go test -run '^TestBrowserServeShutdownDrainsActiveRooms$' -count=3 -timeout=5m -v .` — exit 0; `/tmp/hami-t01-integrated-shutdown-repeat3-20261209.log`; SHA-256 `99e46ff49d38b63d4be5b76da9746ae3afc55edad1add66dc418d5ac326000cf`. Last output: all three named test runs PASS; `PASS`; `ok github.com/kn33r0s3/hami-media 2.469s`; `EXIT=0`.
+  - `go test -race -run '^TestBrowserServeShutdownDrainsActiveRooms$' -count=1 -timeout=5m -v .` — exit 0; `/tmp/hami-t01-integrated-shutdown-race-final-20261209.log`; SHA-256 `fb843b8ce6c63ec360275090e56ed93dbd0f0c72dca8798812a1623a1612ccf5`. Last output: `--- PASS: TestBrowserServeShutdownDrainsActiveRooms (1.04s)`; `PASS`; `ok github.com/kn33r0s3/hami-media 2.808s`; `EXIT=0`.
+- **Iteration failures preserved:** The first test assertion compared publisher-side feedback with the viewer-observed SSRC instead of the registered publisher source SSRC; this was a test-observer mismatch, not a production failure. Its first temporary log path was reused before it was copied, so that first raw log is not separately retained. A second failed run asserted client PeerConnection state synchronously immediately after `Close`; its preserved output is `/tmp/hami-t01-integrated-shutdown-attempt2-20261209.log`, SHA-256 `6fad1a649d11fe9512c3881d6d55b96686bbfdef00a2992f88aeeecae6cbe940`. The test now waits for the Pion Closed state callback. Final and repeated tests pass.
+- **Full Go validation (all commands exit 0):**
+  - `gofmt -l .` — empty output; `/tmp/hami-t01-gofmt-check-20261209.log`.
+  - `go vet ./...` — no diagnostics; `/tmp/hami-t01-go-vet-final-20261209.log`.
+  - `go build ./...` — no diagnostics; `/tmp/hami-t01-go-build-final-20261209.log`.
+  - `git diff --check` — exit 0, no whitespace errors.
+  - `go test ./... -count=1 -timeout=30m` — `/tmp/hami-t01-go-test-final-20261209.log`, SHA-256 `c5b967ee37475db44f4d8ee7b6eb404bcce7b990cb2b3e17b0e424598732591a`; final output: `ok github.com/kn33r0s3/hami-media 214.337s`, two command packages had no tests, and `internal/hamicore`, `internal/livestate`, and `outputs` passed; `EXIT=0`.
+  - `go test -race ./... -count=1 -timeout=30m` — `/tmp/hami-t01-go-test-race-final-20261209.log`, SHA-256 `625bac7f07fecfccc6addc3d09324a2fbbd2fd5a03cfc45e2ee6362979bce60f`; final output: `ok github.com/kn33r0s3/hami-media 221.162s`, two command packages had no tests, and `internal/hamicore`, `internal/livestate`, and `outputs` passed; `EXIT=0`.
+  - `python3 scripts/leak-scan.py .` — `leak scan: 307 files, 0 leak(s)`; `/tmp/hami-t01-leak-scan-postdocs-20261209.log`.
+- **Manifest:** `python3 scripts/source-manifest.py` — exit 0, `source manifest written: docs/source-manifest.json`; `python3 scripts/source-manifest.py --check` — exit 0, `source manifest: PASS`. Final logs: `/tmp/hami-t01-source-manifest-final-20261209.log` and `/tmp/hami-t01-source-manifest-check-final-20261209.log`.
+- **T01 exit classifications:** (1) concurrent room churn — LOCAL-LOOPBACK-TESTED by the five-room browser test; (2) publisher/viewer cleanup and admission — UNIT-TESTED and LOCAL-LOOPBACK-TESTED by route leave/peer-close tests, five-room leave/delete/recreate, and shutdown; (3) slow-viewer containment — LOCAL-LOOPBACK-TESTED by `TestMultiroomNoisyNeighborProof` and three `TestLocalSFUSlowViewerIsolationDirectVsEgressShards` repetitions; (4) cross-room RTP/RTCP isolation and room-B continuity — LOCAL-LOOPBACK-TESTED by `TestBrowserServeCrossRoomRTPAndRTCPFeedbackIsolation`; (5) shutdown drain — LOCAL-LOOPBACK-TESTED by the new two-room regression; (6) compressed H.264/Opus forwarding and explicit mixer boundary — TESTED by `TestSFUPreservesEncodedH264AndOpusPayloads` and `TestAudioRTPMixerIsReachableOnlyFromExplicitProofMode`, with browser-serving RTP delivery exercised by the churn and shutdown tests.
+- **Decision:** T01 is COMPLETE at unit/local-loopback scope; the canonical track and atlas inventory now record the evidence. This does not certify remote-network media, sustained public-network behavior, production-safe capacity, or LiveKit comparison results. `runServeMode`'s OS signal supervisor is not directly invoked by this in-process regression; the test exercises the same production HTTP-shutdown then `closeRooms` owner sequence with live browser-serving rooms. Its pre-existing ignored shutdown/close error returns were not triggered and were not changed. T02 was not started.
+- **Changes:** Added only the focused shutdown test; updated T01 status, atlas test inventory, known limitations, and this evidence record; regenerated the source manifest. No production code change. During the subsequent checkpoint review, `known-limitations.md` was corrected to remove its stale claim that five-room browser churn had not run, so the final T01 checkpoint contains eight modified tracked files rather than the seven present at the test-completion snapshot. No push.
+
+## 2026-12-09 — T01 browser-serving five-room churn anchor
+
+- **Task:** Add bounded local-loopback evidence for concurrent browser-serving room creation, publisher/viewer joins and leaves, deletion, recreation, and post-recreation media delivery. Do not start T02 or the separate integrated-shutdown gate.
+- **Track and order:** T01 — SFU correctness, room isolation, and forwarding core; order 2/11.
+- **Scope clause:** “peer/room admission; concurrent join/leave/delete; room draining; publisher/viewer lifecycle cleanup; no cross-room packet, presence, or feedback leakage.”
+- **Existing owners:** `serve.go` browser `/publisher`, `/viewer`, `/publisher/leave`, and `/viewer/leave` handlers; `admin.go` authenticated room create/list/delete routes; `rooms.go` room manager; `room_runtime.go` per-room lazy runtime, leases, and shutdown. Existing browser Pion helpers and the recent two-room regression live in `production_signaling_test.go` and `serve_media_tracks_test.go`; `room_runtime_test.go` covers manager-only concurrent churn, not browser handlers. The serving path is production-wired; five-room concurrent browser churn/recreation is not yet demonstrated.
+- **Acceptance evidence:** `TestBrowserServeConcurrentFiveRoomChurn` uses the actual browser mux and local Pion publishers/viewers across five rooms at once, with same per-cycle identities and distinct RTP markers; it concurrently leaves, deletes, recreates the same room IDs, then publishes/views again and proves isolation plus clean admissions/router state. This is TEST / local loopback only. Each cycle stays within the default route join limits; the test limiter state is reset between completed cycles solely to avoid a one-minute wait. No production code change was authorized because no defect was reproduced.
+- **Repository state:** `main` at `3c7a53f204e6bc901d213fb3353a3bd445d7fcfa`, six commits ahead of fetched `origin/main`; one worktree. The prior seven modified tracked files are preserved. No commit or push.
+
+## 2026-12-09 — T01 five-room browser-serving churn result
+
+- **Result:** PASS — TEST / LOCAL-LOOPBACK-TESTED. The browser-serving mux exercised `/browser-token`, `/publisher`, `/viewer`, `/publisher/leave`, `/viewer/leave`, and authenticated `/admin/rooms` create/list/delete routes. Five rooms simultaneously carried distinct marked RTP through local Pion peers. The same room IDs and publisher/viewer/subscriber identities were reused after concurrent deletion and recreation; a second five-room media cycle delivered 10 room-local RTP packets per viewer with no foreign marker. Both cycles ended with zero router tracks/viewers/subscriptions/authorizations, zero publisher/viewer endpoint map entries, zero room-member presence for the publisher, and zero process publisher/subscriber admission.
+- **Initial harness failure retained in this session history:** the first targeted run exited 1 because the test mux passed `allowLoopbackBrowserTokens=false`; `/browser-token` correctly returned HTTP 403. Production `serve` derives this flag from the loopback listener. The test mux was corrected to pass `true`, matching the actual loopback serving configuration and retaining the handler's same-origin and loopback checks. No production code changed. The 127.0.0.2 source-address probe was unavailable on this host and was not used; each test cycle stays within default rate limits, with only test limiter state reset between cycles.
+- **Focused command:** `go test -run '^TestBrowserServeConcurrentFiveRoomChurn$' -count=1 -timeout=5m -v .` — exit 0. Log: `/tmp/hami-t01-five-room-churn-final-20261209.log`; SHA-256 `84ef60ddae58b2eaf0469bb4aee5fbd8bf00bdd8c7607b9efa6feaf574f015d7`.
+  ```
+  2026/12/09 21:01:20 OnTrack publisher=same-five-room-publisher kind=video id=video-0 streamID=same-five-room-publisher
+  2026/12/09 21:01:20 OnTrack publisher=same-five-room-publisher kind=video id=video-0 streamID=same-five-room-publisher
+      serve_media_tracks_test.go:1809: five-room-churn-0 delivered 10 room-local RTP packets with marker 0x41 (SSRC 664792435)
+      serve_media_tracks_test.go:1809: five-room-churn-1 delivered 10 room-local RTP packets with marker 0x42 (SSRC 3449414318)
+      serve_media_tracks_test.go:1809: five-room-churn-2 delivered 10 room-local RTP packets with marker 0x43 (SSRC 2645980328)
+      serve_media_tracks_test.go:1809: five-room-churn-3 delivered 10 room-local RTP packets with marker 0x44 (SSRC 1262813913)
+      serve_media_tracks_test.go:1809: five-room-churn-4 delivered 10 room-local RTP packets with marker 0x45 (SSRC 1348496570)
+      serve_media_tracks_test.go:1809: five rooms simultaneously active through /publisher and /viewer
+      serve_media_tracks_test.go:1809: all five rooms released publisher/viewer endpoints, tracks, subscriptions, and process admission
+  hami SFU egress shards: count=0
+  hami SFU egress shards: count=0
+  hami SFU egress shards: count=0
+  hami SFU egress shards: count=0
+  hami SFU egress shards: count=0
+  2026/12/09 21:01:22 OnTrack publisher=same-five-room-publisher kind=video id=video-0 streamID=same-five-room-publisher
+  2026/12/09 21:01:22 OnTrack publisher=same-five-room-publisher kind=video id=video-0 streamID=same-five-room-publisher
+  2026/12/09 21:01:22 OnTrack publisher=same-five-room-publisher kind=video id=video-0 streamID=same-five-room-publisher
+  2026/12/09 21:01:22 OnTrack publisher=same-five-room-publisher kind=video id=video-0 streamID=same-five-room-publisher
+  2026/12/09 21:01:22 OnTrack publisher=same-five-room-publisher kind=video id=video-0 streamID=same-five-room-publisher
+      serve_media_tracks_test.go:1826: five-room-churn-0 delivered 10 room-local RTP packets with marker 0x41 (SSRC 141253400)
+      serve_media_tracks_test.go:1826: five-room-churn-1 delivered 10 room-local RTP packets with marker 0x42 (SSRC 1652252351)
+      serve_media_tracks_test.go:1826: five-room-churn-2 delivered 10 room-local RTP packets with marker 0x43 (SSRC 2496133766)
+      serve_media_tracks_test.go:1826: five-room-churn-3 delivered 10 room-local RTP packets with marker 0x44 (SSRC 1262813913)
+      serve_media_tracks_test.go:1826: five-room-churn-4 delivered 10 room-local RTP packets with marker 0x45 (SSRC 1348496570)
+      serve_media_tracks_test.go:1826: five rooms simultaneously active through /publisher and /viewer
+      serve_media_tracks_test.go:1826: all five rooms released publisher/viewer endpoints, tracks, subscriptions, and process admission
+      serve_media_tracks_test.go:1838: concurrent five-room create/join/leave/delete/recreate/media-recovery proof completed
+  --- PASS: TestBrowserServeConcurrentFiveRoomChurn (2.39s)
+  PASS
+  ok  	github.com/kn33r0s3/hami-media	2.967s
+  ```
+- **Focused race command:** `go test -race -run '^TestBrowserServeConcurrentFiveRoomChurn$' -count=1 -timeout=5m -v .` — exit 0. Log: `/tmp/hami-t01-five-room-churn-race-final-20261209.log`; SHA-256 `5c7e11c2ee833dc105af55b1ea5db569dc0159fc3469673c9725a9b86c2f138f`.
+  ```
+  2026/12/09 21:01:38 OnTrack publisher=same-five-room-publisher kind=video id=video-0 streamID=same-five-room-publisher
+  2026/12/09 21:01:38 OnTrack publisher=same-five-room-publisher kind=video id=video-0 streamID=same-five-room-publisher
+      serve_media_tracks_test.go:1809: five-room-churn-0 delivered 10 room-local RTP packets with marker 0x41 (SSRC 452236082)
+      serve_media_tracks_test.go:1809: five-room-churn-1 delivered 10 room-local RTP packets with marker 0x42 (SSRC 3425126823)
+      serve_media_tracks_test.go:1809: five-room-churn-2 delivered 10 room-local RTP packets with marker 0x43 (SSRC 2449001352)
+      serve_media_tracks_test.go:1809: five-room-churn-3 delivered 10 room-local RTP packets with marker 0x44 (SSRC 1014976030)
+      serve_media_tracks_test.go:1809: five-room-churn-4 delivered 10 room-local RTP packets with marker 0x45 (SSRC 1357320218)
+      serve_media_tracks_test.go:1809: five rooms simultaneously active through /publisher and /viewer
+      serve_media_tracks_test.go:1809: all five rooms released publisher/viewer endpoints, tracks, subscriptions, and process admission
+  hami SFU egress shards: count=0
+  hami SFU egress shards: count=0
+  hami SFU egress shards: count=0
+  hami SFU egress shards: count=0
+  hami SFU egress shards: count=0
+  2026/12/09 21:01:39 OnTrack publisher=same-five-room-publisher kind=video id=video-0 streamID=same-five-room-publisher
+  2026/12/09 21:01:40 OnTrack publisher=same-five-room-publisher kind=video id=video-0 streamID=same-five-room-publisher
+  2026/12/09 21:01:40 OnTrack publisher=same-five-room-publisher kind=video id=video-0 streamID=same-five-room-publisher
+  2026/12/09 21:01:40 OnTrack publisher=same-five-room-publisher kind=video id=video-0 streamID=same-five-room-publisher
+  2026/12/09 21:01:40 OnTrack publisher=same-five-room-publisher kind=video id=video-0 streamID=same-five-room-publisher
+      serve_media_tracks_test.go:1826: five-room-churn-0 delivered 10 room-local RTP packets with marker 0x41 (SSRC 80804480)
+      serve_media_tracks_test.go:1826: five-room-churn-1 delivered 10 room-local RTP packets with marker 0x42 (SSRC 2207537412)
+      serve_media_tracks_test.go:1826: five-room-churn-2 delivered 10 room-local RTP packets with marker 0x43 (SSRC 2769373247)
+      serve_media_tracks_test.go:1826: five-room-churn-3 delivered 10 room-local RTP packets with marker 0x44 (SSRC 2047953759)
+      serve_media_tracks_test.go:1826: five-room-churn-4 delivered 10 room-local RTP packets with marker 0x45 (SSRC 2148312565)
+      serve_media_tracks_test.go:1826: five rooms simultaneously active through /publisher and /viewer
+      serve_media_tracks_test.go:1826: all five rooms released publisher/viewer endpoints, tracks, subscriptions, and process admission
+      serve_media_tracks_test.go:1838: concurrent five-room create/join/leave/delete/recreate/media-recovery proof completed
+  --- PASS: TestBrowserServeConcurrentFiveRoomChurn (3.17s)
+  PASS
+  ok  	github.com/kn33r0s3/hami-media	4.746s
+  ```
+- **Not run:** full Go tests, full race suite, remote-network tests, and integrated shutdown/goroutine-drain gate. T01 remains OPEN; this result does not close shutdown or certify public-network behavior.
+- **Integrity checks:** `gofmt -l serve_media_tracks_test.go` — empty; `git diff --check` — exit 0; `python3 scripts/leak-scan.py .` — exit 0, 307 files, 0 leaks; `python3 scripts/source-manifest.py` — exit 0; `python3 scripts/source-manifest.py --check` — exit 0.
+- **End state:** still on `main` at the recorded HEAD, six commits ahead of `origin/main`, with the same seven modified tracked paths preserved. No production files changed, no commit/push, and T01 remains open for integrated shutdown drain.
+
+## 2026-12-09 — T01 RTCP write-boundary trace and isolation follow-up
+
+- **Task:** Continue the existing two-room browser-serving feedback regression only. Trace the PLI/FIR boundary and publisher observer; do not make a production fix, close T01, or start T02.
+- **Track and order:** T01 — SFU correctness, room isolation, and forwarding core; order 2/11.
+- **Scope clause:** “no cross-room packet, presence, or feedback leakage.”
+- **Task anchor:** Existing production owners remain `serve.go` publisher/viewer signaling and leave handlers, `room_runtime.go` per-room Pion API/runtime ownership, and `main.go` `forwardFeedback`, `translateFeedback`, upstream feedback queue/writer and cleanup. The browser `serve` path is production-wired; initial end-to-end PLI/FIR receipt was unresolved. Acceptance evidence is the focused two-room browser-path Pion regression recording outgoing RTCP at the server Pion writer and checking the actual publisher-side RTCP reader.
+- **Repository state:** `main` at `3c7a53f204e6bc901d213fb3353a3bd445d7fcfa`, six commits ahead of `origin/main` after fetch; one worktree. The four dirty files from the prior investigation were preserved. No production file was changed, no commit was made, and nothing was pushed.
+- **Boundary findings (TEST/source inspection):**
+  - `forwardFeedback` reads RTCP from the viewer subscription's sender; `translateFeedback` maps the viewer SSRC to the room-local `TrackRemote.SSRC`; `writeUpstreamBatch` calls that source's `publisherPeer.WriteRTCP`.
+  - The publisher-side observer is on the matching publisher `RTPSender.ReadRTCP`; Pion's implementation reads that sender's bound RTCP interceptor, so it observes inbound peer RTCP on the correct sender path.
+  - Both publisher SDP answers negotiated video `ccm fir` and `nack pli`. The test-only Pion RTCP writer interceptor recorded Room A's PLI/FIR against Room A's server publisher PeerConnection and SSRC (32-byte PLI and 40-byte FIR writes, nil errors), and Room B's PLI/FIR against Room B's PeerConnection and SSRC (52-byte compound write, nil error). Both corresponding publisher RTCP readers observed the matching feedback.
+  - The original uninstrumented failure remains preserved at `/tmp/hami-t01-cross-room-feedback-20261209.log` (SHA-256 `3ab345f9e0db409cb80f3ee8cb051af79c4bb77fb53de229335dfcb33bb293e6`), but the discrepancy was **NOT REPRODUCED** in the instrumented end-to-end runs. No production defect is confirmed. An intermediate instrumented run exposed a test expectation error: `forwardFeedback` intentionally suppresses a second PLI/FIR of each type on the same subscription. The post-delete Room B continuity check now uses a fresh NACK instead; this preserves the production behavior and verifies feedback after Room A deletion.
+  - The two intermediate instrumented runs that failed only at that repeated post-delete PLI/FIR expectation are retained at `/tmp/hami-t01-cross-room-feedback-boundary-20261209.log` (SHA-256 `f5a8113cf293842f9365415d14f744df4428a503656ce104bf1200872158a839`) and `/tmp/hami-t01-cross-room-feedback-boundary-sdp-20261209.log` (SHA-256 `f2af29f3c24c172c07d0835587bc50df68a4b66bbf3f4b0f84c0fe680afa709b`); both exited 1 at the invalid duplicate-feedback assertion, not at initial delivery.
+  - The final passing regression exercised room-local RTP, Room A and Room B PLI/FIR/NACK routing, cross-room negative feedback assertions, Room A publisher/viewer leave and room deletion, and Room B track/subscription/media plus fresh-NACK continuity. This is TEST / local loopback evidence only.
+- **Focused command:** `go test -run '^TestBrowserServeCrossRoomRTPAndRTCPFeedbackIsolation$' -count=1 -timeout=5m -v .` — exit 0. Output: `/tmp/hami-t01-cross-room-feedback-final-20261209.log`; SHA-256 `464ae21cb46e4d71a85c65a6e25a4072b12f89dbe768451f97ded322268ee2d7`. Last output:
+  ```
+  === RUN   TestBrowserServeCrossRoomRTPAndRTCPFeedbackIsolation
+  hami SFU egress shards: count=0
+  hami SFU egress shards: count=0
+  2026/12/09 20:33:29 OnTrack publisher=same-publisher kind=video id=video-0 streamID=same-publisher
+  2026/12/09 20:33:29 OnTrack publisher=same-publisher kind=video id=video-0 streamID=same-publisher
+      serve_media_tracks_test.go:1322: room A server publisher peer=PeerConnection-1796827709674200000 source SSRC=2768426806; room B server publisher peer=PeerConnection-1796827709684515000 source SSRC=1905212152
+      serve_media_tracks_test.go:1327: publisher RTCP received PLI/FIR: peer=PeerConnection-1796827709674200000 SSRC=2768426806 negotiated=[a=rtcp-fb:96 ccm fir a=rtcp-fb:96 nack pli] writer results=[{peerID:PeerConnection-1796827709674200000 packets:[{typeName:PLI senderSSRC:1562535556 mediaSSRC:2768426806 firSSRCs:[] nackPairs:[]}] bytes:32 err:} {peerID:PeerConnection-1796827709674200000 packets:[{typeName:FIR senderSSRC:1562535556 mediaSSRC:0 firSSRCs:[2768426806] nackPairs:[]}] bytes:40 err:}]
+      serve_media_tracks_test.go:1343: publisher RTCP received PLI/FIR: peer=PeerConnection-1796827709684515000 SSRC=1905212152 negotiated=[a=rtcp-fb:96 ccm fir a=rtcp-fb:96 nack pli] writer results=[{peerID:PeerConnection-1796827709684515000 packets:[{typeName:PLI senderSSRC:2479662584 mediaSSRC:1905212152 firSSRCs:[] nackPairs:[]} {typeName:FIR senderSSRC:2479662584 mediaSSRC:0 firSSRCs:[1905212152] nackPairs:[]}] bytes:52 err:}]
+  2026/12/09 20:33:31 sfuRouter error: read publisher track video-0 RTP: EOF
+  --- PASS: TestBrowserServeCrossRoomRTPAndRTCPFeedbackIsolation (1.69s)
+  PASS
+  ok github.com/kn33r0s3/hami-media 2.302s
+  ```
+- **Not run:** Full Go suite, race suite, browser E2E, remote-network tests, capacity/benchmark runs. No production code changed; no production fix or fail-before/pass-after defect record applies.
+- **Decision:** Cross-room RTP and RTCP feedback isolation now has passing local browser-serving loopback evidence. T01 remains OPEN: browser-serve concurrent room churn/5-room evidence, integrated shutdown worker/goroutine drain, and remote media/network behavior remain unproven. V1 is unchanged; do not advance to T02.
+- **Files changed in this continuation:** `serve_media_tracks_test.go`, `docs/MASTER-TRACK.md`, the incremental test inventory and pin-status note in `docs/current-code-architecture-atlas/README.md` and `10-go-test-inventory-part-2.md`, this log, and generated `docs/source-manifest.json`. The pre-existing `production_signaling_test.go` helper changes remain preserved. No source production behavior changed.
+- **Commit:** None. No push.
+
+## 2026-12-09 — T01 browser cross-room feedback investigation
+
+- **Task:** Verify cross-room RTP and RTCP feedback isolation through the actual browser-facing `serve` handlers. Do not start T02 or close T01.
+- **Track and order:** T01 — SFU correctness, room isolation, and forwarding core; order 2/11.
+- **Scope clause:** “no cross-room packet, presence, or feedback leakage”; T01 also requires browser `serve` proof separately from proof-server behavior.
+- **Task anchor:** Existing owners are `serve.go` publisher/viewer and leave handlers, `room_runtime.go` per-room runtime acquisition/deletion, and `main.go` router registration, `forwardFeedback`, `translateFeedback`, NACK routing, upstream feedback writer, and cleanup. These paths are production-wired. Existing local router/proof tests did not establish browser-path cross-room feedback delivery. Acceptance evidence is a two-room local Pion test through `/publisher`, `/viewer`, `/publisher/leave`, `/viewer/leave`, and the authenticated admin room routes.
+- **Continuation anchor (recorded before instrumentation):** T01, order 2/11; scope clause: “no cross-room packet, presence, or feedback leakage.” Existing owners remain `main.go:forwardFeedback`, `translateFeedback`, `upstreamFeedbackWriter`, and `writeUpstreamBatch`, plus `serve.go` browser signaling and `room_runtime.go` room-local API ownership. The behavior is production-wired; end-to-end feedback delivery is partially evidenced, with local browser `/publisher` and `/viewer` paths reaching the router but PLI/FIR delivery unresolved. Acceptance evidence is a test-only Pion RTCP writer observer that records packet type, sender/media SSRC or FIR target, underlying byte count/error, and the publisher's negotiated RTCP feedback, followed by the same focused test with a five-minute timeout. No production change is authorized absent a defect isolated at that boundary.
+- **Repository state:** `main` at expected HEAD `3c7a53f204e6bc901d213fb3353a3bd445d7fcfa`, six commits ahead of `origin/main`; two in-scope test files were already modified by the unfinished investigation at task start. No user changes were overwritten. No push.
+- **Result (TEST):** `TestBrowserServeCrossRoomRTPAndRTCPFeedbackIsolation` exercised the production browser mux with two rooms, identical publisher/viewer/subscriber/track IDs, and distinct RTP payload markers. Both viewers reached the room-local media assertions with distinct SSRCs. The room-A viewer's PLI/FIR reached the room-A router and the router counters recorded one received and one forwarded for each. The corresponding publisher-side Pion RTCP reader did not observe either packet within the bounded wait, although the router reported the upstream write as successful. The test therefore fails at PLI/FIR delivery and does not reach the cross-room feedback-negative assertions, leave/delete assertions, or room-B post-delete checks. No production fix was made because the exact loss point is not yet isolated.
+- **Focused command:** `go test -run '^TestBrowserServeCrossRoomRTPAndRTCPFeedbackIsolation$' -count=1 -timeout=5m .` — exit 1. Preserved output: `/tmp/hami-t01-cross-room-feedback-20261209.log`; SHA-256 `3ab345f9e0db409cb80f3ee8cb051af79c4bb77fb53de229335dfcb33bb293e6`. Last output:
+  ```
+  hami SFU egress shards: count=0
+  hami SFU egress shards: count=0
+  2026/12/09 20:17:20 OnTrack publisher=same-publisher kind=video id=video-0 streamID=same-publisher
+  2026/12/09 20:17:20 OnTrack publisher=same-publisher kind=video id=video-0 streamID=same-publisher
+  2026/12/09 20:17:23 sfuRouter error: read publisher track video-0 RTP: EOF
+  --- FAIL: TestBrowserServeCrossRoomRTPAndRTCPFeedbackIsolation (3.68s)
+      serve_media_tracks_test.go:1196: publisher did not receive PLI/FIR: PLI=false FIR=false SSRC=3062236508 subscription={NACKReceived:1 NACKRetransmitted:0 NACKForwarded:1 NACKDuplicatesSkipped:0 NACKSequencesCapped:0 NACKEnqueued:1 NACKDroppedQueueFull:0 NACKDroppedStale:0 NACKQueueDepth:0 PLIForwarded:1 FIRForwarded:1 PLIReceived:1 FIRReceived:1 REMBReceived:0 BandwidthEstimateKbps:0 SelectedRID: RIDSwitches:0}
+  FAIL
+  FAIL github.com/kn33r0s3/hami-media 3.963s
+  FAIL
+  ```
+- **Integrity checks:** `gofmt -l .` and `git diff --check` — exit 0, no output; `go vet ./...` and `go build ./...` — exit 0, no diagnostics; `python3 scripts/leak-scan.py .` — exit 0, 307 files and 0 leaks; `python3 scripts/source-manifest.py` and `python3 scripts/source-manifest.py --check` — exit 0, manifest PASS.
+- **Not run:** Full Go suite, race tests, browser E2E, room-A leave/delete/post-delete checks (blocked by the earlier feedback assertion), remote-network tests, and capacity/benchmark runs. No production behavior changed.
+- **Decision:** Cross-room feedback isolation is **INCOMPLETE**; the PLI/FIR discrepancy is **FAILED / unresolved**, not a pass. T01 remains OPEN. The next bounded investigation must isolate why `writeUpstreamBatch`'s successful Pion write is not observed at the matching publisher peer; do not infer cross-room safety from router counters. No T02 work.
+- **Files changed:** `production_signaling_test.go`, `serve_media_tracks_test.go`, this session log, and generated `docs/source-manifest.json`.
+- **Commit:** None. No push.
+
 ## 2026-12-09 — T01 forwarding-core evidence audit
 
 - **Task:** Audit T01's six forwarding-core exit requirements at the existing owners. Do not start T02, add features, or push.

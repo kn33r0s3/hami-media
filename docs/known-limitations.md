@@ -148,7 +148,7 @@ runners. They are sandbox failures, not code failures.
   0.415–0.965 ms with two shards. The older healthy-viewer attribution was not
   reproduced. Egress sharding remains disabled by default. This synthetic
   loopback result is not a WAN or browser measurement.
-- **Multi-room verification is incomplete.** The server now has a room
+- **Multi-room capacity and remote verification remain incomplete.** The server now has a room
   registry and distinct per-room media runtimes, allocated lazily on first
   acquisition, room-scoped tokens, and
   process/per-room publisher and subscriber admission limits. An empty-room
@@ -189,12 +189,15 @@ runners. They are sandbox failures, not code failures.
   `test/multiroom_browser_results-2026-12-01T21-49-04-114Z.json`.
   That historical two-room run used base commit
   `a3a49565e2f3881eec0859edbd15def3fc482d5c` with uncommitted source changes.
-  No five-room browser result or failure artifact was found in the repository
-  or `/tmp`; the current browser multi-room churn path has not been run at this
-  checkpoint. The browser tests use generated media, not physical devices. Sustained,
-  production-signaling, and remote-network noisy-neighbor behavior remain
-  unverified. The short queue-pressure test does not measure CPU utilization,
-  process RSS, throughput, or matched old-vs-new performance. The current
+  The current T01 loopback evidence now includes
+  `TestBrowserServeConcurrentFiveRoomChurn`,
+  `TestBrowserServeCrossRoomRTPAndRTCPFeedbackIsolation`, and
+  `TestBrowserServeShutdownDrainsActiveRooms`; results are recorded in
+  `docs/session-log.md`. These browser-serving tests use generated local Pion
+  media, not physical devices. Sustained, public-network, and remote
+  noisy-neighbor behavior remain unverified. The short queue-pressure test
+  does not measure CPU utilization, process RSS, throughput, or matched
+  old-vs-new performance. The current
   local test also created 5,000 empty room identities concurrently, verified
   lookup, per-room participant isolation, stats snapshots, concurrent deletion,
   and identity reuse, and confirmed that neither creation nor stats snapshots
