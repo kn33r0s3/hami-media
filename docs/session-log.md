@@ -1,5 +1,16 @@
 # Session log
 
+## 2026-12-09 — T02 reconnect checkpoint and sync
+
+- **Task:** Commit the reviewed opt-in HamiClient reconnect implementation and prepare the main-only fast-forward sync to GitHub. Keep T02 OPEN; natural network recovery is not proven.
+- **Track and order:** T02 — Session lifecycle, signaling, reconnect, and recovery; order 3/11.
+- **Scope clause:** “explicit leave vs unexpected loss; PeerConnection state; idempotent server cleanup; grace policy; ICE restart/rejoin; bounded backoff/jitter; safe renegotiation; preserve local tracks and identity; stale-callback suppression; concurrent-retry suppression; token refresh/expiry; publisher/viewer recovery; server restart behavior.”
+- **Existing owners:** `sdk/web/hami.js` HamiClient publisher/viewer lifecycle; `serve.go` production browser publisher/viewer handlers; existing SDK tests and `test/browser_e2e.mjs`. Runtime mode: production browser `-mode serve`.
+- **Current classification:** Partial, production-wired opt-in publisher/viewer terminal rejoin through the existing HamiClient; TEST / local loopback manual browser evidence. Natural interruption, token refresh/expiry, server restart, automated browser E2E, and remote recovery remain unverified.
+- **Commit:** `9191b1a477b9ca34affff98ee323f69a8ae7bfd9` (`T02 (3/11): add opt-in HamiClient reconnect`). The commit contains the 15 reviewed tracked paths and includes the fail-before/pass-after evidence references. T02 remains OPEN.
+- **Validation (all exit 0):** `node --test sdk/web/hami.test.js sdk/web/livestate.test.js sdk/web/hami-direct.test.js sdk/web/peertree.test.js sdk/web/index.test.js` — 54 passed, 0 failed; last output `ℹ tests 54`, `ℹ pass 54`, `ℹ fail 0`, `ℹ duration_ms 126.791667`. `node --check sdk/web/hami.js && node --check test/browser_e2e.mjs` — no diagnostics. `go vet ./...` and `go build ./...` — no diagnostics. `gofmt -l .` — empty. `go test ./... -count=1 -timeout=5m` — final output `ok github.com/kn33r0s3/hami-media 214.504s`, `internal/hamicore 17.219s`, `internal/livestate 1.909s`, `outputs 0.800s`; command exit 0. `go test -race ./... -count=1 -timeout=5m` — final output `ok github.com/kn33r0s3/hami-media 218.338s`, `internal/hamicore 20.293s`, `internal/livestate 2.745s`, `outputs 1.614s`; command exit 0. `python3 scripts/leak-scan.py .` — `leak scan: 307 files, 0 leak(s)`. `python3 scripts/source-manifest.py` and `python3 scripts/source-manifest.py --check` — pass. `git diff --cached --check` — pass before commit. The automated browser E2E and natural-disconnection test were not run.
+- **Sync state:** Before commit, fetched `origin/main` was exactly `7da95d001817f3ebdcafcc922a55a74d6eff9539`; commit `9191b1a` is one fast-forward ahead. Push is pending a final exact-SHA check. No force push, branch creation, or T02 closure.
+
 ## 2026-12-09 — T02 natural-disconnection investigation blocked
 
 - **Task:** Determine whether the attached browser client can recover from a natural temporary WebRTC network interruption without manually dispatching an ICE event. Preserve all existing T02 edits.
