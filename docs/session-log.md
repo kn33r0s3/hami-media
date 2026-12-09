@@ -22,7 +22,7 @@
 - **Not run:** Full Go suite, repository-wide race suite, browser E2E, five-room production/browser experiment, remote-network tests, and capacity/benchmark runs. No Go source changed, so vet/build were not rerun. No new defect was confirmed; no fail-before record or code fix applies.
 - **Decision:** T01 remains OPEN. Missing evidence is current browser-serve multi-room churn, explicit cross-room RTCP/feedback isolation, and integrated shutdown proving all owned workers/goroutines have exited. The historical two-room browser pass and proof/local Pion tests do not close those gates. V1 remains complete; do not advance to T02.
 - **Files changed:** `docs/known-limitations.md`, `docs/MASTER-TRACK.md`, `docs/session-log.md`, and generated `docs/source-manifest.json`.
-- **Commit:** pending local evidence-record commit; no push.
+- **Evidence commit:** `1da9d57f9ceeaafe15f0e43f29d5d20c76a8cf43` (`T01 (2/11): audit forwarding-core evidence`); no push.
 
 ## 2026-12-09 — V1 alternative-route audit and close
 

@@ -94,7 +94,7 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 
 **Exit:** concurrent room churn is correct; every exit path cleans endpoints and releases admission; one slow viewer cannot stall a healthy viewer; no cross-room tracks/RTCP; shutdown leaves no orphan tracks, queues, peers, or goroutines; normal forwarding remains compressed RTP without mandatory decode/transcode/mix. Test proof-server and browser serve paths separately where both exist.
 
-**Today:** substantial implementation and local Pion/browser/concurrency tests exist. Sustained public-network multi-room noisy-neighbour behavior and production-safe limits are not certified.
+**Today:** selected room/router lifecycle cases, local slow-viewer isolation, and compressed-RTP forwarding are unit/local tested. T01 remains OPEN: current browser-serve room churn/5-room evidence, explicit cross-room RTCP/feedback isolation, and integrated shutdown worker/goroutine drain are unproven. The 9 Dec 2026 evidence audit is recorded at commit `1da9d57f9ceeaafe15f0e43f29d5d20c76a8cf43` in [session-log.md](./session-log.md). Sustained public-network multi-room behavior and production-safe limits are not certified.
 
 ### T02 — Session lifecycle, signaling, reconnect, and recovery
 
