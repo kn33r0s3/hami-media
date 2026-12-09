@@ -316,11 +316,17 @@ commands, exit codes, and evidence artifacts when work is performed.
    stopped before the root package completed. After changing that test to
    deterministic injected p99 measurements and retaining a separate timing
    integration test, the focused race-20 test and root-package race test
-   passed. The repository-wide race-20 gate has not passed and has not been
-   rerun; V1 remains open. The test correction and current evidence are
-   recorded in local commit `b901365`. See
+   passed. The same incomplete run also exposed
+   `TestHeapBudgetMonitorCancelsProofWhenLimitIsReached` observing a nil
+   context error because the monitor published its budget error before calling
+   cancel. A deterministic failing regression reproduced that ordering; the
+   monitor now cancels before publishing the error. The focused race-20 test,
+   root-package race test, vet, and build passed. This fix is local commit
+   `f5a0029`; the earlier CPU-stall test correction is local commit `b901365`.
+   The repository-wide race-20 gate remains incomplete and was not rerun, so
+   V1 remains open and V2 is not authorized. See
    `docs/fail-before-pass-after-register.md` and the 9 Dec 2026 session-log
-   entry.
+   entries.
 2. **V2 — Exclude build binaries from the source manifest** — parent track:
    T00. **Evidence: RAN (as supplied; independently verify).** Ensure
    `/hami-core` and `*.test` build artifacts are ignored, ELF and Mach-O
