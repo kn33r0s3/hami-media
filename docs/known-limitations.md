@@ -86,6 +86,20 @@ Command output and SHA-256 values are in the 10 Dec T02 entry in
 `docs/session-log.md`. The remote-device/separate-network, NAT/TURN, and full
 browser-matrix gates remain open.
 
+### Local-main T02 regression audit (10 Dec 2026)
+
+The local SDK suite now passes 64 tests, including a focused fake-peer
+regression that invokes stale terminal callbacks on replaced publisher and
+viewer peers and confirms no extra peer or signaling request is created.
+Focused production-serving lifecycle/token/cleanup Go tests and their race
+run passed; the real-browser UDP impairment, token refresh, and server restart
+tests skipped because this Mac has no Chromium executable and the current
+GitHub CLI token cannot access Codespaces. The earlier same-host Chromium
+results remain valid only at their recorded loopback scope. No browser matrix
+or remote-device/network evidence is added by this local audit. See the
+local-main T02 entry in `docs/session-log.md` for exact commands, skips, and
+log hashes.
+
 ### Second-device / separate-network gate — BLOCKED (9 Dec 2026)
 
 The T02 remote recovery gate cannot be run from the existing Codespaces
