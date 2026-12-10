@@ -1,5 +1,20 @@
 # Session log
 
+## 2026-12-10 — T00–T10 full execution pass (macOS arm64 + Chromium 148 + TURN TCP/TLS)
+
+- **Task:** Execute all locally achievable engineering, real-browser, TURN, media, and release-check gates across `T00 → T10` on `main`, and record exact PASS / FAIL / BLOCKED_EXTERNAL status without fabricating any external gate.
+- **Tracks and order:**
+  - `T00` (1/11): Verified clean `main` at `ce9ce8a56e5b4102ca4325371b73099ac0ec9af3`, `go vet ./...`, source manifest, and leak scan.
+  - `T02` (3/11): Ran real Chromium (`Google Chrome for Testing` 148 via cached Playwright `chromium-1248`) on macOS arm64. Fixed `test/browser_e2e.mjs` background-tab throttling flags (`--disable-background-timer-throttling`, `--disable-renderer-backgrounding`, `--disable-backgrounding-occluded-windows`), `cdp1..cdp6` initialization wait, `ws.onclose` pending-callback rejection, and CDP timeout diagnostics.
+    - **PASS:** `test/browser_e2e.mjs` full S4–S14 suite (multi-room isolation, mute/unmute, screen share, chat, admission rejection, leave/state machine) and `TestBrowserServeTokenRefreshReconnect` (9.26s).
+    - **FAIL (macOS Chromium 148):** `TestBrowserServeServerRestartRecovery`, `TestBrowserServeTerminalFailureReconnect`, and `TestBrowserServeUDPImpairmentReconnect` timed out in `CDP Runtime.evaluate` after 15s on `publisher.cdp` following ICE disconnection/server restart (historical Linux Chromium passes remain recorded separately).
+  - `T03` (4/11): Exposed optional TCP (`HAMI_SFU_TURN_TCP_LISTEN`) and TLS (`HAMI_SFU_TURN_TLS_LISTEN`, `HAMI_SFU_TURN_TLS_CERT_FILE`, `HAMI_SFU_TURN_TLS_KEY_FILE`) listeners in `turn.go` (`startSFUTURNServerWithListeners`, `runTURNServer`, reusing `signalingTLSConfig` TLS 1.2+). Added `TestSFUTURNTCPCarriesMedia` (`turn:<addr>?transport=tcp`, `ICETransportPolicyRelay`) in `turn_test.go`. Both `TestSFUTURNRelayCarriesMedia` (UDP, 33 frames / 66 packets, 6.07s) and `TestSFUTURNTCPCarriesMedia` (TCP, 33 frames / 66 packets, 6.07s) **PASS**.
+  - `T04` (5/11): Focused media quality, H.264 multi-slice, encoded H.264/Opus passthrough, slow-viewer isolation (`p99 <= 856.5µs`, 0% healthy-viewer drops), NACK profile, PLI cooldown, and slow-viewer cleanup tests **PASS** (7.096s).
+  - `T05` (6/11): `TestCapacity*`, `TestRoomManagerStores5000LazyRoomIdentities`, and `TestRoomRuntimeScaleThrough100Rooms` **PASS** (0.474s). Full M5 capacity rerun remains **BLOCKED_EXTERNAL** by host swap (`5019.50M` used > 512 MiB limit); 1,024 low-end PC and 10+5,000 `serve` load remain **BLOCKED_EXTERNAL** on target hardware.
+  - `T06` (7/11): `npm pack --dry-run` (19 files, 64.4 kB tarball) and 65/65 SDK tests **PASS**.
+  - `T07` (8/11): `scripts/release-check.sh` **PASS** (`RELEASE CHECK: ALL GATES PASS`). `govulncheck` unavailable (`BLOCKED_EXTERNAL`); external pen test (`8.11`) remains **BLOCKED_EXTERNAL**.
+  - `T08–T10` (9/11–11/11): T08 remains in-process prototype only (**BLOCKED_EXTERNAL** for multi-host durable state & cross-host media); T09 remains **BLOCKED_EXTERNAL** on owner preregistration amendment + second Linux/amd64 host; T10 remains isolated downstream prototype.
+
 ## 2026-12-10 — T02–T05 local reliability and defect-remediation pass
 
 - **Task:** Reproduce and fix confirmed local defects in `serve` mode and `HamiClient` in strict `T02 → T03 → T04 → T05` order, each with a fail-before regression test.

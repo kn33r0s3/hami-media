@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/turn/v5"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -238,6 +239,46 @@ func testSFUTURNServer(t *testing.T, realm string) (*sfuTURNServer, string, stri
 // the nominated pair on both client PeerConnections is a relay pair,
 // and H.264 frames flow publisher -> router -> viewer.
 func TestSFUTURNRelayCarriesMedia(t *testing.T) {
+	turnServer, username, password := testSFUTURNServer(t, "hami-test")
+	relayConfig := sfuTURNICEConfiguration(sfuTURNConfig{
+		URL:      turnServer.URL(),
+		Username: username,
+		Password: password,
+		Realm:    "hami-test",
+	}, true)
+	t.Logf("part3 TURN server: url=%s realm=hami-test", turnServer.URL())
+	verifySFUTURNRelayMedia(t, relayConfig)
+}
+
+func TestSFUTURNTCPCarriesMedia(t *testing.T) {
+	password := "turn-tcp-secret-password"
+	username := "turn-tcp-user"
+	turnServer, err := startSFUTURNServerWithListeners(
+		"", "127.0.0.1:0", "", nil, "hami-test", nil,
+		func(ra *turn.RequestAttributes) (string, []byte, bool) {
+			if ra.Username != username {
+				return "", nil, false
+			}
+			return ra.Username, turn.GenerateAuthKey(ra.Username, ra.Realm, password), true
+		},
+	)
+	if err != nil {
+		t.Fatalf("startSFUTURNServerWithListeners TCP: %v", err)
+	}
+	defer func() { _ = turnServer.Close() }()
+	tcpURL := "turn:" + turnServer.tcpAddr.String() + "?transport=tcp"
+	relayConfig := sfuTURNICEConfiguration(sfuTURNConfig{
+		URL:      tcpURL,
+		Username: username,
+		Password: password,
+		Realm:    "hami-test",
+	}, true)
+	t.Logf("part3 TURN TCP server: url=%s realm=hami-test", tcpURL)
+	verifySFUTURNRelayMedia(t, relayConfig)
+}
+
+func verifySFUTURNRelayMedia(t *testing.T, relayConfig webrtc.Configuration) {
+	t.Helper()
 	fixture, err := base64.StdEncoding.DecodeString(testH264AccessUnit)
 	if err != nil {
 		t.Fatal(err)
@@ -249,15 +290,6 @@ func TestSFUTURNRelayCarriesMedia(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-
-	turnServer, username, password := testSFUTURNServer(t, "hami-test")
-	relayConfig := sfuTURNICEConfiguration(sfuTURNConfig{
-		URL:      turnServer.URL(),
-		Username: username,
-		Password: password,
-		Realm:    "hami-test",
-	}, true)
-	t.Logf("part3 TURN server: url=%s realm=hami-test", turnServer.URL())
 
 	// Router side: loopback API + mux, as in the other SFU proofs.
 	routerSettings, routerMux, err := loopbackSettings(true, 0)

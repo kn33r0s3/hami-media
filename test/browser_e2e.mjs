@@ -187,6 +187,9 @@ async function main() {
     '--headless=new',
     '--no-sandbox',
     '--disable-gpu',
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows',
     '--use-fake-device-for-media-stream',
     '--use-fake-ui-for-media-stream',
     '--remote-debugging-address=127.0.0.1',
@@ -238,7 +241,8 @@ async function main() {
           const timeout = setTimeout(() => {
             if (!callbacks.has(id)) return;
             callbacks.delete(id);
-            rej(new Error(`CDP ${method} timed out after 15 seconds`));
+            const detail = params && params.expression ? ` (${String(params.expression).replace(/\s+/g, ' ').slice(0, 80)})` : '';
+            rej(new Error(`CDP ${method} timed out after 15 seconds${detail}`));
           }, 15000);
           callbacks.set(id, (result, err) => {
             clearTimeout(timeout);
@@ -250,6 +254,7 @@ async function main() {
       };
 
       const evalScript = async (expression) => {
+        try { await send('Page.bringToFront'); } catch {}
         const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
         if (res.exceptionDetails) {
           throw new Error(JSON.stringify(res.exceptionDetails));
@@ -257,6 +262,12 @@ async function main() {
         return res.result ? res.result.value : undefined;
       };
 
+      ws.onclose = (ev) => {
+        for (const [id, cb] of callbacks.entries()) {
+          callbacks.delete(id);
+          cb(null, new Error(`CDP websocket closed (code=${ev.code} reason=${ev.reason || 'none'})`));
+        }
+      };
       ws.onopen = () => {
         const session = {
           send,
@@ -290,6 +301,16 @@ async function main() {
   const cdp5 = await createCDPSession(t5.webSocketDebuggerUrl);
   const t6 = await cdpFetch('/json/new?http://127.0.0.1:' + SERVER_PORT + '/examples/streamer.html', 'PUT');
   const cdp6 = await createCDPSession(t6.webSocketDebuggerUrl);
+
+  for (const [label, tabCdp] of [['streamer-1', cdp1], ['viewer-1', cdp2], ['streamer-2', cdp3], ['streamer-3', cdp4], ['viewer-2', cdp5], ['streamer-4', cdp6]]) {
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      try {
+        if (await tabCdp.evalScript(`document.readyState === 'complete' && typeof $ === 'function'`)) break;
+      } catch {}
+      await new Promise(r => setTimeout(r, 100));
+    }
+  }
 
   console.log("Tabs opened. Running test scenarios...");
   const productionViewers = [{ room: 'demo', participantID: 'viewer-1', cdp: cdp2 }];

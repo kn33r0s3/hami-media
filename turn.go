@@ -44,6 +44,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log"
@@ -82,13 +83,17 @@ const (
 )
 
 type sfuTURNConfig struct {
-	URL        string
-	Username   string
-	Password   string
-	Realm      string
-	RESTSecret string
-	ListenAddr string
-	RelayIP    net.IP
+	URL           string
+	Username      string
+	Password      string
+	Realm         string
+	RESTSecret    string
+	ListenAddr    string
+	TCPListenAddr string
+	TLSListenAddr string
+	TLSCertFile   string
+	TLSKeyFile    string
+	RelayIP       net.IP
 }
 
 // loadSFUTURNRESTSecret returns the optional TURN REST shared secret. The
@@ -154,9 +159,16 @@ func loadSFUTURNPassword() (string, error) {
 // can run without TURN. The URL and realm always have defaults.
 func sfuTURNConfigFromEnv() (sfuTURNConfig, bool, error) {
 	config := sfuTURNConfig{
-		URL:        strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_URL")),
-		Realm:      strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_REALM")),
-		ListenAddr: strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_LISTEN")),
+		URL:           strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_URL")),
+		Realm:         strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_REALM")),
+		ListenAddr:    strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_LISTEN")),
+		TCPListenAddr: strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_TCP_LISTEN")),
+		TLSListenAddr: strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_TLS_LISTEN")),
+		TLSCertFile:   strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_TLS_CERT_FILE")),
+		TLSKeyFile:    strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_TLS_KEY_FILE")),
+	}
+	if config.TLSListenAddr != "" && (config.TLSCertFile == "" || config.TLSKeyFile == "") {
+		return config, false, errors.New("HAMI_SFU_TURN_TLS_LISTEN requires HAMI_SFU_TURN_TLS_CERT_FILE and HAMI_SFU_TURN_TLS_KEY_FILE")
 	}
 	if config.URL == "" {
 		config.URL = sfuTURNDefaultURL
@@ -228,10 +240,12 @@ func sfuTURNICEConfiguration(config sfuTURNConfig, relayOnly bool) webrtc.Config
 
 // sfuTURNServer is a running pion/turn server.
 type sfuTURNServer struct {
-	server *turn.Server
-	conn   net.PacketConn
-	addr   net.Addr
-	realm  string
+	server  *turn.Server
+	conn    net.PacketConn
+	addr    net.Addr
+	tcpAddr net.Addr
+	tlsAddr net.Addr
+	realm   string
 }
 
 // startSFUTURNServer starts a UDP TURN server on addr (use
@@ -280,46 +294,148 @@ func sfuTURNAllocationEventHandler(logger *log.Logger) turn.EventHandler {
 // startSFUTURNServerWithAuth starts a TURN server with the supplied auth
 // handler and logs allocation lifecycle events without credentials.
 func startSFUTURNServerWithAuth(addr, realm string, relayIP net.IP, authHandler turn.AuthHandler) (*sfuTURNServer, error) {
+	return startSFUTURNServerWithListeners(addr, "", "", nil, realm, relayIP, authHandler)
+}
+
+func startSFUTURNServerWithListeners(
+	udpAddr, tcpAddr, tlsAddr string,
+	tlsConfig *tls.Config,
+	realm string,
+	relayIP net.IP,
+	authHandler turn.AuthHandler,
+) (*sfuTURNServer, error) {
 	if realm == "" {
 		return nil, errors.New("TURN realm is required")
 	}
 	if authHandler == nil {
 		return nil, errors.New("TURN auth handler is required")
 	}
-	conn, err := net.ListenPacket("udp", addr)
-	if err != nil {
-		return nil, fmt.Errorf("listen TURN UDP %s: %w", addr, err)
+	if udpAddr == "" && tcpAddr == "" && tlsAddr == "" {
+		return nil, errors.New("at least one TURN listener address is required")
 	}
-	listenAddr, ok := conn.LocalAddr().(*net.UDPAddr)
-	if !ok {
-		_ = conn.Close()
-		return nil, fmt.Errorf("TURN listen address %s is not UDP", conn.LocalAddr())
-	}
-	if relayIP == nil {
-		relayIP = listenAddr.IP
-		if relayIP == nil || relayIP.IsUnspecified() {
-			relayIP = net.ParseIP("127.0.0.1")
+	var (
+		conn       net.PacketConn
+		tcpLn      net.Listener
+		tlsLn      net.Listener
+		primary    net.Addr
+		tcpOutAddr net.Addr
+		tlsOutAddr net.Addr
+		err        error
+	)
+	closeListeners := func() {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if tcpLn != nil {
+			_ = tcpLn.Close()
+		}
+		if tlsLn != nil {
+			_ = tlsLn.Close()
 		}
 	}
+	if udpAddr != "" {
+		conn, err = net.ListenPacket("udp", udpAddr)
+		if err != nil {
+			return nil, fmt.Errorf("listen TURN UDP %s: %w", udpAddr, err)
+		}
+		listenAddr, ok := conn.LocalAddr().(*net.UDPAddr)
+		if !ok {
+			closeListeners()
+			return nil, fmt.Errorf("TURN listen address %s is not UDP", conn.LocalAddr())
+		}
+		primary = conn.LocalAddr()
+		if relayIP == nil {
+			relayIP = listenAddr.IP
+		}
+	}
+	if tcpAddr != "" {
+		tcpLn, err = net.Listen("tcp", tcpAddr)
+		if err != nil {
+			closeListeners()
+			return nil, fmt.Errorf("listen TURN TCP %s: %w", tcpAddr, err)
+		}
+		tcpOutAddr = tcpLn.Addr()
+		if primary == nil {
+			primary = tcpOutAddr
+		}
+		if relayIP == nil {
+			if tcpA, ok := tcpOutAddr.(*net.TCPAddr); ok {
+				relayIP = tcpA.IP
+			}
+		}
+	}
+	if tlsAddr != "" {
+		if tlsConfig == nil {
+			closeListeners()
+			return nil, errors.New("TURN over TLS needs a TLS config with a certificate")
+		}
+		cfg := tlsConfig.Clone()
+		if cfg.MinVersion < tls.VersionTLS12 {
+			cfg.MinVersion = tls.VersionTLS12
+		}
+		tlsLn, err = tls.Listen("tcp", tlsAddr, cfg)
+		if err != nil {
+			closeListeners()
+			return nil, fmt.Errorf("listen TURN TLS %s: %w", tlsAddr, err)
+		}
+		tlsOutAddr = tlsLn.Addr()
+		if primary == nil {
+			primary = tlsOutAddr
+		}
+		if relayIP == nil {
+			if tlsA, ok := tlsOutAddr.(*net.TCPAddr); ok {
+				relayIP = tlsA.IP
+			}
+		}
+	}
+	if relayIP == nil || relayIP.IsUnspecified() {
+		relayIP = net.ParseIP("127.0.0.1")
+	}
+	relayGen := &turn.RelayAddressGeneratorPortRange{
+		RelayAddress: relayIP,
+		Address:      "0.0.0.0",
+		MinPort:      sfuTURNRelayMinPort,
+		MaxPort:      sfuTURNRelayMaxPort,
+	}
+	var packetConfigs []turn.PacketConnConfig
+	if conn != nil {
+		packetConfigs = append(packetConfigs, turn.PacketConnConfig{
+			PacketConn:            conn,
+			RelayAddressGenerator: relayGen,
+		})
+	}
+	var listenerConfigs []turn.ListenerConfig
+	if tcpLn != nil {
+		listenerConfigs = append(listenerConfigs, turn.ListenerConfig{
+			Listener:              tcpLn,
+			RelayAddressGenerator: relayGen,
+		})
+	}
+	if tlsLn != nil {
+		listenerConfigs = append(listenerConfigs, turn.ListenerConfig{
+			Listener:              tlsLn,
+			RelayAddressGenerator: relayGen,
+		})
+	}
 	server, err := turn.NewServer(turn.ServerConfig{
-		Realm:        realm,
-		AuthHandler:  authHandler,
-		EventHandler: sfuTURNAllocationEventHandler(nil),
-		PacketConnConfigs: []turn.PacketConnConfig{{
-			PacketConn: conn,
-			RelayAddressGenerator: &turn.RelayAddressGeneratorPortRange{
-				RelayAddress: relayIP,
-				Address:      "0.0.0.0",
-				MinPort:      sfuTURNRelayMinPort,
-				MaxPort:      sfuTURNRelayMaxPort,
-			},
-		}},
+		Realm:             realm,
+		AuthHandler:       authHandler,
+		EventHandler:      sfuTURNAllocationEventHandler(nil),
+		PacketConnConfigs: packetConfigs,
+		ListenerConfigs:   listenerConfigs,
 	})
 	if err != nil {
-		_ = conn.Close()
+		closeListeners()
 		return nil, fmt.Errorf("start TURN server: %w", err)
 	}
-	return &sfuTURNServer{server: server, conn: conn, addr: conn.LocalAddr(), realm: realm}, nil
+	return &sfuTURNServer{
+		server:  server,
+		conn:    conn,
+		addr:    primary,
+		tcpAddr: tcpOutAddr,
+		tlsAddr: tlsOutAddr,
+		realm:   realm,
+	}, nil
 }
 
 // URL returns the turn: URL clients use for this server.
@@ -354,9 +470,25 @@ func runTURNServer(listenAddr string) (returnErr error) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	var tlsCfg *tls.Config
+	if config.TLSListenAddr != "" {
+		tlsCfg, err = signalingTLSConfig(config.TLSCertFile, config.TLSKeyFile)
+		if err != nil {
+			return fmt.Errorf("load TURN TLS config: %w", err)
+		}
+	}
 	var server *sfuTURNServer
 	if config.RESTSecret != "" {
-		server, err = startSFUTURNRESTServer(config.ListenAddr, config.Realm, config.RESTSecret, config.RelayIP)
+		if len(config.RESTSecret) < sfuTokenMinKeyBytes {
+			return fmt.Errorf("TURN REST shared secret is %d bytes, want at least %d", len(config.RESTSecret), sfuTokenMinKeyBytes)
+		}
+		if config.RelayIP == nil || !config.RelayIP.IsGlobalUnicast() || config.RelayIP.IsLoopback() {
+			return errors.New("TURN REST server requires an explicit routable HAMI_SFU_TURN_RELAY_IP")
+		}
+		server, err = startSFUTURNServerWithListeners(
+			config.ListenAddr, config.TCPListenAddr, config.TLSListenAddr, tlsCfg,
+			config.Realm, config.RelayIP, turn.LongTermTURNRESTAuthHandler(config.RESTSecret, nil),
+		)
 	} else {
 		if listenAddr == "" {
 			listenAddr = config.ListenAddr
@@ -364,7 +496,15 @@ func runTURNServer(listenAddr string) (returnErr error) {
 		if listenAddr == "" {
 			listenAddr = sfuTURNDefaultListen
 		}
-		server, err = startSFUTURNServer(listenAddr, config.Realm, map[string]string{config.Username: config.Password})
+		server, err = startSFUTURNServerWithListeners(
+			listenAddr, config.TCPListenAddr, config.TLSListenAddr, tlsCfg,
+			config.Realm, config.RelayIP, func(ra *turn.RequestAttributes) (string, []byte, bool) {
+				if ra.Username != config.Username {
+					return "", nil, false
+				}
+				return ra.Username, turn.GenerateAuthKey(ra.Username, ra.Realm, config.Password), true
+			},
+		)
 	}
 	if err != nil {
 		return err
