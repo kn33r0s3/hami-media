@@ -19,6 +19,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -264,6 +265,7 @@ func (s *layerSwitch) switchGapOK(gop time.Duration) bool {
 // All state is in-process and deterministic, so the 1 Mbps-cap test
 // (6.12) runs without a real encoder.
 type bitrateController struct {
+	mu      sync.Mutex
 	profile simulcastProfile
 	target  int // kbps currently allowed
 	// bucket accounting for the current second
@@ -278,6 +280,11 @@ func newBitrateController(p simulcastProfile, now time.Time) *bitrateController 
 // allow reports whether sending nBytes now stays within the target
 // for the current one-second window.
 func (b *bitrateController) allow(nBytes int64, now time.Time) bool {
+	if nBytes < 0 {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if now.Sub(b.windowStart) >= time.Second {
 		b.windowStart = now
 		b.bytesInWindow = 0
@@ -287,6 +294,11 @@ func (b *bitrateController) allow(nBytes int64, now time.Time) bool {
 
 // sent records bytes actually sent.
 func (b *bitrateController) sent(nBytes int64, now time.Time) {
+	if nBytes <= 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if now.Sub(b.windowStart) >= time.Second {
 		b.windowStart = now
 		b.bytesInWindow = 0
@@ -297,6 +309,8 @@ func (b *bitrateController) sent(nBytes int64, now time.Time) {
 // onCongestion reduces the target (multiplicative decrease, floored
 // at the profile minimum). Returns the new target.
 func (b *bitrateController) onCongestion() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.target = b.target * 4 / 5
 	if b.target < b.profile.MinKbps {
 		b.target = b.profile.MinKbps
@@ -306,6 +320,8 @@ func (b *bitrateController) onCongestion() int {
 
 // onCleanInterval recovers the target (additive increase, capped at max).
 func (b *bitrateController) onCleanInterval() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.target = b.target + b.profile.MaxKbps/20
 	if b.target > b.profile.MaxKbps {
 		b.target = b.profile.MaxKbps
@@ -314,4 +330,8 @@ func (b *bitrateController) onCleanInterval() int {
 }
 
 // targetKbps returns the current allowed bitrate.
-func (b *bitrateController) targetKbps() int { return b.target }
+func (b *bitrateController) targetKbps() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.target
+}

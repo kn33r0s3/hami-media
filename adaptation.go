@@ -146,7 +146,9 @@ func (t *simulcastTracker) recordPacket(key sfuTrackKey, seq uint16, isKeyframe 
 		return fmt.Errorf("simulcast layer %v is not registered", key)
 	}
 	st.Packets++
-	st.LastSeq = seq
+	if st.Packets == 1 || int16(seq-st.LastSeq) > 0 {
+		st.LastSeq = seq
+	}
 	st.LastSeen = now
 	if isKeyframe {
 		st.Keyframes++

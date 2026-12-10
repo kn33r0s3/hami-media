@@ -719,3 +719,47 @@
 - **Disposition:** Local T06 package entrypoint and TypeScript import checks pass. T06 remains PARTIAL: remote GitHub/registry install, a documented real supported-browser matrix, and browser publish/subscribe runs on those browsers remain open. Registry publication is not claimed. Hami Live remains deferred; no native SDK was added.
 - **Final validation:** `npm run test:types` exited 0 (log `/tmp/hami-t06-typescript-final-20261210.log`, SHA-256 `90fd5b678b7232456d5f4138d55b53e5834cacfe796e159c5760dd98014f9531`); the clean packed-consumer TypeScript check exited 0 (log `/tmp/hami-t06-clean-consumer-types-after-20261210.log`, SHA-256 `39b4e554e6f5b4029be76bfdd5301f36b563c63fa2707b547d44fcac8ec8d2a6`); `python3 scripts/test_source_manifest.py` exited 0 (3 tests; `/tmp/hami-t06-manifest-tests-20261210.log`, SHA-256 `89d79feb3f9f4d5bed17f078329c6f6a7f786ac18d354f60aad23051c243b39e`); `python3 scripts/source-manifest.py --check` exited 0 (`source manifest: PASS`; `/tmp/hami-t06-manifest-check-20261210.log`, SHA-256 `f363845d2b49b81f3a9bf5fe4aeb1efceb4c725c5485889d14b75efa0b52fe59`); `python3 scripts/leak-scan.py .` exited 0 (`310 files, 0 leak(s)`; `/tmp/hami-t06-leak-scan-20261210.log`, SHA-256 `374fe2a0d3f02ebcaabd8db05d43258f8e3c2bcf82b9e78597541fcc3c3b6dcb`); `git diff --check` exited 0. `npm pack --dry-run --json` exited 0 with 19 files, declaration included, and regression fixture excluded; JSON log `/tmp/hami-t06-package-dry-run-final-20261210.json`, SHA-256 `557a2b41621e6ae335aa37671c5c454d284d4eec799d64112c6a59c11da85c53`.
 - **CI/publication:** T06 evidence is committed locally as `9d17e0e3dcd8619736922c997ea59991bedc633b` on `main`. No CI run, push, or PR was performed. The atlas README and chapter continue to identify the atlas-wide source pin as stale rather than silently re-pinning the snapshot.
+
+## 2026-12-10 — T07 local operations and deployment validation
+
+- **Task:** Continue the fixed T00–T10 roadmap at T07, preserve concurrent dirty work, repair reproduced compile and deploy-document defects, and record only locally supported evidence.
+- **Track and order:** T07 — Security, operations, deployment, and supportability; 8/11.
+- **Scope clause:** “trust/role claims; secret loading/rotation; request size/rate; admin exposure; token leakage; TURN credential lifetime; TLS and UDP runbooks; metrics/readiness/alerts; logs; startup/shutdown; resource preflight; upgrade/rollback; vulnerability scans and release provenance.”
+- **Existing owners:** `auth.go`, `security.go`, `admin.go`, `limits.go`, `turn.go`, `serve.go`, `resources.go`, `observability.go`, `deploy/`, `scripts/vuln-scan.sh`, and the T07 operational docs.
+- **Classifications:** T07 local controls are production-wired or tested locally. Independent review, public deployment, SLO evidence, clean Linux installation, and `govulncheck` remain incomplete or blocked.
+- **Fail-before/pass-after:** A concurrent dirty worktree compile failure was reproduced with `undefined: sync` in `profiles.go`; adding the missing `sync` import passed the isolated viewer-limit test. A T07 deployment mismatch showed `0640` HMAC-key instructions while `readOwnerOnlySecretFile` rejects group/other-readable files; deploy docs now specify a `0600` service-owned key and private secret provisioning.
+- **Environment:** macOS arm64, Go 1.27.4, Node v26.8.1.
+- **Commands and outcomes:**
+  - `gofmt -l .` — exit 0 after formatting the existing changed Go files.
+  - Focused T07 normal and race tests — exit 0.
+  - `node --test ...` — exit 0, 65/65 tests passed.
+  - `go test ./... -count=1 -timeout=15m` — exit 0, 213.306 s.
+  - `go vet ./... && go build ./...` — exit 0.
+  - `go test -race ./... -count=1 -timeout=15m` — first run found one timing-sensitive `TestIsolationStalledPublisher` exceedance under race instrumentation; isolated `go test -race -run '^TestIsolationStalledPublisher$' -count=20` and normal count-20 repeats passed, and a full race retry passed in 221.929 s.
+  - `python3 scripts/leak-scan.py .` — exit 0, 310 files, 0 leaks.
+  - `git diff --check` — exit 0.
+  - `GO="$(command -v go)" sh scripts/vuln-scan.sh` — exit 2 because `govulncheck` is not installed; no vulnerability verdict is claimed.
+- **Changes:** Updated `deploy/README.md` with private `0600` key provisioning and upgrade/rollback procedure; updated `docs/operator.md` to distinguish browser `serve` `/health` from bearer-protected M7-H readiness; updated T07 track/limitations/fail-before evidence. No unrelated dirty behavior was reverted.
+- **Disposition:** T07 advances at local evidence scope but remains PARTIAL. External penetration review (`8.11`), real public deployment/SLO evidence, clean Linux host installation, and a successful `govulncheck` remain required.
+
+## 2026-12-10 — Delivery review and multi-track bug-fix reconciliation (T01, T02, T04, T05, T07)
+
+- **Task:** Reconcile pre-existing working-tree changes with deep-review fixes, verify all suites, and prepare a single coherent commit on `main`.
+- **Track classification (per-change, not a single track):**
+  - **T01 (2/11 — SFU correctness, room isolation, and forwarding core):** `serve.go` (`serveHandleViewer` early conflict/limit/admission check + rollback, `shutdownServeHTTP` closing rooms/SSE before HTTP shutdown, `onSlowViewerDrop` synchronization), `main.go` (`setOnSlowViewerDrop`, `sfuSubscription.mu` guard in `recordQueueFullDrop`, `handleNACK` layer-filter skip), `serve_media_tracks_test.go` (`TestBrowserServeShutdownWithActiveSSECompletesPromptly`, `TestServeSlowViewerDropReleasesViewerAndAdmission`, `TestServeViewerRejectsOverLimitBeforePeerConnection`).
+  - **T02 (3/11 — Session lifecycle, signaling, reconnect, and recovery):** `sdk/web/hami.js` & `sdk/web/hami.test.js` (pre-existing fix preserving SSE reconnect across `switchLayer`), `main.go` (pre-existing `sfuFeedbackDuplicateCooldown` for PLI/FIR), `serve_media_tracks_test.go` (`TestSubscriptionAllowsRepeatedPLIAfterCooldown`).
+  - **T04 (5/11 — Media correctness, loss recovery, quality, and adaptation):** `main.go` (`videoFrameAssembler.mergeLateSpan` unconditional init on `!lateActive` + `prevFinalized` when `!hasFinalizedTimestamp`), `assembler_test.go` (`TestVideoFrameAssemblerLateSpanHighBitTimestampAndSequence`), `outputs/packager.go` & `outputs/packager_test.go` (`Packager.Close` trailing-frame fix + `trun` sample flags + `math.Ceil` target duration), `latency.go` (`nil` guards on `captureClockState`), `profiles.go` (`sync.Mutex` + negative-byte guards on `bitrateController`), `adaptation.go` (`simulcastTracker.recordPacket` modular `int16` sequence ordering).
+  - **T05 (6/11 — Resource model and admission):** `serve.go` (`serveHandleViewer` pre-negotiation `subscriberLimitReached` + `admission.reserveSubscriber` check), `serve_media_tracks_test.go` (`TestServeViewerRejectsOverLimitBeforePeerConnection`).
+  - **T07 (8/11 — Security, operations, deployment, and supportability):** `observability.go` (`clusterDReadiness.failing()` snapshots deps before running `Check()` outside `r.mu`), `serve.go` (`/health` wired to `clusterDHealthStatus()`, `validateSDPSize` on `/publisher` and `/viewer`, `remoteClientIPFromRequest` trusted-proxy handling), `peer_signal.go` (`remoteClientIPFromRequest`), `serve_media_tracks_test.go` (`TestServeRejectsOversizedSDPOffer`, `TestServeTrustedProxyForwardedIPRateLimit`), `deploy/README.md`, `docs/operator.md`, `docs/MASTER-TRACK.md`, `docs/known-limitations.md`, `docs/fail-before-pass-after-register.md`, `CHANGELOG.md`.
+- **Environment:** macOS arm64, Go 1.27.4, Node v26.8.1.
+- **Commands and outcomes:**
+  - `gofmt -l` on changed Go files — exit 0 (0 unformatted files).
+  - `go vet ./... && go build ./...` — exit 0.
+  - `go test -count=1 -timeout 300s ./...` — exit 0 (`hami-media` 212.110 s, `internal/hamicore` 16.823 s, `internal/livestate` 0.747 s, `outputs` 2.201 s).
+  - `go test -race -count=1 -timeout 360s ./...` — exit 0 (`hami-media` 220.670 s, `internal/hamicore` 22.568 s, `internal/livestate` 1.663 s, `outputs` 2.403 s).
+  - `node --test sdk/web/hami.test.js sdk/web/livestate.test.js sdk/web/hami-direct.test.js sdk/web/peertree.test.js sdk/web/index.test.js` — exit 0 (65/65 passed).
+  - `sh scripts/fuzz-smoke.sh 5` — exit 0 (`FuzzParseRTCP`, `FuzzParseRTP`, `FuzzParseSDP`, `FuzzSignalingJSON`, `FuzzUnmarshalBinary`: no crashes).
+  - `python3 scripts/leak-scan.py .` — exit 0 (310 files, 0 leaks).
+  - `python3 scripts/source-manifest.py --check` — exit 0 (`source manifest: PASS`).
+  - `git diff --check` — exit 0.
+- **Limitations:** No track is marked complete solely from these local macOS unit/loopback/race/fuzz checks. Remote-network/NAT/TURN tests, real-browser matrix runs, Linux host deployment verification, and `govulncheck` remain open. Next incomplete track on the fixed roadmap: **T02**.

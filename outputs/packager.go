@@ -15,6 +15,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 )
 
 // H264Frame is one video frame: Annex-B NAL units (with start codes)
@@ -225,16 +226,22 @@ func MediaSegment(frames []H264Frame, sequenceNumber uint32, baseDecodeTime uint
 		mdatPayload.Write(sample.Bytes())
 		totalDuration += fr.Duration
 	}
-	// trun: data-offset-present + sample-duration + sample-size.
+	// trun: data-offset-present + sample-duration + sample-size + sample-flags.
 	// Layout after version/flags: sample_count(4), data_offset(4),
-	// then per-sample duration+size.
-	trunBody := make([]byte, 8+len(frames)*8)
+	// then per-sample duration(4) + size(4) + flags(4).
+	trunBody := make([]byte, 8+len(frames)*12)
 	binary.BigEndian.PutUint32(trunBody[0:4], uint32(len(frames)))
 	for i, fr := range frames {
-		binary.BigEndian.PutUint32(trunBody[8+i*8:12+i*8], fr.Duration)
-		binary.BigEndian.PutUint32(trunBody[12+i*8:16+i*8], sampleSizes[i])
+		base := 8 + i*12
+		binary.BigEndian.PutUint32(trunBody[base:base+4], fr.Duration)
+		binary.BigEndian.PutUint32(trunBody[base+4:base+8], sampleSizes[i])
+		flags := uint32(0x01010000) // non-sync sample (P/B frame)
+		if fr.KeyFrame {
+			flags = 0x02000000 // sync sample (IDR)
+		}
+		binary.BigEndian.PutUint32(trunBody[base+8:base+12], flags)
 	}
-	trun := fullBox("trun", 1, 0x000001|0x000100|0x000200, trunBody)
+	trun := fullBox("trun", 1, 0x000001|0x000100|0x000200|0x000400, trunBody)
 	tfhdPayload := make([]byte, 4)
 	binary.BigEndian.PutUint32(tfhdPayload[0:4], 1)   // track id
 	tfhd := fullBox("tfhd", 0, 0x020000, tfhdPayload) // default-base-is-moof
@@ -274,7 +281,11 @@ type SegmentInfo struct {
 func MediaPlaylist(segments []SegmentInfo, initFilename string, targetDuration float64) string {
 	var b bytes.Buffer
 	b.WriteString("#EXTM3U\n#EXT-X-VERSION:7\n")
-	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", int(targetDuration+0.999))
+	target := int(math.Ceil(targetDuration))
+	if target < 1 {
+		target = 1
+	}
+	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", target)
 	b.WriteString("#EXT-X-MEDIA-SEQUENCE:0\n")
 	fmt.Fprintf(&b, "#EXT-X-MAP:URI=%q\n", initFilename)
 	for _, s := range segments {
@@ -429,14 +440,16 @@ func (p *Packager) Close() (segments [][]H264Frame, dropped int) {
 			end = len(pending)
 		}
 		// Extend to the next keyframe boundary if one exists inside.
+		foundKey := false
 		for i := end; i < len(pending); i++ {
 			if pending[i].KeyFrame {
 				end = i
+				foundKey = true
 				break
 			}
 		}
 		// If no keyframe boundary found before the end, take what we have.
-		if end == 0 {
+		if !foundKey {
 			end = len(pending)
 		}
 		p.segments = append(p.segments, pending[:end])

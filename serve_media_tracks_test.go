@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"runtime"
 	"sort"
@@ -2293,4 +2294,387 @@ func TestBrowserServeConcurrentFiveRoomChurn(t *testing.T) {
 	verifyRoomList(expectedRooms(false))
 	t.Logf("concurrent five-room create/join/leave/delete/recreate/media-recovery proof completed")
 
+}
+
+func TestBrowserServeShutdownWithActiveSSECompletesPromptly(t *testing.T) {
+	verifier, err := newSFUAuthVerifier([]byte("0123456789abcdef0123456789abcdef"), "default")
+	if err != nil {
+		t.Fatalf("newSFUAuthVerifier: %v", err)
+	}
+	settings, mux, err := loopbackSettings(false, 0)
+	if err != nil {
+		t.Fatalf("loopbackSettings: %v", err)
+	}
+	defer func() {
+		if mux != nil {
+			_ = mux.Close()
+		}
+	}()
+	profile, err := loadProfileConfig("")
+	if err != nil {
+		t.Fatalf("loadProfileConfig: %v", err)
+	}
+	server := &m7hRemoteSFUServer{
+		auth:        verifier,
+		requireAuth: true,
+		apis:        []*webrtc.API{webrtc.NewAPI(webrtc.WithSettingEngine(settings))},
+		publishers:  make(map[string]m7hRemotePublisherState),
+		viewers:     make(map[string]viewerEndpoint),
+	}
+	state := newServeState()
+	if err := server.initializeRooms("default", 8, profile); err != nil {
+		t.Fatalf("initializeRooms: %v", err)
+	}
+	server.rooms.onRoomCreated = state.openRoom
+	server.rooms.onRoomClosed = state.closeRoom
+	state.openRoom("default")
+	defer func() { _ = server.closeRooms() }()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+
+	httpServer := &http.Server{
+		Handler:           corsMiddleware(newBrowserServeMux(server, state, verifier, false)),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	serveErrCh := make(chan error, 1)
+	go func() {
+		serveErrCh <- httpServer.Serve(listener)
+	}()
+
+	token, err := mintBrowserSFUToken(verifier, "viewer-sse", sfuTokenRoleSubscribe, time.Minute)
+	if err != nil {
+		t.Fatalf("mintBrowserSFUToken: %v", err)
+	}
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	defer cancelReq()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://"+listener.Addr().String()+"/rooms/default/events?token="+url.QueryEscape(token), nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		t.Fatalf("connect SSE: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("SSE status=%d, want 200", resp.StatusCode)
+	}
+
+	started := time.Now()
+	if err := shutdownServeHTTP(httpServer, server, 1500*time.Millisecond); err != nil {
+		t.Fatalf("shutdownServeHTTP failed (hung on active SSE): %v (elapsed=%s)", err, time.Since(started))
+	}
+	if elapsed := time.Since(started); elapsed > 1*time.Second {
+		t.Fatalf("shutdown took %s with active SSE client; want < 1s", elapsed)
+	}
+}
+
+func TestServeRejectsOversizedSDPOffer(t *testing.T) {
+	verifier, err := newSFUAuthVerifier([]byte("0123456789abcdef0123456789abcdef"), "default")
+	if err != nil {
+		t.Fatalf("newSFUAuthVerifier: %v", err)
+	}
+	settings, mux, err := loopbackSettings(false, 0)
+	if err != nil {
+		t.Fatalf("loopbackSettings: %v", err)
+	}
+	defer func() {
+		if mux != nil {
+			_ = mux.Close()
+		}
+	}()
+	profile, err := loadProfileConfig("")
+	if err != nil {
+		t.Fatalf("loadProfileConfig: %v", err)
+	}
+	server := &m7hRemoteSFUServer{
+		auth:           verifier,
+		requireAuth:    true,
+		apis:           []*webrtc.API{webrtc.NewAPI(webrtc.WithSettingEngine(settings))},
+		publishers:     make(map[string]m7hRemotePublisherState),
+		viewers:        make(map[string]viewerEndpoint),
+		maxPublishers:  10,
+		maxSubscribers: 10,
+	}
+	state := newServeState()
+	if err := server.initializeRooms("default", 8, profile); err != nil {
+		t.Fatalf("initializeRooms: %v", err)
+	}
+	defer func() { _ = server.closeRooms() }()
+
+	httpMux := newBrowserServeMux(server, state, verifier, false)
+	oversizedSDP := strings.Repeat("a", maxSDPBytes+1)
+	pubToken, err := mintBrowserSFUToken(verifier, "pub-oversize", sfuTokenRolePublish, time.Minute)
+	if err != nil {
+		t.Fatalf("mintBrowserSFUToken: %v", err)
+	}
+	reqBody, _ := json.Marshal(map[string]any{
+		"room_id":      "default",
+		"publisher_id": "pub-oversize",
+		"offer":        oversizedSDP,
+		"token":        pubToken,
+	})
+	req := httptest.NewRequest(http.MethodPost, "/publisher", strings.NewReader(string(reqBody)))
+	req.RemoteAddr = "127.0.0.1:41000"
+	rec := httptest.NewRecorder()
+	httpMux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized /publisher SDP status=%d body=%s, want 400", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "exceeds limit") {
+		t.Fatalf("expected validateSDPSize error, got %s", rec.Body.String())
+	}
+}
+
+func TestServeTrustedProxyForwardedIPRateLimit(t *testing.T) {
+	t.Setenv("HAMI_TRUSTED_PROXY_CIDRS", "127.0.0.1/32")
+	verifier, err := newSFUAuthVerifier([]byte("0123456789abcdef0123456789abcdef"), "default")
+	if err != nil {
+		t.Fatalf("newSFUAuthVerifier: %v", err)
+	}
+	settings, mux, err := loopbackSettings(false, 0)
+	if err != nil {
+		t.Fatalf("loopbackSettings: %v", err)
+	}
+	defer func() {
+		if mux != nil {
+			_ = mux.Close()
+		}
+	}()
+	profile, err := loadProfileConfig("")
+	if err != nil {
+		t.Fatalf("loadProfileConfig: %v", err)
+	}
+	server := &m7hRemoteSFUServer{
+		auth:        verifier,
+		requireAuth: true,
+		apis:        []*webrtc.API{webrtc.NewAPI(webrtc.WithSettingEngine(settings))},
+		publishers:  make(map[string]m7hRemotePublisherState),
+		viewers:     make(map[string]viewerEndpoint),
+	}
+	state := newServeState()
+	if err := server.initializeRooms("default", 8, profile); err != nil {
+		t.Fatalf("initializeRooms: %v", err)
+	}
+	defer func() { _ = server.closeRooms() }()
+
+	// Exhaust 10 joins/min from client A through the trusted proxy 127.0.0.1.
+	for i := 0; i < joinLimitPerIPPerMin; i++ {
+		sub := fmt.Sprintf("viewer-a-%d", i)
+		tok, err := mintBrowserSFUToken(verifier, sub, sfuTokenRoleSubscribe, time.Minute)
+		if err != nil {
+			t.Fatalf("mint token: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/viewer", nil)
+		req.RemoteAddr = "127.0.0.1:50000"
+		req.Header.Set("X-Forwarded-For", "203.0.113.10")
+		rec := httptest.NewRecorder()
+		_, _, release, ok := acquireRateLimitedBrowserRoom(rec, req, server, state, tok, sfuTokenRoleSubscribe, sub, "default")
+		if !ok {
+			t.Fatalf("client A join %d unexpectedly rejected: %d %s", i, rec.Code, rec.Body.String())
+		}
+		release()
+	}
+
+	// Client B through the same trusted proxy must still be allowed (distinct X-Forwarded-For IP).
+	tokB, err := mintBrowserSFUToken(verifier, "viewer-b-0", sfuTokenRoleSubscribe, time.Minute)
+	if err != nil {
+		t.Fatalf("mint token B: %v", err)
+	}
+	reqB := httptest.NewRequest(http.MethodPost, "/viewer", nil)
+	reqB.RemoteAddr = "127.0.0.1:50001"
+	reqB.Header.Set("X-Forwarded-For", "203.0.113.11")
+	recB := httptest.NewRecorder()
+	_, _, releaseB, ok := acquireRateLimitedBrowserRoom(recB, reqB, server, state, tokB, sfuTokenRoleSubscribe, "viewer-b-0", "default")
+	if !ok {
+		t.Fatalf("client B through trusted proxy was rate-limited by client A's IP: %d %s", recB.Code, recB.Body.String())
+	}
+	releaseB()
+
+	// Untrusted direct peer must NOT be able to spoof X-Forwarded-For.
+	reqSpoof := httptest.NewRequest(http.MethodPost, "/viewer", nil)
+	reqSpoof.RemoteAddr = "198.51.100.5:50002"
+	reqSpoof.Header.Set("X-Forwarded-For", "203.0.113.99")
+	gotIP, err := remoteClientIPFromRequest(reqSpoof)
+	if err != nil || gotIP != "198.51.100.5" {
+		t.Fatalf("untrusted RemoteAddr spoofed IP: got=%q err=%v, want 198.51.100.5", gotIP, err)
+	}
+}
+
+func TestServeSlowViewerDropReleasesViewerAndAdmission(t *testing.T) {
+	verifier, err := newSFUAuthVerifier([]byte("0123456789abcdef0123456789abcdef"), "default")
+	if err != nil {
+		t.Fatalf("newSFUAuthVerifier: %v", err)
+	}
+	settings, mux, err := loopbackSettings(false, 0)
+	if err != nil {
+		t.Fatalf("loopbackSettings: %v", err)
+	}
+	defer func() {
+		if mux != nil {
+			_ = mux.Close()
+		}
+	}()
+	profile, err := loadProfileConfig("")
+	if err != nil {
+		t.Fatalf("loadProfileConfig: %v", err)
+	}
+	server := &m7hRemoteSFUServer{
+		auth:           verifier,
+		requireAuth:    true,
+		apis:           []*webrtc.API{webrtc.NewAPI(webrtc.WithSettingEngine(settings))},
+		publishers:     make(map[string]m7hRemotePublisherState),
+		viewers:        make(map[string]viewerEndpoint),
+		maxPublishers:  10,
+		maxSubscribers: 10,
+	}
+	if err := server.initializeRooms("default", 8, profile); err != nil {
+		t.Fatalf("initializeRooms: %v", err)
+	}
+	defer func() { _ = server.closeRooms() }()
+
+	runtime, release, err := server.acquireRoom("default")
+	if err != nil {
+		t.Fatalf("acquireRoom: %v", err)
+	}
+	defer release()
+
+	peer, err := runtime.apis[0].NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection: %v", err)
+	}
+	defer peer.Close()
+
+	subscriberID := "slow-viewer-sub"
+	if err := runtime.router.registerViewer(subscriberID, peer); err != nil {
+		t.Fatalf("registerViewer: %v", err)
+	}
+	if !runtime.admission.reserveSubscriber() {
+		t.Fatalf("reserveSubscriber failed")
+	}
+	runtime.mu.Lock()
+	runtime.viewers[subscriberID] = viewerEndpoint{id: subscriberID, viewerID: "slow-viewer"}
+	runtime.mu.Unlock()
+
+	sub := &sfuSubscription{
+		viewerID:   subscriberID,
+		router:     runtime.router,
+		viewerPeer: peer,
+		active:     true,
+		rtpQueue:   make(chan queuedRTP, 1),
+		nackQueue:  make(chan queuedNACK, 1),
+		onSlowViewerDrop: func() {
+			cleanupServeViewerPeer(runtime, subscriberID, peer)
+		},
+	}
+	sub.setMaxLayer(layerBase)
+	for i := 0; i < slowViewerStepDownStrikes; i++ {
+		sub.recordQueueFullDrop()
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_, subs := runtime.admission.counts()
+		runtime.mu.RLock()
+		_, stillPresent := runtime.viewers[subscriberID]
+		runtime.mu.RUnlock()
+		if subs == 0 && !stillPresent {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_, subs := runtime.admission.counts()
+	runtime.mu.RLock()
+	_, stillPresent := runtime.viewers[subscriberID]
+	runtime.mu.RUnlock()
+	t.Fatalf("slow viewer drop leaked resources: admissionSubscribers=%d viewerPresent=%t", subs, stillPresent)
+}
+
+func TestSubscriptionAllowsRepeatedPLIAfterCooldown(t *testing.T) {
+	sub := &sfuSubscription{active: true}
+	now := time.Now()
+	if sub.shouldDeduplicateFeedback("pli", now) {
+		t.Fatalf("first PLI should not be deduplicated")
+	}
+	sub.recordPLIReceivedAt(now)
+	if !sub.shouldDeduplicateFeedback("pli", now.Add(200*time.Millisecond)) {
+		t.Fatalf("immediate duplicate PLI within cooldown should be deduplicated")
+	}
+	if sub.shouldDeduplicateFeedback("pli", now.Add(2*time.Second)) {
+		t.Fatalf("PLI after cooldown must be forwarded for long-lived stream recovery")
+	}
+}
+
+func TestServeViewerRejectsOverLimitBeforePeerConnection(t *testing.T) {
+	verifier, err := newSFUAuthVerifier([]byte("0123456789abcdef0123456789abcdef"), "default")
+	if err != nil {
+		t.Fatalf("newSFUAuthVerifier: %v", err)
+	}
+	settings, mux, err := loopbackSettings(false, 0)
+	if err != nil {
+		t.Fatalf("loopbackSettings: %v", err)
+	}
+	defer func() {
+		if mux != nil {
+			_ = mux.Close()
+		}
+	}()
+	profile, err := loadProfileConfig("")
+	if err != nil {
+		t.Fatalf("loadProfileConfig: %v", err)
+	}
+	server := &m7hRemoteSFUServer{
+		auth:           verifier,
+		requireAuth:    true,
+		apis:           []*webrtc.API{webrtc.NewAPI(webrtc.WithSettingEngine(settings))},
+		publishers:     make(map[string]m7hRemotePublisherState),
+		viewers:        make(map[string]viewerEndpoint),
+		maxPublishers:  10,
+		maxSubscribers: 1,
+	}
+	state := newServeState()
+	if err := server.initializeRooms("default", 8, profile); err != nil {
+		t.Fatalf("initializeRooms: %v", err)
+	}
+	defer func() { _ = server.closeRooms() }()
+
+	runtime, release, err := server.acquireRoom("default")
+	if err != nil {
+		t.Fatalf("acquireRoom: %v", err)
+	}
+	defer release()
+	runtime.mu.Lock()
+	runtime.publishers["pub-1"] = m7hRemotePublisherState{shard: 0}
+	runtime.viewers["existing-viewer"] = viewerEndpoint{id: "existing-viewer", viewerID: "existing-viewer"}
+	runtime.mu.Unlock()
+	if !runtime.admission.reserveSubscriber() {
+		t.Fatalf("reserveSubscriber failed")
+	}
+
+	httpMux := newBrowserServeMux(server, state, verifier, false)
+	viewToken, err := mintBrowserSFUToken(verifier, "viewer-2", sfuTokenRoleSubscribe, time.Minute)
+	if err != nil {
+		t.Fatalf("mintBrowserSFUToken: %v", err)
+	}
+	// If admission is checked before PeerConnection/SDP/track lookup, an over-limit
+	// request returns 503 immediately without touching SDP or PeerConnection.
+	reqBody, _ := json.Marshal(map[string]any{
+		"room_id":       "default",
+		"viewer_id":     "viewer-2",
+		"subscriber_id": "viewer-2",
+		"key":           map[string]string{"publisher_id": "pub-1", "track_id": "missing-track"},
+		"offer":         "v=0\r\ninvalid",
+		"token":         viewToken,
+	})
+	req := httptest.NewRequest(http.MethodPost, "/viewer", strings.NewReader(string(reqBody)))
+	req.RemoteAddr = "127.0.0.1:41005"
+	rec := httptest.NewRecorder()
+	httpMux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("over-limit /viewer status=%d body=%s, want 503 before PeerConnection/SDP", rec.Code, rec.Body.String())
+	}
 }

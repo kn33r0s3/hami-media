@@ -445,6 +445,20 @@ runners. They are sandbox failures, not code failures.
   result contains a power figure without a meter measurement.
 - **No Docker image built yet** (no daemon in the VM) and no
   digest pin on the base images (job 17.1, partial).
+- **T07 local Mac validation (10 Dec 2026).** A concurrent dirty-tree
+  compile defect in `profiles.go` was found because `sync.Mutex` was used
+  without importing `sync`; adding only the missing import restored build and
+  test execution. The complete normal Go suite passed in 213.306 s, the
+  complete browser SDK suite passed 65/65, focused T07 normal/race tests
+  passed, vet/build passed, and the leak scan reported 310 files/0 leaks.
+  The first full race run observed one timing-sensitive
+  `TestIsolationStalledPublisher` p99 exceedance under race instrumentation;
+  the same test passed 20/20 in isolated race and normal repetitions, and a
+  retry of the complete race suite passed. This is local evidence, not
+  independent security review or public deployment certification.
+  `govulncheck` remains unavailable, and external penetration testing remains
+  approval-gated. Deployment upgrade/rollback is now documented, but clean
+  Linux host installation and remote SLO evidence remain unverified.
 - **Browser SDK package is present but not support-matrix-certified.**
   `package.json`, `HamiClient.VERSION`, and `docs/sdk.md` now agree on v0.5.0,
   and 64 browser SDK tests, a clean local packed-tarball install with CJS/ESM

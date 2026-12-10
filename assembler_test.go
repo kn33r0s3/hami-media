@@ -258,3 +258,34 @@ func TestVideoFrameAssemblerPropertyFullShuffleCompletesEveryFrame(t *testing.T)
 		}
 	}
 }
+
+func TestVideoFrameAssemblerLateSpanHighBitTimestampAndSequence(t *testing.T) {
+	push := func(a *videoFrameAssembler, sequence uint16, timestamp uint32, marker bool) []uint64 {
+		t.Helper()
+		return a.push(&rtp.Packet{Header: rtp.Header{
+			SequenceNumber: sequence,
+			Timestamp:      timestamp,
+			Marker:         marker,
+		}})
+	}
+	// Start with high-bit RTP timestamp (>= 0x80000000) and high-bit sequence (>= 32768).
+	const ts1 uint32 = 0x90000000
+	const ts2 uint32 = 0x90004650
+	assembler := &videoFrameAssembler{
+		frameBoundaryKnown:     true,
+		nextFrameFirstSequence: 40000,
+	}
+	// Frame 1: seq 40000 arrives, seq 40001 (marker) is lost initially.
+	if ids := push(assembler, 40000, ts1, false); len(ids) != 0 {
+		t.Fatalf("frame 1 early completion: %v", ids)
+	}
+	// Frame 2 arrives (seq 40002, marker), pushing Frame 1 into the late span.
+	if ids := push(assembler, 40002, ts2, true); len(ids) != 0 {
+		t.Fatalf("frame 2 completed before frame 1 marker: %v", ids)
+	}
+	// Late retransmit of Frame 1's marker (seq 40001) must complete both frames.
+	ids := push(assembler, 40001, ts1, true)
+	if len(ids) != 2 || ids[0] != uint64(ts1) || ids[1] != uint64(ts2) {
+		t.Fatalf("late recovery with high-bit timestamp/seq = %v, want [%d %d]", ids, ts1, ts2)
+	}
+}

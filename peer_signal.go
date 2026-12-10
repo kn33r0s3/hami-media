@@ -76,7 +76,7 @@ func serveHandlePeerSignal(w http.ResponseWriter, r *http.Request, server *m7hRe
 		writeM7HJSONError(w, http.StatusConflict, fmt.Errorf("target participant is not connected to room signaling"))
 		return
 	}
-	ip, err := remoteClientIP(r.RemoteAddr)
+	ip, err := remoteClientIPFromRequest(r)
 	if err != nil {
 		writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("invalid remote client address"))
 		return

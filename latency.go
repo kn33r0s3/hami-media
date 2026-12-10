@@ -116,6 +116,9 @@ func (c *captureClockState) CaptureNow(frameID uint64) {
 
 // Lookup returns the capture instant for a frame, if it was recorded.
 func (c *captureClockState) Lookup(frameID uint64) (time.Time, bool) {
+	if c == nil {
+		return time.Time{}, false
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	t, ok := c.captures[frameID]
@@ -124,6 +127,9 @@ func (c *captureClockState) Lookup(frameID uint64) (time.Time, bool) {
 
 // Forget explicitly drops a frame's capture record.
 func (c *captureClockState) Forget(frameID uint64) {
+	if c == nil {
+		return
+	}
 	c.mu.Lock()
 	delete(c.captures, frameID)
 	delete(c.remainingConsumers, frameID)
@@ -132,6 +138,9 @@ func (c *captureClockState) Forget(frameID uint64) {
 
 // consume releases a capture after all expected subscribers match it.
 func (c *captureClockState) consume(frameID uint64) {
+	if c == nil {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	remaining := c.remainingConsumers[frameID]

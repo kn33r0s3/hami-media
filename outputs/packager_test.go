@@ -156,3 +156,30 @@ func TestInitSegmentRejectsShortSPSWithoutPanic(t *testing.T) {
 		}
 	}
 }
+
+func TestPackagerClosePreservesTrailingFramesAfterFramesPerSegment(t *testing.T) {
+	p, err := NewPackager(3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1 keyframe followed by 5 non-keyframes (> framesPerSegment=3) with no later keyframe.
+	frames := make([]H264Frame, 6)
+	for i := range frames {
+		frames[i] = H264Frame{
+			NALs:     [][]byte{{0x41, 0x9a, 0x00, 0x01}},
+			KeyFrame: i == 0,
+			Duration: 3000,
+		}
+		if i == 0 {
+			frames[i].NALs[0] = []byte{0x65, 0x88, 0x84, 0x00}
+		}
+		p.Add(frames[i])
+	}
+	segments, dropped := p.Close()
+	if dropped != 0 {
+		t.Fatalf("expected 0 dropped frames, got %d", dropped)
+	}
+	if len(segments) != 1 || len(segments[0]) != 6 {
+		t.Fatalf("expected 1 segment of 6 frames, got %d segments (%v)", len(segments), segments)
+	}
+}

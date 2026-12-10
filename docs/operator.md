@@ -48,8 +48,13 @@ recommends past a measurement. See `docs/capacity.md`.
 
 ## Monitoring
 
-- `/health` returns `{"status":"ready"}` (bearer-token protected;
-  it does not check dependencies — job 14.4 is partial).
+- Browser `serve` mode exposes `/health` and checks `clusterDHealthStatus()`,
+  returning `200 {"status":"ready"}` when ready or `503` with failing
+  dependency names when a registered dependency fails. Keep it behind the
+  operator network/TLS boundary and monitor it separately from public media
+  reachability.
+- The M7-H proof/harness `/health` route is bearer-token protected and consults
+  registered dependencies; it remains a loopback/proof surface.
 - Browser `serve` mode exposes `GET /metrics` on its serve listener; require
   `Authorization: Bearer <HAMI_ADMIN_KEY>` and keep that key server-side.
 - The separate proof/harness listener enabled by

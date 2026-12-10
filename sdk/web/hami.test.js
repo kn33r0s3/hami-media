@@ -1058,3 +1058,50 @@ test('package exposes the browser client through CommonJS and ESM imports', asyn
   assert.equal(esm.HamiClient, HamiClient);
   assert.equal(HamiClient.VERSION, '0.5.0');
 });
+
+
+test('switchLayer preserves active SSE event stream reconnection', async () => {
+  const sources = [];
+  const token = signedToken({
+    room: 'test-room',
+    roles: ['subscribe'],
+    sub: 'viewer-1',
+    exp: Math.floor(Date.now() / 1000) + 3600
+  });
+  const { client } = newClient({
+    token,
+    autoReconnect: true,
+    eventSourceFactory: url => {
+      const source = {
+        url,
+        listeners: {},
+        closed: false,
+        addEventListener(type, fn) {
+          this.listeners[type] = fn;
+        },
+        close() {
+          this.closed = true;
+        }
+      };
+      sources.push(source);
+      return source;
+    }
+  });
+  client._setTimer = (fn) => {
+    fn();
+    return 1;
+  };
+  client._clearTimer = () => {};
+
+  client.connectEvents();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(sources.length, 1);
+
+  await client.subscribeTracks([{ publisherID: 'publisher-1', trackID: 'video-1', kind: 'video' }], { layer: 'top' });
+  await client.switchLayer('base');
+
+  sources[0].onerror();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(sources.length, 2, 'event stream must reconnect after switchLayer');
+  await client.leave();
+});

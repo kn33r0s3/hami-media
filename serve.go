@@ -337,6 +337,77 @@ func remoteClientIP(remoteAddr string) (string, error) {
 	return address.WithZone("").Unmap().String(), nil
 }
 
+func trustedProxyPrefixes() []netip.Prefix {
+	raw := strings.TrimSpace(os.Getenv("HAMI_TRUSTED_PROXY_CIDRS"))
+	if raw == "" {
+		return nil
+	}
+	var prefixes []netip.Prefix
+	for _, entry := range strings.Split(raw, ",") {
+		part := strings.TrimSpace(entry)
+		if part == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(part); err == nil {
+			prefixes = append(prefixes, prefix)
+			continue
+		}
+		if addr, err := netip.ParseAddr(part); err == nil {
+			addr = addr.WithZone("").Unmap()
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+		}
+	}
+	return prefixes
+}
+
+func isTrustedProxyAddr(addr netip.Addr, prefixes []netip.Prefix) bool {
+	addr = addr.WithZone("").Unmap()
+	for _, prefix := range prefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func remoteClientIPFromRequest(r *http.Request) (string, error) {
+	if r == nil {
+		return "", errors.New("request is required")
+	}
+	peerIP, err := remoteClientIP(r.RemoteAddr)
+	if err != nil {
+		return "", err
+	}
+	prefixes := trustedProxyPrefixes()
+	if len(prefixes) == 0 {
+		return peerIP, nil
+	}
+	peerAddr, err := netip.ParseAddr(peerIP)
+	if err != nil || !isTrustedProxyAddr(peerAddr, prefixes) {
+		return peerIP, nil
+	}
+	xff := r.Header.Get("X-Forwarded-For")
+	if xff == "" {
+		return peerIP, nil
+	}
+	parts := strings.Split(xff, ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		candidate := strings.TrimSpace(parts[i])
+		if candidate == "" {
+			continue
+		}
+		addr, err := netip.ParseAddr(candidate)
+		if err != nil {
+			return peerIP, nil
+		}
+		addr = addr.WithZone("").Unmap()
+		if !isTrustedProxyAddr(addr, prefixes) {
+			return addr.String(), nil
+		}
+	}
+	return peerIP, nil
+}
+
 func (s *serveState) broker(room string) *sseBroker {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -742,9 +813,7 @@ func runServeMode(
 	go func() {
 		<-sigCh
 		fmt.Fprintf(os.Stderr, "serve: shutting down...\n")
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = httpServer.Shutdown(ctx)
+		_ = shutdownServeHTTP(httpServer, server, 5*time.Second)
 	}()
 
 	fmt.Fprintf(os.Stderr, "serve: listening on %s, defaultRoom=%s maxRooms=%d auth=on\n",
@@ -753,6 +822,18 @@ func runServeMode(
 		return err
 	}
 	return nil
+}
+
+func shutdownServeHTTP(httpServer *http.Server, server *m7hRemoteSFUServer, timeout time.Duration) error {
+	var closeErr error
+	if server != nil {
+		// Close rooms and SSE brokers first so long-lived event streams return
+		// promptly instead of blocking http.Server.Shutdown until timeout.
+		closeErr = server.closeRooms()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return errors.Join(closeErr, httpServer.Shutdown(ctx))
 }
 
 // newBrowserServeMux extends the one shared SFU route table with browser-only
@@ -768,6 +849,10 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 			fmt.Fprint(w, `<html><body><h1>Hami Media Server</h1><ul><li><a href="/examples/streamer.html">Streamer</a></li><li><a href="/examples/viewer.html">Viewer</a></li><li><a href="/health">Health</a></li><li><a href="/stats">Stats</a></li></ul></body></html>`)
 		}),
 		"/health": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if status, code := clusterDHealthStatus(); code != http.StatusOK {
+				writeM7HJSON(w, code, map[string]any{"status": status, "failing": clusterDHealthFailing()})
+				return
+			}
 			writeM7HJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 		}),
 		"/publisher":       serveHandlePublisher(server, state),
@@ -1093,7 +1178,7 @@ func acquireRateLimitedBrowserRoom(
 		writeRoomScopeError(w, errSFUAuthNoKey)
 		return nil, "", nil, false
 	}
-	ip, err := remoteClientIP(r.RemoteAddr)
+	ip, err := remoteClientIPFromRequest(r)
 	if err != nil {
 		writeM7HJSONError(w, http.StatusBadRequest, errors.New("invalid remote client address"))
 		return nil, "", nil, false
@@ -1133,6 +1218,10 @@ func serveHandlePublisher(server *m7hRemoteSFUServer, state *serveState) http.Ha
 		}
 		if request.PublisherID == "" || request.Offer == "" {
 			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("publisher_id and offer are required"))
+			return
+		}
+		if err := validateSDPSize(request.Offer); err != nil {
+			writeM7HJSONError(w, http.StatusBadRequest, err)
 			return
 		}
 		scoped, roomID, releaseRoom, ok := acquireRateLimitedBrowserRoom(
@@ -1294,6 +1383,10 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("viewer_id, key or keys (publisher_id, track_id), and offer are required"))
 			return
 		}
+		if err := validateSDPSize(request.Offer); err != nil {
+			writeM7HJSONError(w, http.StatusBadRequest, err)
+			return
+		}
 		scoped, _, releaseRoom, ok := acquireRateLimitedBrowserRoom(
 			w, r, root, state, request.Token, sfuTokenRoleSubscribe, request.ViewerID, request.RoomID,
 		)
@@ -1306,6 +1399,37 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 		defer server.stateOps.RUnlock()
 		unlockEndpoint := server.lockEndpoint("viewer", subscriberID)
 		defer unlockEndpoint()
+		server.mu.Lock()
+		if _, exists := server.viewers[subscriberID]; exists {
+			server.mu.Unlock()
+			writeM7HJSONError(w, http.StatusConflict, fmt.Errorf("viewer %q already exists", subscriberID))
+			return
+		}
+		if server.subscriberLimitReached() {
+			server.mu.Unlock()
+			writeM7HJSONError(w, http.StatusServiceUnavailable, fmt.Errorf("subscriber limit reached"))
+			return
+		}
+		if !server.admission.reserveSubscriber() {
+			server.mu.Unlock()
+			writeM7HJSONError(w, http.StatusServiceUnavailable, fmt.Errorf("process subscriber limit reached"))
+			return
+		}
+		server.viewers[subscriberID] = viewerEndpoint{
+			id:       subscriberID,
+			viewerID: request.ViewerID,
+		}
+		server.mu.Unlock()
+		committed := false
+		defer func() {
+			if committed {
+				return
+			}
+			server.mu.Lock()
+			delete(server.viewers, subscriberID)
+			server.mu.Unlock()
+			server.admission.releaseSubscriber()
+		}()
 		selectedKeys := make([]sfuTrackKey, 0, len(requestKeys))
 		var renditionDecision *hamicore.VideoRenditionSelection
 		for _, key := range requestKeys {
@@ -1386,24 +1510,6 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			return
 		}
 		server.mu.Lock()
-		if _, exists := server.viewers[subscriberID]; exists {
-			server.mu.Unlock()
-			cleanupSubscriptions()
-			writeM7HJSONError(w, http.StatusConflict, fmt.Errorf("viewer %q already exists", subscriberID))
-			return
-		}
-		if server.subscriberLimitReached() {
-			server.mu.Unlock()
-			cleanupSubscriptions()
-			writeM7HJSONError(w, http.StatusServiceUnavailable, fmt.Errorf("subscriber limit reached"))
-			return
-		}
-		if !server.admission.reserveSubscriber() {
-			server.mu.Unlock()
-			cleanupSubscriptions()
-			writeM7HJSONError(w, http.StatusServiceUnavailable, fmt.Errorf("process subscriber limit reached"))
-			return
-		}
 		server.viewers[subscriberID] = viewerEndpoint{
 			id:       subscriberID,
 			viewerID: request.ViewerID,
@@ -1411,6 +1517,16 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			keys:     append([]sfuTrackKey(nil), subscribedKeys...),
 		}
 		server.mu.Unlock()
+		committed = true
+		server.router.mu.RLock()
+		if viewer := server.router.viewers[subscriberID]; viewer != nil {
+			for _, subscription := range viewer.subscriptions {
+				subscription.setOnSlowViewerDrop(func() {
+					cleanupServeViewerPeer(server, subscriberID, serverPeer)
+				})
+			}
+		}
+		server.router.mu.RUnlock()
 		watchServePeerLifecycle(serverPeer, func() {
 			cleanupServeViewerPeer(server, subscriberID, serverPeer)
 		})
@@ -1618,10 +1734,11 @@ func serveHandleChat(w http.ResponseWriter, r *http.Request, server *m7hRemoteSF
 		return
 	}
 
-	// Rate limit by remote IP.
-	ip := r.RemoteAddr
-	if idx := strings.LastIndex(ip, ":"); idx >= 0 {
-		ip = ip[:idx]
+	// Rate limit by client IP (respecting trusted proxy CIDRs if configured).
+	ip, err := remoteClientIPFromRequest(r)
+	if err != nil {
+		writeM7HJSONError(w, http.StatusBadRequest, errors.New("invalid remote client address"))
+		return
 	}
 	if !state.chatLimiter.allow(ip, time.Now()) {
 		writeM7HJSONError(w, http.StatusTooManyRequests, fmt.Errorf("rate limit exceeded"))

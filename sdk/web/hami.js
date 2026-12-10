@@ -1018,11 +1018,6 @@
     var usesLegacyTransceivers = this._subscriptionUsesLegacyTransceivers === true;
     this._viewerActive = false;
     this._viewerReconnectGeneration++;
-    this._eventsReconnectGeneration++;
-    if (this._eventsReconnectTimer !== null) {
-      this._clearTimer(this._eventsReconnectTimer);
-      this._eventsReconnectTimer = null;
-    }
     this._cancelReconnectDelay('viewer');
     if (this._viewerDisconnectTimer !== null) {
       this._clearTimer(this._viewerDisconnectTimer);

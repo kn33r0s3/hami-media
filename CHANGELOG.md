@@ -45,6 +45,11 @@ Every tag gets an entry here before the tag is created (job 17.8).
 
 ### Fixed
 
+- Corrected the self-hosted deploy guide to require an owner-only `0600`
+  HMAC key and documented upgrade/rollback verification; clarified browser
+  `serve` `/health` versus bearer-protected M7-H readiness.
+- Added the missing `sync` import used by the concurrent profile bitrate
+  controller worktree change.
 - Aligned `HamiClient.VERSION` with the v0.5.0 browser package contract and
   added a regression assertion for the exported runtime version.
 - Removed duplicate named exports from the TypeScript declaration entrypoint

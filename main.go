@@ -5936,6 +5936,9 @@ type sfuSubscription struct {
 	active                    bool
 	statsMu                   sync.Mutex
 	feedback                  sfuFeedbackCounts
+	lastPLIAt                 time.Time
+	lastFIRAt                 time.Time
+	onSlowViewerDrop          func()
 	rtpQueue                  chan queuedRTP
 	keyframeNeededAt          atomic.Int64
 	keyframeRecoveryTimestamp atomic.Uint32
@@ -11492,6 +11495,14 @@ func (s *sfuSubscription) filterLayer(l packetLayer) bool {
 	return true
 }
 
+// setOnSlowViewerDrop registers a callback invoked once when the slow-viewer
+// policy drops this subscription. Safe to call concurrently with forwardTrack.
+func (s *sfuSubscription) setOnSlowViewerDrop(fn func()) {
+	s.mu.Lock()
+	s.onSlowViewerDrop = fn
+	s.mu.Unlock()
+}
+
 // recordQueueFullDrop is called from forwardTrack when a packet could
 // not be queued for this viewer (queue full, or a queued packet had
 // to be evicted to make room). After slowViewerStepDownStrikes
@@ -11508,6 +11519,12 @@ func (s *sfuSubscription) recordQueueFullDrop() {
 	if current <= layerBase {
 		s.slowViewerDrops.Add(1)
 		s.stop()
+		s.mu.RLock()
+		onDrop := s.onSlowViewerDrop
+		s.mu.RUnlock()
+		if onDrop != nil {
+			go onDrop()
+		}
 		return
 	}
 	s.setMaxLayer(current - 1)
@@ -11548,18 +11565,42 @@ func (s *sfuSubscription) recordNACKReceived() {
 // recordPLIReceived counts a PLI packet that arrived at the router socket,
 // whether or not translation later accepts it. (M7-H attempt 4: separates
 // "never arrived at the app" from "arrived but not forwarded".)
+const sfuFeedbackDuplicateCooldown = time.Second
+
 func (s *sfuSubscription) recordPLIReceived() {
+	s.recordPLIReceivedAt(time.Now())
+}
+
+func (s *sfuSubscription) recordPLIReceivedAt(now time.Time) {
 	s.statsMu.Lock()
 	defer s.statsMu.Unlock()
 	s.feedback.PLIReceived++
+	s.lastPLIAt = now
 }
 
 // recordFIRReceived counts a FIR packet that arrived at the router socket,
 // whether or not translation later accepts it. (M7-H attempt 4.)
 func (s *sfuSubscription) recordFIRReceived() {
+	s.recordFIRReceivedAt(time.Now())
+}
+
+func (s *sfuSubscription) recordFIRReceivedAt(now time.Time) {
 	s.statsMu.Lock()
 	defer s.statsMu.Unlock()
 	s.feedback.FIRReceived++
+	s.lastFIRAt = now
+}
+
+func (s *sfuSubscription) shouldDeduplicateFeedback(kind string, now time.Time) bool {
+	s.statsMu.Lock()
+	defer s.statsMu.Unlock()
+	switch kind {
+	case "pli":
+		return !s.lastPLIAt.IsZero() && now.Sub(s.lastPLIAt) < sfuFeedbackDuplicateCooldown
+	case "fir":
+		return !s.lastFIRAt.IsZero() && now.Sub(s.lastFIRAt) < sfuFeedbackDuplicateCooldown
+	}
+	return false
 }
 
 // hasReceivedFeedback reports whether this subscription already
@@ -11927,17 +11968,18 @@ func (r *sfuRouter) forwardFeedback(subscription *sfuSubscription) {
 			// (wrong SSRC) or arrived after deactivation still
 			// arrived — that is exactly what "received" must mean,
 			// so this counts unconditionally.
+			now := time.Now()
 			switch packet.(type) {
 			case *rtcp.PictureLossIndication:
-				if subscription.hasReceivedFeedback("pli") {
+				if subscription.shouldDeduplicateFeedback("pli", now) {
 					continue
 				}
-				subscription.recordPLIReceived()
+				subscription.recordPLIReceivedAt(now)
 			case *rtcp.FullIntraRequest:
-				if subscription.hasReceivedFeedback("fir") {
+				if subscription.shouldDeduplicateFeedback("fir", now) {
 					continue
 				}
-				subscription.recordFIRReceived()
+				subscription.recordFIRReceivedAt(now)
 			}
 			translated, kind, err := r.translateFeedback(subscription, packet)
 			if err != nil {
@@ -12383,6 +12425,14 @@ func (r *sfuRouter) handleNACK(subscription *sfuSubscription, feedback *rtcp.Tra
 		for _, routed := range sourceRoutes {
 			inputSequence := routed.route.inputSequence
 			if packet := packetsBySequence[inputSequence]; packet != nil {
+				if subscription.maxLayer.Load() != 0 && source.remote != nil {
+					layer := classifyPacketLayer(source.remote.Codec().RTPCodecCapability.MimeType, packet)
+					if subscription.filterLayer(layer) {
+						releaseRTPPacketCopy(packet)
+						delete(packetsBySequence, inputSequence)
+						continue
+					}
+				}
 				packet.SequenceNumber = routed.outputSequence
 				packet.Timestamp += routed.route.timestampOffset
 				cached = append(cached, packet)
@@ -16818,6 +16868,9 @@ func (a *videoFrameAssembler) processPacket(packet *rtp.Packet) {
 		// so it also covers whole frames skipped between the two.
 		frameStart := a.nextFrameFirstSequence
 		prevFinalized := a.lastFinalizedTimestamp
+		if !a.hasFinalizedTimestamp {
+			prevFinalized = a.timestamp - 1
+		}
 		if a.markerSeen {
 			a.nextFrameFirstSequence = a.markerSequence + 1
 			a.frameBoundaryKnown = true
@@ -16999,7 +17052,9 @@ func (a *videoFrameAssembler) mergeLateSpan(frameStart, newLast uint16, lowTimes
 	if !a.lateActive {
 		a.lateActive = true
 		a.lateFirstSequence = frameStart
+		a.lateLastSequence = newLast
 		a.lateLowTimestamp = lowTimestamp
+		a.lateHighTimestamp = newHigh
 		if a.lateSequences == nil {
 			a.lateSequences = make(map[uint16]struct{})
 		}
@@ -17012,12 +17067,13 @@ func (a *videoFrameAssembler) mergeLateSpan(frameStart, newLast uint16, lowTimes
 		if a.completedMarkers == nil {
 			a.completedMarkers = make(map[uint16]struct{})
 		}
-	}
-	if int16(newLast-a.lateLastSequence) > 0 {
-		a.lateLastSequence = newLast
-	}
-	if int32(newHigh-a.lateHighTimestamp) > 0 {
-		a.lateHighTimestamp = newHigh
+	} else {
+		if int16(newLast-a.lateLastSequence) > 0 {
+			a.lateLastSequence = newLast
+		}
+		if int32(newHigh-a.lateHighTimestamp) > 0 {
+			a.lateHighTimestamp = newHigh
+		}
 	}
 	for sequence := range sequences {
 		a.lateSequences[sequence] = struct{}{}

@@ -29,12 +29,16 @@ func (r *clusterDReadiness) register(dep clusterDDependency) {
 
 func (r *clusterDReadiness) failing() []string {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	deps := make([]clusterDDependency, 0, len(r.deps))
+	for _, dep := range r.deps {
+		deps = append(deps, dep)
+	}
+	r.mu.Unlock()
 	var out []string
-	for name, dep := range r.deps {
+	for _, dep := range deps {
 		if dep.Check != nil {
 			if err := dep.Check(); err != nil {
-				out = append(out, name)
+				out = append(out, dep.Name)
 			}
 		}
 	}

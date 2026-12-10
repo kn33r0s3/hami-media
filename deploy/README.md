@@ -19,8 +19,8 @@ proof harness.
    sudo useradd --system --home /nonexistent --shell /usr/sbin/nologin hami-media
    sudo install -d -o root -g hami-media -m 0750 /etc/hami-media
    openssl rand -hex 32 | sudo tee /etc/hami-media/hmac.key >/dev/null
-   sudo chown root:hami-media /etc/hami-media/hmac.key
-   sudo chmod 0640 /etc/hami-media/hmac.key
+   sudo chown hami-media:hami-media /etc/hami-media/hmac.key
+   sudo chmod 0600 /etc/hami-media/hmac.key
    ```
 
 3. Copy `serve.env.example` to `/etc/hami-media/serve.env`, set the actual
@@ -72,9 +72,30 @@ before public scale. See [developer integration](../docs/developer-integration.m
 and [known limitations](../docs/known-limitations.md).
 
 If the backend token-issuer service runs under a different Unix account from
-the SFU, grant both service identities read access through a dedicated group
-or provision the same secret through your secret manager. Do not loosen the
-key file to world-readable permissions. The systemd unit runs as
-`hami-media` and reads the key through the `hami-media` group; adjust the
-backend service's group membership or secret mount deliberately.
+the SFU, do not make the key group-readable or world-readable: the server
+refuses files readable by group or others. Provision the same secret through
+a secret manager or a dedicated private secret mount for both identities.
+
+## Upgrade and rollback
+
+Build and copy a versioned binary outside the live path, verify it, and keep
+the previous binary for rollback:
+
+```sh
+go build -trimpath -o hami-media-vNEXT .
+sudo install -m 0755 hami-media-vNEXT /usr/local/bin/hami-media-vNEXT
+/usr/local/bin/hami-media-vNEXT -h >/dev/null
+sudo ln -sfn /usr/local/bin/hami-media-vNEXT /usr/local/bin/hami-media
+sudo systemctl restart hami-media-serve
+sudo systemctl is-active hami-media-serve
+curl -f http://127.0.0.1:8080/health
+```
+
+Before rotating the HMAC key or admin key, notify issuers and stop accepting
+new sessions during the overlap; there is no multi-key verification state.
+Rollback by restoring the previous versioned binary with `ln -sfn`, then
+restart and verify `/health` and the reverse-proxy route. Preserve one
+previous binary and known-good `serve.env` until health and a loopback media
+smoke test pass. This is an operator procedure, not remote host or public
+network certification.
 
