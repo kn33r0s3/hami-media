@@ -219,21 +219,21 @@ Add other out-of-track ideas to this table only, with a falsifiable hypothesis, 
 
 **Today:** prototypes/local experiments exist. No peer-tree or direct-media result is production reliability or matched LiveKit SFU proof.
 
-## 5. Current baseline — 8 December 2026
+## 5. Current baseline — 10 December 2026
 
 | Subtrack | Current classification | Already present | Gap before exit |
 |---|---|---|---|
-| T00 Repository truth | IMPLEMENTED; atlas remains pinned to code baseline `a8d94f5617a21d33fb2284a9f355cd721a1974ce` | 13-chapter source/function/test/browser/script/evidence atlas; `AGENTS.md`; `.github/copilot-instructions.md`; reusable `.github/prompts/hami-session-1.prompt.md`; manifest; mandatory pre-change scan. Charter/prompt installation: commit `4930f3e`, evidence in `docs/session-log.md` | Maintain the source pin and run the pre-change scan every time; review the atlas/docs pin when source ownership changes |
-| T01 SFU correctness | COMPLETE — UNIT-TESTED / LOCAL-LOOPBACK-TESTED | Checkpoint `ca238c34328843822c75ff83a91087d1541ecf3d`; Pion router, room runtimes, isolation, bounded queues, NACK/retransmit, slow-viewer handling, compressed H.264/Opus forwarding, two-room browser-serving RTP/RTCP feedback isolation, five-room concurrent churn/recreation, and active-room browser-serving shutdown drain. Detailed evidence: `docs/session-log.md` | No remaining T01 gate. Remote media and production-safe capacity are not certified; see T03/T05 |
-| T02 Session lifecycle | Partially IMPLEMENTED + TESTED_LOCAL; remote gate BLOCKED | Server 15s disconnect grace and terminal cleanup; opt-in HamiClient bounded media/event reconnect; real same-host Chromium UDP interruption/recovery; explicit token-provider refresh; full `serve` process restart with publisher/viewer media, membership, identity, endpoint, and cleanup evidence; evidence in `docs/session-log.md` | Second-device/separate-network recovery, remote/NAT/TURN recovery, full browser matrix |
-| T03 Public network | Partially IMPLEMENTED / UNKNOWN end-to-end | Public ICE settings, STUN/TURN code, credentials, relay config | Remote publish/watch, verified TURN and restrictive-network matrix |
-| T04 Media quality | UNIT-TESTED / LOCAL-LOOPBACK-TESTED | RTP/frame, NACK/cache, keyframe recovery, simulcast, slow-viewer queues; Opus helpers remain test-only fixtures, not a wired production audio service | Decoded-frame WAN quality, impairment matrix, A/V and long-session evidence |
-| T05 Capacity | UNKNOWN against hardware-qualified targets | 5,000 room-identity ceiling with lazy runtime allocation; recorded 5,000-empty-identity M5 test; process defaults 100 publishers / 500 subscribers; separate single-room proof anchors | 5,000 identities on M5, 1,024 on a named low-end PC, 10+5,000 real serve profile, and aggregate active-room curve |
-| T06 SDK/integration | IMPLEMENTED browser package / PROTOTYPE helpers | v0.5.0 package, CJS/ESM/types, feed example, integration docs | Version reconciliation; clean external install; browser matrix; reconnect; no native/Go library |
-| T07 Security/ops | Partially IMPLEMENTED | HMAC roles, admin, limits, metrics/readiness, deployment examples/docs | Independent review/approved pen test, remote deploy, runbooks/SLO evidence |
-| T08 Multi-node | PROTOTYPE | In-memory placement/recovery/cascade model/tests | Separate-process cross-host transport, durable state, live-media failover |
-| T09 LiveKit | UNKNOWN / pre-benchmark | Pinned v1.13.11, prereg draft, comparison script | Comparable Linux host, matched trials/counters, honest decision |
-| T10 Research | PROTOTYPE | Hami Core, DirectPeer, LiveState, PeerTree, alternate media experiments | Graduate only after measured benefit and reliability; SFU fallback |
+| T00 Repository truth | IMPLEMENTED; V2 COMPLETE; V3 CURRENT-HEAD VERIFIED | Canonical source `a00e4d6d7d32384472083b6ba8d70a4b395d792b`; 13-chapter atlas, manifest, mandatory pre-change scan, focused V3 matrix, and exact evidence in `docs/session-log.md` | Maintain the source pin and review the atlas/docs pin when source ownership changes |
+| T01 SFU correctness | COMPLETE — UNIT-TESTED / LOCAL-LOOPBACK-TESTED | Checkpoint `ca238c34328843822c75ff83a91087d1541ecf3d`; Pion router, room runtimes, isolation, bounded queues, NACK/retransmit, slow-viewer handling, compressed H.264/Opus forwarding, two-room browser-serving RTP/RTCP feedback isolation, five-room concurrent churn/recreation, and active-room browser-serving shutdown drain | No remaining T01 gate. Remote media and production-safe capacity are not certified; see T03/T05 |
+| T02 Session lifecycle | PARTIAL — same-host Chromium proofs pass; remote gate BLOCKED | Current-head UDP impairment, token refresh, and server restart proofs; decoded-frame recovery, stable identity, endpoint cleanup, and one endpoint of each kind | Second-device/separate-network recovery, remote/NAT/TURN recovery, full browser matrix |
+| T03 Public network | PARTIAL — local ICE/TURN tests pass; public gate BLOCKED | ICE configuration, credentials, TCP/TLS listeners, invalid credentials, relay allocation/shutdown, restart helpers, and loopback relay media | Public HTTPS/ICE route, reachable UDP/TCP media, real remote publisher/viewer receipt, restrictive-network TURN and owner-approved mobile field test |
+| T04 Media quality | UNIT-TESTED / LOCAL-LOOPBACK-TESTED | Current-head RTP timing, H.264 assembly, NACK/retransmit, keyframe recovery, bounded queues, layer switching, slow-viewer isolation, impairment, and audio timing tests | WAN decoded-frame continuity, impairment matrix, A/V and long-session evidence |
+| T05 Capacity | PARTIAL — empty identities/runtime tests pass; active capacity UNKNOWN | Current-head 5,000 empty identities with zero runtimes; 100 initialized empty runtimes; five-room browser-serving churn; existing M5 historical evidence | 1,024 on a named low-end PC, 10+5,000 real serve profile, aggregate active-room curve, and receiver-visible resource gates |
+| T06 SDK/integration | IMPLEMENTED browser package / PROTOTYPE helpers | v0.5.0 package and runtime export aligned; CJS/ESM/types, 63 SDK tests, direct import smoke, feed example, integration docs | `npm`/`tsc` unavailable here; clean external install, `npm pack`, browser matrix, and registry publication remain open; no native/Go library |
+| T07 Security/ops | PARTIAL — local controls pass; independent review BLOCKED | HMAC roles, admin, limits, metrics/readiness, shutdown, secret and TLS tests, and zero-leak scan | Approved external penetration test, remote deployment, SLO/runbook evidence, and unavailable vulnerability scanner |
+| T08 Multi-node | PROTOTYPE — in-process tests pass | Registry drain, placement spread, cascade delivery, failure/recovery tests | Separate processes/hosts, durable state, cross-host media, fencing, and killed-node remote recovery |
+| T09 LiveKit | BLOCKED — preregistration conflict | Pinned v1.13.11, frozen JSON, comparison script and exact missing-input record | Owner profile choice, second hardware class, separate load generator, real network, matched trials/counters |
+| T10 Research | PROTOTYPE | Hami Core, DirectPeer, LiveState, PeerTree, alternate media experiments | Measured benefit, prior-art/control experiment, authorization, fallback and safeguards |
 
 ### Repository and code inventory (source baseline `a8d94f5617a21d33fb2284a9f355cd721a1974ce`)
 
@@ -377,11 +377,29 @@ commands, exit codes, and evidence artifacts when work is performed.
    remote recovery, or full system reliability.
 3. **V3 — Reconcile jobs 2.1–2.10 evidence and stale documentation** — parent
    track: T00, then the existing implementation owner track for each finding.
-   **Evidence: READ (as supplied).** Record the test evidence for every job
-   from 2.1 through 2.10 and correct stale known-limitations/architecture
-   statements only where current source and executable evidence establish
-   the correction. **Acceptance:** each job has traceable test/result
-   evidence and affected docs state the matching code revision and status.
+   **Evidence: CURRENT-HEAD VERIFIED; Linux/Codespaces.** The exact source
+   revision `a00e4d6d7d32384472083b6ba8d70a4b395d792b` was tested on
+   Go 1.27.4 linux/amd64. The focused normal and race regressions below are
+   current-head evidence; historical raw logs remain classified as reported
+   where their files are unavailable.
+
+   | Job | Existing owner | Current-head test / command | Evidence | Remaining limitation | Status |
+   |---|---|---|---|---|---|
+   | 2.1 | `srtp_replay.go`, `srtp_replay_default.go`, `srtp_replay_disable.go` | `TestSRTPReplayProtectionDropsDuplicate` normal; tagged negative control with `hami_disable_srtp_replay` | UNIT-TESTED; normal pass, tagged control exit 1 specifically on “replay packet delivered” | No production replay-disable path | COMPLETE |
+   | 2.2 | `main.go` `upstreamQueue` ownership/close | `TestUpstreamQueueClosesOnUnregister`; `TestUpstreamQueueSendAfterCloseDoesNotPanic` | UNIT-TESTED; focused normal and race pass | None for these close/send paths | COMPLETE |
+   | 2.3 | `main.go` `pcLifetimes`, router close/churn | `TestPCLifetimesDeletedOnRouterClose`; `TestPCLifetimesBoundedThroughChurn` | UNIT-TESTED; focused normal and race pass | Required 30-minute churn run not performed | PARTIAL |
+   | 2.4 | `sfuRouter.trackKeysForPublisher`, cleanup | `TestRouterTrackKeysForPublisher`; `TestCleanupUsesStoredTrackKeysForNonPatternPublisher` | UNIT-TESTED; focused normal pass | None for stored-key lookup/cleanup | COMPLETE |
+   | 2.5 | publisher registration/cleanup | `TestFailedPublisherRegistrationRetrySucceeds` | UNIT-TESTED; focused normal/race pass | Not a full browser rejoin | COMPLETE for the stated retry gate |
+   | 2.6 | track-key and rendition helpers | `TestSimulcastTrackKeysDistinctByLayer`; `TestResolveTrackKey`; `TestResolvePreferredRendition` | UNIT-TESTED; focused normal pass | Browser negotiated continuity remains T02/T04 | COMPLETE for helper ownership |
+   | 2.7 | feedback debug output | `TestNoHardcodedTrackIDInFeedbackDebug`; literal-ID inventory | UNIT-TESTED; focused normal pass | No additional hardcoded-ID claim | COMPLETE |
+   | 2.8 | `platform_linux.go` swap reader | `TestAudioSwapCheckRunsOnLinux` | UNIT-TESTED; Linux check pass | Original Done-line wording remains unresolved; swap guard stays enabled | PARTIAL |
+   | 2.9 | `internal/hamicore/h264.go`, `readH264Frames` | `TestReadH264FramesGroupsMultiSlicePictures` | UNIT-TESTED; focused normal pass | One parser regression, not universal H.264 certification | COMPLETE for the stated picture-counting gate |
+   | 2.10 | `sfuEgressShard` lifecycle/fan-out | `TestEgressShardStopsWhenStopped`; `TestEgressShardFanoutCopiesPacketBeforeReleasingJob`; `TestRegisterTrackErrorStartsNoShardGoroutines`; `TestShardEnqueueFullQueueCountsDropAndRequestsKeyframe` | UNIT-TESTED; focused normal/race pass | Valid-remote error paths are inspection-only; benchmark uses an unbound downtrack, not real network writes | PARTIAL |
+
+   The V3 documentation corrections keep the Linux swap safety check enabled,
+   preserve the KEEP decision and default-off egress shards, and limit the
+   H.264 result to the tested multi-slice picture grouping. Historical archive
+   records remain unchanged.
 4. **V4 — Freeze a measurement build** — parent track: T09. **Evidence:
    REPORTED.** Select and record one commit for measurement, tag it, exclude
    LiveState and PeerTree from that build, build with `-trimpath`, and record

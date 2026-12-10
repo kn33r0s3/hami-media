@@ -180,7 +180,7 @@ flowchart TB
 
 ### Slow-viewer behavior
 
-The default egress shard count is zero. The experiments in the repository show why shared sharded FIFO fan-out must not be described as the default path: delayed writes on one shard caused severe healthy-viewer tail latency and queue drops. Current default behavior preserves individual subscriber queues. The slow-viewer layer filter has its own test coverage; its behavior is bounded queue shedding/step-down and eventual stopping, not a complete congestion-control system.
+The default egress shard count is zero. The experiments in the repository show why shared sharded FIFO fan-out must not be described as the default path: delayed writes on one shard caused severe healthy-viewer tail latency and queue drops. Current default behavior preserves individual subscriber queues. The existing KEEP decision is recorded, but the fan-out benchmark uses an unbound downtrack and measures shard machinery rather than real network writes; it does not establish a production networking benefit. The slow-viewer layer filter has its own test coverage; its behavior is bounded queue shedding/step-down and eventual stopping, not a complete congestion-control system.
 
 ## 8. Audio media and auxiliary media functions
 

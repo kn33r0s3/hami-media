@@ -1,5 +1,53 @@
 # Session log
 
+## 2026-12-10 — aggressive T00–T10 execution sprint
+
+- **Task:** Execute every repository-local, testable, and documentation-only blocker on the fixed T00–T10 track without claiming infrastructure-dependent gates.
+- **Canonical revision:** Started at `a00e4d6d7d32384472083b6ba8d70a4b395d792b`; this entry records changes made after that baseline. Canonical CI run `48522215602` passed before these edits.
+- **Environment:** Linux `codespaces-7e1288` `6.8.0-1070-azure`, `x86_64`, Go 1.27.4 linux/amd64, AMD EPYC 7763, 2 vCPU, 7.8 GiB RAM, 0 B swap, 524288 FD limit, Chromium 156.0.8078.129, Node v20.19.2. This is a Codespaces VM, not a named low-end PC.
+- **T00/V3:** All 18 focused jobs 2.1–2.10 tests passed on current head; focused lifecycle/queue/shard race tests passed. The replay-disabled negative control exited 1 specifically with `replay packet delivered (16 bytes); replay protection is off`; log `/tmp/hami-v3-replay-disabled-20261210.log`. 2.3 remains PARTIAL for 30-minute churn, 2.8 remains PARTIAL for unresolved Done-line wording, and 2.10 remains PARTIAL for inspection-only remote error paths and an unbound-downtrack benchmark.
+- **T02:** The exact existing Chromium proofs passed at current head: UDP impairment, token refresh, and server restart. Raw result files are `/tmp/TestBrowserServeUDPImpairmentReconnect1827357271/001/udp-impairment-results.json`, `/tmp/TestBrowserServeTokenRefreshReconnect1124994781/001/token-refresh-results.json`, and `/tmp/TestBrowserServeServerRestartRecovery1865256846/001/server-restart-results.json`. UDP evidence decoded 4 video frames and retained one publisher/subscriber endpoint. T02 remains OPEN because separate-device/network, NAT/TURN, and full browser-matrix recovery are absent.
+- **T03:** Existing ICE/TURN/TLS/restart tests passed, including relay-only UDP media with 33 video frames and 66 packets received. Host inspection found private address `10.0.10.74`, public NAT `4.240.39.203`, no Hami/TURN listener, and no reachable UDP media route. T03 remains BLOCKED for real remote publisher/viewer receipt and restrictive-network TURN; owner approval is required for the real-phone/mobile-data field test (`7.9`).
+- **T04:** The deterministic RTP/timestamp, assembler, loss/retransmit, NACK, keyframe, queue, layer/RID, slow-viewer, impairment, and audio timing subset passed in 6.655s. Evidence is terminal output; no WAN decoded-frame or complete congestion-control claim is made.
+- **T05:** `TestRoomManagerStores5000LazyRoomIdentities` passed with 5,000 identities, zero runtime creations, and 1,477,712-byte post-GC heap delta (295.5 bytes/identity). 100 initialized empty runtimes created in 9 ms with 162,288-byte heap delta and cleaned in 0 ms. Five browser-serving rooms delivered room-local RTP and drained. These are not 1,024 low-end-PC, 10-publisher/5,000-viewer, or aggregate active-media evidence.
+- **T06:** A fail-before regression proved `HamiClient.VERSION` was `0.4.0` while package metadata/docs declared `0.5.0`; the runtime constant was aligned to `0.5.0`. Focused and full browser suites passed 63/63, and direct CJS/ESM imports passed. `npm`, `tsc`, and `npm pack` are unavailable in this host, so clean external install/package/TypeScript checks remain open.
+- **T07:** Auth/token, rate-limit, metrics/admin, peer signaling, readiness, shutdown, secret/TLS, and cleanup tests passed; `go vet ./...`, formatting, and leak scan passed. No vulnerability scanner is installed, and external penetration testing remains approval-gated (`8.11`).
+- **T08:** Four existing in-process multinode prototype tests passed. This does not establish separate processes, distinct hosts, durable state, cross-host media, fencing, or killed-node remote recovery.
+- **T09:** No comparison ran. Frozen `docs/benchmark-preregistration.json` says 302 frames at 5 fps with 720p30/1.2 Mbps, while `docs/livekit-comparison-oss.md` separately states 720p30/2.5 Mbps. The owner must choose the profile and append an amendment before any run. Missing prerequisites are a second hardware class, separate load generator, real network, and matched trials/counters.
+- **T10:** DirectPeer, LiveState, PeerTree, Hami Core, and alternate media prototypes remain isolated; no implementation was authorized or added. The default SFU remains the reliability path.
+
+| Track | Status | Tests actually run | Hardware/environment | Raw evidence / record | Approval or prerequisite | Next executable action |
+|---|---|---|---|---|---|---|
+| T00 | COMPLETE / maintenance gate | V3 focused normal/race, manifest tests/check, leak scan, diff check | Codespaces Linux, exact SHA | `docs/MASTER-TRACK.md`, this log, `/tmp/hami-v3-replay-disabled-20261210.log` | None | Maintain pin and rerun before later edits |
+| T01 | COMPLETE at unit/loopback scope | Existing checkpoint suite; not rerun in this sprint | Historical evidence | `docs/session-log.md`, checkpoint `ca238c34328843822c75ff83a91087d1541ecf3d` | Remote/production capacity remain later gates | Preserve; do not reopen |
+| T02 | PARTIAL | Three current-head Chromium proofs | Codespaces Linux/loopback | Three JSON result paths above | Second device/network, public HTTPS/ICE/TURN, approval `7.9` | Run approved real-device/network recovery |
+| T03 | PARTIAL / BLOCKED remote gate | ICE/TURN/TLS/restart suite; relay media | Codespaces Linux/loopback | Terminal output; host address/NAT inspection | Public endpoint, reachable UDP/TCP, TURN, approval `7.9` | Provision or obtain the approved real network path |
+| T04 | PARTIAL | Deterministic media-quality subset | Codespaces Linux | Terminal output | WAN loss/jitter/reorder, browser decoded frames | Run approved impairment and browser decoded-frame matrix |
+| T05 | PARTIAL | 5,000 identities, 100 runtimes, five-room churn | Codespaces Linux | Terminal output | Named low-end PC; real 10+5,000 media profile | Run safe named-hardware capacity ladder |
+| T06 | PARTIAL | 63 SDK tests, CJS/ESM smoke, version regression | Codespaces Node 20.19.2 | Terminal output | `npm`, `tsc`, clean external install, browser matrix | Restore/install tools only if already approved; otherwise record unavailable |
+| T07 | PARTIAL | Auth/rate-limit/metrics/readiness/shutdown/secret/TLS tests, vet, leak scan | Codespaces Linux | Terminal output | External penetration review `8.11` | Schedule approved independent review |
+| T08 | BLOCKED | Four in-process multinode tests | Codespaces Linux | Terminal output | Separate processes/hosts, durable state, cross-host UDP/media | Obtain distinct hosts and approved network |
+| T09 | BLOCKED | Preregistration inspection only | Codespaces Linux | `docs/benchmark-preregistration.json`, `docs/livekit-comparison-oss.md` | Owner profile choice, second host, load generator, real network | Append dated amendment after owner choice |
+| T10 | PROTOTYPE / not authorized | Existing SDK tests; no new implementation | Codespaces Linux | Existing prototype tests/docs | Measured benefit, control, authorization, fallback | Revisit only after T01–T09 gates |
+
+- **Changes:** Documentation and one SDK runtime-version fix. No architecture, queue, manager, media, or benchmark protocol changed.
+- **Final validation:** `gofmt -l .` empty; `go vet ./...`, `go build ./...`, full normal and race suites with only `TestClusterDWHIPFFmpegEncoderAttempt` excluded, 63 SDK tests, direct CJS/ESM smoke, `node --check sdk/web/hami.js`, parser fuzz smoke, source-manifest tests/check, leak scan, and `git diff --check` passed. The excluded WHIP test remains unverified because this host's FFmpeg lacks the `whip` muxer.
+- **Repository state:** Final validation passed; pending commit and fork publication.
+
+## 2026-12-10 — T00-V3 jobs 2.1–2.10 evidence reconciliation
+
+- **Task:** Reconcile jobs 2.1–2.10 against current canonical source and correct stale H.264 and egress-shard documentation without changing production code or weakening gates.
+- **Track and order:** T00 — Repository truth and change control; order 1/11. V3 remains subordinate to T00 and preserves the fixed T00-to-T10 roadmap.
+- **Scope clause:** Reconcile test evidence for jobs 2.1–2.10, preserve historical records, and correct only demonstrably stale known-limitations/architecture statements.
+- **Existing owners:** `cluster_a_section2_test.go`, `main.go`, `srtp_replay*.go`, `internal/hamicore/h264.go`, `platform_linux.go`, `docs/known-limitations.md`, `docs/MASTER-TRACK.md`, and the architecture atlas.
+- **Canonical revision:** `a00e4d6d7d32384472083b6ba8d70a4b395d792b` on Linux `go1.27.4 linux/amd64`, AMD EPYC 7763, 2 vCPU, 7.8 GiB RAM, no swap.
+- **Current-head evidence:** `go test -run '^(...)$' -count=1 -v .` passed all 18 focused tests for jobs 2.1–2.10. The focused race command for queue/lifecycle/shard tests passed. The replay-disabled control `go test -tags hami_disable_srtp_replay -run '^TestSRTPReplayProtectionDropsDuplicate$' -count=1 -v .` exited 1 specifically with `replay packet delivered (16 bytes); replay protection is off`, which is the required negative control.
+- **Status reconciliation:** 2.1, 2.2, 2.4, 2.5, 2.6, 2.7, and 2.9 are COMPLETE for their stated current tests. 2.3 remains PARTIAL because the 30-minute churn run is absent. 2.8 remains PARTIAL because the original Done-line wording is unresolved; the Linux swap check remains enabled and passed. 2.10 remains PARTIAL because valid-remote error paths are inspection-only and the fan-out benchmark uses an unbound downtrack rather than real network writes.
+- **Documentation correction:** H.264 multi-slice evidence is limited to the tested parser grouping regression, not universal H.264 certification. Egress shards remain default-off; the KEEP decision is recorded, and the benchmark does not prove real-network benefit. Mac-scale tuning and slow-viewer/head-of-line limitations remain unchanged.
+- **Historical evidence:** `docs/archive/log-evidence-status.md` remains authoritative for unavailable raw historical logs; those records are not treated as fresh verification.
+- **Changes:** Documentation-only reconciliation in the canonical track, known limitations, architecture atlas, and this session log. No production code changed.
+- **Repository state:** Clean before this documentation-only change; pending manifest regeneration and final validation.
+
 ## 2026-12-10 — T00-V2 cross-platform source-manifest closure
 
 - **Task:** Close T00-V2 using independently verified macOS and Linux evidence for the exact canonical source revision, without extending the claim to T02 or production reliability.

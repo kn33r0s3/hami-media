@@ -44,6 +44,8 @@ Every tag gets an entry here before the tag is created (job 17.8).
 
 ### Fixed
 
+- Aligned `HamiClient.VERSION` with the v0.5.0 browser package contract and
+  added a regression assertion for the exported runtime version.
 - Heap-budget monitor now cancels the proof context before publishing the
   exceeded-budget error, so observing the error also observes cancellation.
 - Browser `serve` metrics now require the admin bearer key; publisher/viewer

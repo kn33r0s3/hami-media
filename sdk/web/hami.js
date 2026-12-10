@@ -10,7 +10,7 @@
 
 (function (global) {
   'use strict';
-  var VERSION = '0.4.0';
+  var VERSION = '0.5.0';
   var LAYERS = ['base', 'middle', 'top']; // 180p15, 360p30, 720p30
   var RECONNECT_MAX_ATTEMPTS = 12;
   var RECONNECT_GRACE_MS = 16000;

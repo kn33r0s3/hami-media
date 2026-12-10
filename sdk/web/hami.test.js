@@ -1018,5 +1018,5 @@ test('package exposes the browser client through CommonJS and ESM imports', asyn
   const esm = await import('./index.mjs');
   assert.equal(esm.default, HamiClient);
   assert.equal(esm.HamiClient, HamiClient);
-  assert.equal(HamiClient.VERSION, '0.4.0');
+  assert.equal(HamiClient.VERSION, '0.5.0');
 });

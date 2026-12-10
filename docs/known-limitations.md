@@ -207,8 +207,13 @@ runners. They are sandbox failures, not code failures.
   returns `false` for the disable gate in ordinary builds. Only the explicit
   test-only build tag `hami_disable_srtp_replay` disables replay protection;
   never use that tag in production.
-- **H.264 multi-slice pictures overcounted as frames**
-  (`readH264Frames`) — job 2.9, confirmed bug, fix owed.
+- **H.264 multi-slice picture counting is bounded to the existing parser regression.**
+  `TestReadH264FramesGroupsMultiSlicePictures` passes on current `main` and
+  confirms that the existing Annex-B parser emits one sample for a tested
+  multi-slice picture rather than one sample per slice. This does not certify
+  every H.264 stream, encoder, parameter-set combination, malformed bitstream,
+  or browser hardware decoder. H.264 remains the only verified codec scope;
+  VP8/VP9/AV1 are neither tested nor listed as supported (job 6.9).
 - **H.264 only** — VP8/VP9/AV1 neither tested nor listed as
   supported (job 6.9).
 - **Encoded media evidence is loopback-only.** A new Pion test sends actual
@@ -373,15 +378,23 @@ runners. They are sandbox failures, not code failures.
   checks registered `sfuReadiness` dependencies and returns 503 when one fails.
   This does not prove public-network reachability or a production SLO; only
   registered dependencies are checked.
-- **Egress shards default off** (count 0); keep-or-delete decision
-  owed under a matched benchmark (jobs 2.10, 5.9).
+- **Egress shards default off** (count 0). The existing KEEP decision is
+  recorded, but the available fan-out benchmark uses an unbound downtrack and
+  measures shard machinery rather than real network writes. It does not
+  establish a production networking benefit; keep the default off until a
+  matched benchmark covers actual network delivery (jobs 2.10, 5.9). Remaining
+  Mac-scale tuning and slow-viewer/head-of-line limitations are unchanged.
 - **No power figures anywhere** — by rule (job 18.6, done): no
   result contains a power figure without a meter measurement.
 - **No Docker image built yet** (no daemon in the VM) and no
   digest pin on the base images (job 17.1, partial).
-- **No supported SDKs.** `sdk/web/hami.js` is an experimental browser client,
-  not a versioned, support-matrix-tested SDK. Native SDKs are not implemented;
-  see `docs/sdk.md`.
+- **Browser SDK package is present but not support-matrix-certified.**
+  `package.json`, `HamiClient.VERSION`, and `docs/sdk.md` now agree on v0.5.0,
+  and 63 browser tests plus direct CommonJS/ESM import smoke pass. The package
+  has not been published or installed from a clean external package, TypeScript
+  declaration compilation was unavailable here, and the supported browser
+  matrix remains incomplete. Native SDKs are not implemented; see
+  `docs/sdk.md`.
 - **CI is wired and exact-head green.** Commit
   `5c6282ec15f74003d35832cfc9bd0730e92116a1` passed both `check` and
   `loopback-integration` in [run 47557097787](https://github.com/kn33r0s3/hami-media/actions/runs/47557097787),
