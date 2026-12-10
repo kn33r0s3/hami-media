@@ -1,5 +1,23 @@
 # Session log
 
+## 2026-12-10 — T02–T05 local reliability and defect-remediation pass
+
+- **Task:** Reproduce and fix confirmed local defects in `serve` mode and `HamiClient` in strict `T02 → T03 → T04 → T05` order, each with a fail-before regression test.
+- **Tracks and order:**
+  - `T02` (3/11): `HamiClient.switchLayer` SSE reconnect preservation (`sdk/web/hami.js`, `sdk/web/hami.test.js`); `shutdownServeHTTP` closing rooms/SSE brokers before `http.Server.Shutdown` (`serve.go`, `serve_media_tracks_test.go`).
+  - `T03` (4/11): `validateSDPSize` wired into `serveHandlePublisher` and `serveHandleViewer` (`serve.go`, `limits.go`); `HAMI_TRUSTED_PROXY_CIDRS` / `remoteClientIPFromRequest` for reverse-proxy rate limiting (`serve.go`, `peer_signal.go`, `serve_media_tracks_test.go`).
+  - `T04` (5/11): `shouldDeduplicateFeedback` 1-second cooldown replacing the permanent PLI/FIR drop latch in `forwardFeedback` (`main.go`); `onSlowViewerDrop` callback wired in `serveHandleViewer` to invoke `cleanupServeViewerPeer` when `recordQueueFullDrop` stops a stalled viewer (`main.go`, `serve.go`, `serve_media_tracks_test.go`).
+  - `T05` (6/11): `serveHandleViewer` now checks `server.viewers[subscriberID]`, `subscriberLimitReached()`, and `admission.reserveSubscriber()` before `waitForPreferredRendition` / `NewPeerConnection` / `answerM7HRemoteOffer`, rolling back on failure (`serve.go`, `serve_media_tracks_test.go`).
+- **Environment:** macOS arm64, Go 1.27.4 darwin/arm64, Node v26.8.1, base commit `d2486e20331f56ae695597723a938debdc286561` (preserving pre-existing uncommitted T06/docs changes).
+- **Validation results (all exited 0):**
+  - `go vet ./...`
+  - `node --test sdk/web/hami.test.js sdk/web/livestate.test.js sdk/web/hami-direct.test.js sdk/web/peertree.test.js sdk/web/index.test.js` — `65` passed, `0` failed, `0` skipped.
+  - `go test -count=1 ./...` — all packages passed (`github.com/kn33r0s3/hami-media` 212.665s, `internal/hamicore` 15.139s, `internal/livestate` 1.160s, `outputs` 2.296s).
+  - `go test -race -count=1 -run '^(TestBrowserServeShutdownWithActiveSSECompletesPromptly|TestServeRejectsOversizedSDPOffer|TestServeTrustedProxyForwardedIPRateLimit|TestServeSlowViewerDropReleasesViewerAndAdmission|TestSubscriptionAllowsRepeatedPLIAfterCooldown|TestServeViewerRejectsOverLimitBeforePeerConnection|TestBrowserServeConcurrentFiveRoomChurn|TestBrowserServeCrossRoomRTPAndRTCPFeedbackIsolation|TestBrowserServeShutdownDrainsActiveRooms|TestServePublisherPeerCloseReleasesPublisherAndRoomPresence|TestServeViewerPeerCloseReleasesSubscriptionAndAdmission|TestServeHandleViewerLeaveRemovesOwnedViewer)$' .` — passed in `8.143s`.
+  - `python3 scripts/leak-scan.py .` — `310` files, `0` leaks.
+  - `python3 scripts/source-manifest.py && python3 scripts/source-manifest.py --check` — `PASS`.
+- **Remaining boundaries:** Remote-network/second-device recovery (T02/T03), real Chromium E2E on this Mac (no Chromium binary), M5 swap-clean capacity rerun / low-end PC 1,024-identity / 10+5,000 `serve` capacity (T05), external security review (T07), multi-node (T08), and matched LiveKit comparison (T09) remain open.
+
 ## 2026-12-10 — T00 leak-scan CI repair
 
 - **Task:** Fix the current-main leak-scan failure without weakening the scanner.
