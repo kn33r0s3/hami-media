@@ -1,5 +1,32 @@
 # Session log
 
+## 2026-12-10 — T00 track clarification and V2 Linux verification
+
+- **Task:** Reconcile the historical V1 appendix with the canonical T01/T02 status, add explicit Git-ignore coverage for V2 build artifacts, and run the requested V2 checks in Codespaces without claiming the unavailable Mac evidence.
+- **Track and order:** T00 — Repository truth and change control; order 1/11. The V1 clarification preserves T01 as order 2/11 and T02 as order 3/11.
+- **Scope clause:** “source manifest is clean” and the V2 acceptance requirement to ignore `/hami-core` and `*.test`, skip ELF/Mach-O binaries, and prove the behavior with focused tests.
+- **Existing owners:** `docs/MASTER-TRACK.md`, `scripts/source-manifest.py`, `scripts/test_source_manifest.py`, `.gitignore`, and `docs/source-manifest.json`.
+- **Current classification:** V2 is partially implemented and IN PROGRESS. Binary detection and manifest exclusion already existed; the missing Git-ignore regression was added. Linux build/manifest evidence passes. Native macOS build evidence remains pending.
+- **Repository preflight:** `git status --short --branch` exit 0, clean `main`; `git rev-parse HEAD` exit 0, `baa463d41132403a3439b27db0026e31fd5b6c5f`; `git fetch origin` exit 0; `git rev-parse origin/main` exit 0, `fb6d6856c32a872c5e4dee714fa034fb0fb4bfbd`; local `main` is two commits ahead of remote main. The requested Mac checkout path was not present in this environment, so no Mac commands or pull/overwrite action were performed.
+- **Commands/results:** `go version` exit 0, `go1.27.4 linux/amd64`; `go build -o ./hami-core ./cmd/hami-core` exit 0; `go test -c -o ./hami-media.test .` exit 0; `git check-ignore -v hami-core hami-media.test` exit 0 and reported `.gitignore:22:/hami-core` and `.gitignore:23:*.test`; `python3 scripts/test_source_manifest.py` exit 0 with 3 tests passed; `python3 scripts/source-manifest.py --check` passed after regeneration; `gofmt -l .` empty; `go vet ./...` and `go build ./...` exit 0; browser SDK tests passed 63/63; `bash scripts/fuzz-smoke.sh` passed all targets; `python3 scripts/leak-scan.py .` exit 0 with 0 leaks; `go test ./... -count=1 -skip '^TestClusterDWHIPFFmpegEncoderAttempt$'` exit 0 in 205.997s and the race variant exit 0 in 216.226s. An unfiltered Go test failed only at the documented FFmpeg WHIP capability because this host reports `Requested output format 'whip' is not known`; no test was weakened or skipped in production code. `git diff --check` exit 0.
+- **Changes:** Added a dated clarification preserving the historical V1 appendix status; added a focused test that checks the repository `.gitignore` ignores both build artifacts; regenerated `docs/source-manifest.json`. No production code changed.
+- **Unfinished:** Run the same build-and-manifest sequence on the owner's Mac checkout and separately record native macOS results. T02 remains OPEN; remote second-device/network recovery, NAT/TURN, and full browser-matrix evidence are not established.
+- **Repository state:** Local `main` remains ahead of remote main at `baa463d`; four tracked files are modified and no generated build artifacts are tracked.
+
+## 2026-12-09 — T02 second-device / separate-network gate blocked
+
+- **Task:** Assess and, if infrastructure permits, execute the T02 remote publisher/viewer recovery gate from two real devices on separate networks. No code change was authorized or made because the required infrastructure and approval are absent.
+- **Track and order:** T02 — Session lifecycle, signaling, reconnect, and recovery; order 3/11.
+- **Scope clause:** “publisher/viewer recovery; server restart behavior; token refresh/expiry; explicit leave vs unexpected loss; idempotent server cleanup; second-device/network recovery.”
+- **Existing owners:** `sdk/web/hami.js`, `serve.go`, `test/browser_e2e.mjs`, `server_restart_test.go`, and the existing token-refresh/browser proofs. No second lifecycle or signaling owner was introduced.
+- **Current classification:** BLOCKED — same-host loopback evidence remains valid, but the separate-network gate has no real execution evidence.
+- **Infrastructure check:** The existing Codespaces host has one private address (`10.0.1.17`) and outbound public NAT, but no second browser device, no independent client network, no public HTTPS signaling endpoint with reachable ICE media ports, and no public TURN relay. The approval register has no owner approval for real-phone/mobile-data field testing (`7.9`).
+- **Commands/results:** `git status --short --branch` exit 0, clean `main`; `git rev-parse HEAD` exit 0, `fb6d6856c32a872c5e4dee714fa034fb0fb4bfbd`; `hostname -I && ip -brief address && ip route` exit 0, one `eth0` private address and default route; `curl --fail --silent --show-error --max-time 10 https://api.ipify.org` exit 0, outbound public NAT observed; `env | grep -E '^CODESPACE|^GITHUB_CODESPACES|^GITHUB_PORT|^GITHUB_TOKEN'` exit 0, Codespaces forwarding variables present but no device; `ss -ltnp` exit 0, no Hami media/signaling listener.
+- **Evidence decision:** No fail-before/pass-after run was added because no production defect was reproduced. A remote pass was not simulated. The gate remains BLOCKED until two real devices, distinct networks, public HTTPS/ICE/TURN infrastructure, and owner approval are available.
+- **Unfinished:** Obtain the missing devices/networks/public endpoint/TURN route and owner approval, then run the required remote publisher/viewer interruption/recovery/server-restart/token-refresh/explicit-leave proof.
+- **Commit:** `17a1c10` (`T02 (3/11): block remote recovery gate`) records the canonical blocker and missing infrastructure/approval.
+- **Repository state:** Local `main` at `17a1c10`; session-log follow-up pending. No push.
+
 ## 2026-12-09 — T02 server process restart recovery
 
 - **Task:** Add a real-browser regression proving that publisher/viewer media and room-event presence recover after the production `serve` process restarts without a page reload, duplicate endpoints, or identity loss.

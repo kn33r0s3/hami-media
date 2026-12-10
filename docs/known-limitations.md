@@ -70,6 +70,26 @@ clean endpoint release. The pass-after log is
 This proves same-host process restart recovery only; it does not establish
 remote-device/network, NAT/TURN, or production restart orchestration.
 
+### Second-device / separate-network gate — BLOCKED (9 Dec 2026)
+
+The T02 remote recovery gate cannot be run from the existing Codespaces
+checkout. The available environment has one server host, no second browser
+device, no independently routed client network, no public HTTPS signaling
+endpoint with reachable ICE media ports, and no configured public TURN relay
+for a restrictive-network control. The approval register also has no owner
+approval for the required real-phone/mobile-data field test (`7.9`). No
+remote pass is claimed from loopback, a synthetic network impairment, port
+forwarding metadata, or a public-IP check.
+
+Missing before this gate can run:
+
+1. Two real browser devices on distinct public networks or NAT domains.
+2. A public HTTPS signaling endpoint and reachable ICE UDP/TCP media route,
+   with TURN available as the restrictive-network control.
+3. Owner approval for the real-phone/mobile-data field test.
+4. A reproducible harness run that captures both browser stats, ICE states,
+   server logs, endpoint counts, environment, raw output, and exact commit.
+
 ## Local validation on 07e4cd7 plus restored T02 changes (9 Dec 2026)
 
 On this Linux host, `gofmt -l .`, `go vet ./...`, `go build ./...`,

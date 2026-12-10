@@ -106,7 +106,7 @@ Every promoted status points to exact commit SHA, environment/hardware, test com
 
 **Exit:** actual HamiClient integration tests cover loss/recovery/terminal failure; no duplicate session/admission; client retry agrees with server grace/identity; explicit leave never reconnects; token expiry/refresh is safe; reconnect works against real server and second device/network. Fakes alone do not close this track.
 
-**Today:** The server has production cleanup (15-second `Disconnected` grace; immediate `Failed`/`Closed` cleanup). `HamiClient` now has opt-in terminal rejoin and a 16-second disconnected grace followed by bounded exponential retries, reuses the existing room, identity, token, stream, and selected viewer tracks, and releases the old publisher/viewer endpoint before replacement. A test-only Pion `ice.UDPMux` wrapper drops datagrams for one selected browser UDP candidate without requiring `CAP_NET_ADMIN`; three consecutive Chromium runs through the production browser-serving handlers observed real `disconnected` ICE states, publisher replacement, viewer reattachment, decoded-frame recovery, stable identities, one publisher/subscriber endpoint, and explicit cleanup. A separate Linux Chromium run passed after the harness's CDP readiness window was extended from five to 30 seconds. The natural UDP-interruption recovery acceptance gate is now PASS at same-host loopback scope. `HamiClient` also supports an explicit application-supplied `tokenProvider`; expired tokens and 401 responses refresh once, concurrent refreshes share one result, and replacement tokens are checked for room, subject, role, and expiry. A real Chromium run through the production browser-serving handlers and loopback token-mint endpoint passed for publisher and viewer expiry/rejoin with stable identities and endpoint cleanup. The token-expiry/refresh acceptance gate is now PASS at same-host browser/loopback scope. A real `serve` process termination/restart on one Linux host passed with Chromium: the publisher/viewer rejoined without page reload, room-event membership rehydrated, decoded frames resumed, identities/tracks remained stable, endpoint counts stayed at one each, and explicit leave drained both endpoints. The server-process restart gate is now PASS at same-host loopback scope. Second-device/network recovery and remote NAT/TURN remain unverified. T02 remains OPEN. Evidence is in [session-log.md](./session-log.md) and [known-limitations.md](./known-limitations.md).
+**Today:** The server has production cleanup (15-second `Disconnected` grace; immediate `Failed`/`Closed` cleanup). `HamiClient` now has opt-in terminal rejoin and a 16-second disconnected grace followed by bounded exponential retries, reuses the existing room, identity, token, stream, and selected viewer tracks, and releases the old publisher/viewer endpoint before replacement. A test-only Pion `ice.UDPMux` wrapper drops datagrams for one selected browser UDP candidate without requiring `CAP_NET_ADMIN`; three consecutive Chromium runs through the production browser-serving handlers observed real `disconnected` ICE states, publisher replacement, viewer reattachment, decoded-frame recovery, stable identities, one publisher/subscriber endpoint, and explicit cleanup. A separate Linux Chromium run passed after the harness's CDP readiness window was extended from five to 30 seconds. The natural UDP-interruption recovery acceptance gate is now PASS at same-host loopback scope. `HamiClient` also supports an explicit application-supplied `tokenProvider`; expired tokens and 401 responses refresh once, concurrent refreshes share one result, and replacement tokens are checked for room, subject, role, and expiry. A real Chromium run through the production browser-serving handlers and loopback token-mint endpoint passed for publisher and viewer expiry/rejoin with stable identities and endpoint cleanup. The token-expiry/refresh acceptance gate is now PASS at same-host browser/loopback scope. A real `serve` process termination/restart on one Linux host passed with Chromium: the publisher/viewer rejoined without page reload, room-event membership rehydrated, decoded frames resumed, identities/tracks remained stable, endpoint counts stayed at one each, and explicit leave drained both endpoints. The server-process restart gate is now PASS at same-host loopback scope. The second-device/separate-network gate is **BLOCKED**: the existing Codespaces checkout has no second browser device, independent client network, public HTTPS/ICE route, public TURN relay, or owner approval for real-phone/mobile-data field testing. Remote NAT/TURN remains unverified. T02 remains OPEN. Evidence is in [session-log.md](./session-log.md) and [known-limitations.md](./known-limitations.md).
 
 ### T03 — Public Internet connectivity, ICE, STUN, TURN, and network deployment
 
@@ -225,7 +225,7 @@ Add other out-of-track ideas to this table only, with a falsifiable hypothesis, 
 |---|---|---|---|
 | T00 Repository truth | IMPLEMENTED; atlas remains pinned to code baseline `a8d94f5617a21d33fb2284a9f355cd721a1974ce` | 13-chapter source/function/test/browser/script/evidence atlas; `AGENTS.md`; `.github/copilot-instructions.md`; reusable `.github/prompts/hami-session-1.prompt.md`; manifest; mandatory pre-change scan. Charter/prompt installation: commit `4930f3e`, evidence in `docs/session-log.md` | Maintain the source pin and run the pre-change scan every time; review the atlas/docs pin when source ownership changes |
 | T01 SFU correctness | COMPLETE — UNIT-TESTED / LOCAL-LOOPBACK-TESTED | Checkpoint `ca238c34328843822c75ff83a91087d1541ecf3d`; Pion router, room runtimes, isolation, bounded queues, NACK/retransmit, slow-viewer handling, compressed H.264/Opus forwarding, two-room browser-serving RTP/RTCP feedback isolation, five-room concurrent churn/recreation, and active-room browser-serving shutdown drain. Detailed evidence: `docs/session-log.md` | No remaining T01 gate. Remote media and production-safe capacity are not certified; see T03/T05 |
-| T02 Session lifecycle | Partially IMPLEMENTED + TESTED_LOCAL | Server 15s disconnect grace and terminal cleanup; opt-in HamiClient bounded media/event reconnect; real same-host Chromium UDP interruption/recovery; explicit token-provider refresh; full `serve` process restart with publisher/viewer media, membership, identity, endpoint, and cleanup evidence; evidence in `docs/session-log.md` | Remote/NAT/TURN recovery, full browser matrix |
+| T02 Session lifecycle | Partially IMPLEMENTED + TESTED_LOCAL; remote gate BLOCKED | Server 15s disconnect grace and terminal cleanup; opt-in HamiClient bounded media/event reconnect; real same-host Chromium UDP interruption/recovery; explicit token-provider refresh; full `serve` process restart with publisher/viewer media, membership, identity, endpoint, and cleanup evidence; evidence in `docs/session-log.md` | Second-device/separate-network recovery, remote/NAT/TURN recovery, full browser matrix |
 | T03 Public network | Partially IMPLEMENTED / UNKNOWN end-to-end | Public ICE settings, STUN/TURN code, credentials, relay config | Remote publish/watch, verified TURN and restrictive-network matrix |
 | T04 Media quality | UNIT-TESTED / LOCAL-LOOPBACK-TESTED | RTP/frame, NACK/cache, keyframe recovery, simulcast, slow-viewer queues; Opus helpers remain test-only fixtures, not a wired production audio service | Decoded-frame WAN quality, impairment matrix, A/V and long-session evidence |
 | T05 Capacity | UNKNOWN against hardware-qualified targets | 5,000 room-identity ceiling with lazy runtime allocation; recorded 5,000-empty-identity M5 test; process defaults 100 publishers / 500 subscribers; separate single-room proof anchors | 5,000 identities on M5, 1,024 on a named low-end PC, 10+5,000 real serve profile, and aggregate active-room curve |
@@ -346,18 +346,29 @@ commands, exit codes, and evidence artifacts when work is performed.
    such. The bounded package race checks, focused regressions, normal full
    suite, vet, and build passed in their recorded runs; those results do not
    certify all concurrency behavior or production security. This closes V1
-   only. T01 room-isolation, forwarding, shutdown, and network-evidence
-   requirements remain open; V2 is not authorized. See
-   `docs/fail-before-pass-after-register.md` and the 9 Dec 2026 session log.
+   only. At the 9 Dec 2026 checkpoint, T01 room-isolation, forwarding,
+   shutdown, and network-evidence requirements remained open and V2 was not
+   authorized. See `docs/fail-before-pass-after-register.md` and the 9 Dec
+   2026 session log.
    **Local evidence commit:** `a81f593d26113079d267ec82df62b5c46db3f43e`
    (not pushed).
+
+   **Dated clarification (10 Dec 2026):** the preceding paragraph preserves
+   the historical 9 Dec 2026 status. The canonical T01 section and status
+   table now record T01 COMPLETE at unit and same-host loopback scope, while
+   remote media and production-safe capacity remain gated under T03/T05.
+   T02 is OPEN with same-host browser evidence and a blocked remote-network
+   gate. V2 is therefore authorized under T00; its execution does not change
+   the fixed T00-to-T10 order or close any later track.
 2. **V2 — Exclude build binaries from the source manifest** — parent track:
-   T00. **Evidence: RAN (as supplied; independently verify).** Ensure
-   `/hami-core` and `*.test` build artifacts are ignored, ELF and Mach-O
-   binaries are skipped by `scripts/source-manifest.py`, and focused tests
-   cover the behavior. **Acceptance:** after rebuilding, the manifest
-   generator and `python3 scripts/source-manifest.py --check` pass, including
-   the new focused tests.
+   T00. **Evidence: IN PROGRESS; Linux/Codespaces verified, macOS pending.**
+   Ensure `/hami-core` and `*.test` build artifacts are ignored, ELF and
+   Mach-O binaries are skipped by `scripts/source-manifest.py`, and focused
+   tests cover the behavior. **Acceptance:** after rebuilding on both
+   machines, the manifest generator and
+   `python3 scripts/source-manifest.py --check` pass, including the new
+   focused tests. The current Linux run passes; the Mac run remains blocked
+   because this environment cannot access the owner's Mac checkout.
 3. **V3 — Reconcile jobs 2.1–2.10 evidence and stale documentation** — parent
    track: T00, then the existing implementation owner track for each finding.
    **Evidence: READ (as supplied).** Record the test evidence for every job
