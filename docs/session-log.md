@@ -1,5 +1,17 @@
 # Session log
 
+## 2026-12-10 — T00-V2 cross-platform source-manifest closure
+
+- **Task:** Close T00-V2 using independently verified macOS and Linux evidence for the exact canonical source revision, without extending the claim to T02 or production reliability.
+- **Track and order:** T00 — Repository truth and change control; order 1/11. V2 remains subordinate to T00 and does not change the fixed T00-to-T10 roadmap.
+- **Scope clause:** Exclude `/hami-core` and `*.test` build artifacts from Git and the source manifest, detect ELF and Mach-O binaries, and prove the behavior with focused tests on both platforms.
+- **Existing owners:** `docs/MASTER-TRACK.md`, `scripts/source-manifest.py`, `scripts/test_source_manifest.py`, `.gitignore`, and `docs/source-manifest.json`.
+- **Canonical revision:** `b2af5d69b87b971b92f76e207f654db208733a77`.
+- **Mac evidence:** Go 1.27.4 darwin/arm64 built `hami-core` and `hami-media.test` in temporary storage; both were identified as Mach-O 64-bit ARM64. Existing repository paths remained ignored by Git. `python3 scripts/test_source_manifest.py` passed 3 tests, and `python3 scripts/source-manifest.py --check` passed before and after both builds. The working tree was clean at the canonical revision; temporary build outputs were removed and existing binaries preserved.
+- **Codespaces evidence:** Go 1.27.4 linux/amd64 built both artifacts as ELF; existing repository paths were ignored by Git. Three source-manifest tests and the manifest check passed. `go vet ./...` and `go build ./...` passed, browser SDK tests passed 63/63, fuzz smoke passed, and leak scan reported zero leaks. Normal and race Go suites passed with only `TestClusterDWHIPFFmpegEncoderAttempt` excluded because this host's FFmpeg lacks the `whip` muxer; that test is unverified and its exclusion is not a pass.
+- **Decision:** V2 is COMPLETE only for source-manifest build-artifact handling and cross-platform verification at the exact canonical revision. T02 remains OPEN, and remote recovery, production capacity, public-network behavior, and full system reliability remain unverified.
+- **Repository state:** Canonical `main` at `b2af5d69b87b971b92f76e207f654db208733a77`; this documentation-only closure is pending validation and commit.
+
 ## 2026-12-10 — T00 track clarification and V2 Linux verification
 
 - **Task:** Reconcile the historical V1 appendix with the canonical T01/T02 status, add explicit Git-ignore coverage for V2 build artifacts, and run the requested V2 checks in Codespaces without claiming the unavailable Mac evidence.

@@ -361,14 +361,20 @@ commands, exit codes, and evidence artifacts when work is performed.
    gate. V2 is therefore authorized under T00; its execution does not change
    the fixed T00-to-T10 order or close any later track.
 2. **V2 — Exclude build binaries from the source manifest** — parent track:
-   T00. **Evidence: IN PROGRESS; Linux/Codespaces verified, macOS pending.**
-   Ensure `/hami-core` and `*.test` build artifacts are ignored, ELF and
-   Mach-O binaries are skipped by `scripts/source-manifest.py`, and focused
-   tests cover the behavior. **Acceptance:** after rebuilding on both
-   machines, the manifest generator and
-   `python3 scripts/source-manifest.py --check` pass, including the new
-   focused tests. The current Linux run passes; the Mac run remains blocked
-   because this environment cannot access the owner's Mac checkout.
+   T00. **Status: COMPLETE at the source-manifest build-artifact boundary.**
+   The exact canonical source revision `b2af5d69b87b971b92f76e207f654db208733a77`
+   was verified independently on macOS and Linux. On macOS/arm64, Go 1.27.4
+   built the Hami Core and test binaries as Mach-O 64-bit ARM64, both output
+   paths were ignored by Git, and the three focused manifest tests plus
+   manifest checks passed before and after the builds. On Linux/amd64, Go
+   1.27.4 built both artifacts as ELF, both paths were ignored by Git, and
+   the same focused tests and manifest checks passed. The Linux validation
+   also passed `go vet ./...`, `go build ./...`, 63 browser SDK tests, fuzz
+   smoke, and leak scan; normal and race Go suites passed with only
+   `TestClusterDWHIPFFmpegEncoderAttempt` excluded because that host's
+   FFmpeg lacks the `whip` muxer. This closes only build-artifact handling
+   and manifest verification. It does not close T02, production capacity,
+   remote recovery, or full system reliability.
 3. **V3 — Reconcile jobs 2.1–2.10 evidence and stale documentation** — parent
    track: T00, then the existing implementation owner track for each finding.
    **Evidence: READ (as supplied).** Record the test evidence for every job
