@@ -476,3 +476,28 @@ func verifySFUTURNRelayMedia(t *testing.T, relayConfig webrtc.Configuration) {
 	t.Logf("part3 TURN relay proof: video frames sent=%d video packets received=%d",
 		sent.counts.videoFrames, videoSnapshot.PacketsReceived)
 }
+
+func TestSFUTURNTCPAndTLSConfigFromEnv(t *testing.T) {
+	t.Setenv("HAMI_SFU_TURN_USERNAME", "alice")
+	t.Setenv("HAMI_SFU_TURN_PASSWORD", "turn-secret")
+	t.Setenv("HAMI_SFU_TURN_TCP_LISTEN", "127.0.0.1:3478")
+	t.Setenv("HAMI_SFU_TURN_TLS_LISTEN", "127.0.0.1:5349")
+
+	// Missing cert/key must fail closed.
+	if _, _, err := sfuTURNConfigFromEnv(); err == nil {
+		t.Fatal("expected HAMI_SFU_TURN_TLS_LISTEN without cert/key to fail")
+	}
+
+	t.Setenv("HAMI_SFU_TURN_TLS_CERT_FILE", "/tmp/cert.pem")
+	t.Setenv("HAMI_SFU_TURN_TLS_KEY_FILE", "/tmp/key.pem")
+	cfg, configured, err := sfuTURNConfigFromEnv()
+	if err != nil {
+		t.Fatalf("sfuTURNConfigFromEnv with TCP/TLS: %v", err)
+	}
+	if !configured {
+		t.Fatal("expected configured=true")
+	}
+	if cfg.TCPListenAddr != "127.0.0.1:3478" || cfg.TLSListenAddr != "127.0.0.1:5349" {
+		t.Fatalf("unexpected TCP/TLS listen addrs: %+v", cfg)
+	}
+}
