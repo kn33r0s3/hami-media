@@ -87,6 +87,12 @@ candidate address/UDP-range mapping. The address is reserved documentation
 space gathered on a local socket; it is not public-network proof. The
 atlas-wide source pin remains stale relative to current `main`.
 
+**Incremental T06 SDK note (10 December 2026):** Chapter 11 now records the
+TypeScript declaration import regression and pinned compiler check. The local
+package tarball and CJS/ESM smoke checks do not establish remote installation,
+registry publication, or a supported-browser matrix. The atlas-wide source
+pin remains explicitly stale relative to current `main`.
+
 ## Chapters
 
 1. [System context, repository topology, startup and room ownership](01-system-process-room.md)

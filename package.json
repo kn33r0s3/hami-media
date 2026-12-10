@@ -33,6 +33,12 @@
     "docs/known-limitations.md",
     "deploy/README.md"
   ],
+  "scripts": {
+    "test:types": "tsc --noEmit --strict --target ES2020 --module ESNext --moduleResolution Bundler --lib DOM,ES2020 sdk/web/index.types.test.ts"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  },
   "engines": {
     "node": ">=18"
   }

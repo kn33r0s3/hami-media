@@ -21,6 +21,7 @@ hami-media.test
 # Compiled outputs and test binaries: never commit or hash them.
 /hami-core
 *.test
+/node_modules/
 
 # Python bytecode.
 __pycache__/

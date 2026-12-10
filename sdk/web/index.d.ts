@@ -232,5 +232,4 @@ export declare class HamiDirectPeer {
   closeAll(): void;
 }
 
-export { HamiClient, HamiDirectPeer };
 export default HamiClient;

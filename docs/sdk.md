@@ -4,7 +4,10 @@ Status: **browser SDK package v0.5.0**. The package metadata, runtime
 `HamiClient.VERSION`, and this document agree on v0.5.0. The root package
 exports HamiClient, HamiDirectPeer, HamiLiveState, and HamiPeerTree through
 CommonJS, ESM, and TypeScript declarations. This is package/version alignment,
-not registry publication or a completed browser support matrix.
+not registry publication or a completed browser support matrix. The declaration
+entrypoint is compile-checked with `npm run test:types`; a local packed-tarball
+install has also passed CommonJS, ESM, and TypeScript import checks in a clean
+consumer.
 
 The supported client integration surface is the browser WebRTC SDK in
 `sdk/web/hami.js`, exported as the `hami-media-client` package. It can be

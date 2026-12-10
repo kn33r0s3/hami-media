@@ -609,3 +609,113 @@
 - **Failures and changes:** No code or test changed and no issue was reproduced. The 5,000-identity test and 100-runtime test were intentionally NOT run because the swap preflight failed; no scale proof, load test, benchmark, or active-media run was started. No swap settings/files were touched.
 - **Disposition:** T05 remains PARTIAL. The 1,024-identity named-PC run, current-source M5 5,000-identity/runtime repeat, active idle signaling/SSE ladder, 10-publisher/5,000-viewer real-media target, aggregate active-room curve, noisy-neighbor/soak, and remote-network evidence remain open. Next executable Mac action is to rerun the documented preflight when used swap is within 512 MiB and swapouts remain unchanged through the authorized bounded tests; do not proceed on this host otherwise.
 - **CI/publication:** No CI run has checked the T05 evidence record; no push or PR was made.
+
+## 2026-12-10 — T06 SDK TypeScript import regression
+
+- **Task:** Reconcile the package's TypeScript declarations with its existing named/default exports and validate the developer package using local tools only.
+- **Track and order:** T06 — Developer SDK, integration, and importability; 7/11.
+- **Scope clause:** “browser SDK lifecycle/types/entrypoints; install/version discipline; publish/subscribe discovery; per-subscription cleanup; backend token issuer; error semantics; reconnect; vertical-feed/multi-participant examples; browser matrix; deployment contract.”
+- **Existing owners:** `package.json` owns package exports and test tooling; `sdk/web/index.d.ts` owns declarations; `sdk/web/index.mjs` and `sdk/web/index.cjs` own ESM/CommonJS runtime entrypoints; `sdk/web/index.test.js` owns runtime export tests. No second SDK or runtime owner was added.
+- **Classification before fix:** CJS/ESM production entrypoints and browser SDK tests already passed. TypeScript declaration imports were incomplete: named classes were declared with `export declare class` and redundantly re-exported at the end of `sdk/web/index.d.ts`.
+- **Environment:** macOS 26.6.2 arm64, Node v26.8.1, npm 11.19.0, pinned TypeScript 7.0.2. T06 work started from local `HEAD` `d2486e20331f56ae695597723a938debdc286561`; working tree was clean before this T06 documentation update and the TypeScript regression work. The local browser matrix is not documented; no real browser matrix or remote install was tested.
+- **Fail-before regression:** Added `sdk/web/index.types.test.ts` to import the package's default and named HamiClient exports, HamiDirectPeer, and HamiClientOptions, plus `npm run test:types` and pinned TypeScript 7.0.2. Before changing the declaration, `npm run test:types` exited 1 with TS2323/TS2484 duplicate-export errors. Log `/tmp/hami-t06-typescript-import-fail-before-20261210.log`, SHA-256 `38d18a3f685c3fef0af7a968d4813fa8b6374c469915b3c91390bc4ff41e0b54`.
+
+  Last output lines (the complete failing output):
+
+  ```text
+  > hami-media-client@0.5.0 test:types
+  > tsc --noEmit --strict --target ES2020 --module ESNext --moduleResolution Bundler --lib DOM,ES2020 sdk/web/index.types.test.ts
+
+  sdk/web/index.d.ts(77,22): error TS2323: Cannot redeclare exported variable 'HamiClient'.
+  sdk/web/index.d.ts(224,22): error TS2323: Cannot redeclare exported variable 'HamiDirectPeer'.
+  sdk/web/index.d.ts(235,10): error TS2323: Cannot redeclare exported variable 'HamiClient'.
+  sdk/web/index.d.ts(235,10): error TS2484: Export declaration conflicts with exported declaration of 'HamiClient'.
+  sdk/web/index.d.ts(235,22): error TS2323: Cannot redeclare exported variable 'HamiDirectPeer'.
+  sdk/web/index.d.ts(235,22): error TS2484: Export declaration conflicts with exported declaration of 'HamiDirectPeer'.
+  ```
+- **Fix and pass-after:** Removed only the redundant `export { HamiClient, HamiDirectPeer };` declaration; the classes remain named exports through their class declarations and HamiClient remains the default export. `npm run test:types` exited 0. Log `/tmp/hami-t06-typescript-import-pass-after-20261210.log`, SHA-256 `90fd5b678b7232456d5f4138d55b53e5834cacfe796e159c5760dd98014f9531`.
+
+  Last output lines:
+
+  ```text
+  > hami-media-client@0.5.0 test:types
+  > tsc --noEmit --strict --target ES2020 --module ESNext --moduleResolution Bundler --lib DOM,ES2020 sdk/web/index.types.test.ts
+  ```
+- **SDK regression suite:** `node --test sdk/web/hami.test.js sdk/web/livestate.test.js sdk/web/hami-direct.test.js sdk/web/peertree.test.js sdk/web/index.test.js` exited 0: 64 passed, 0 failed, 0 skipped; duration 211.876917 ms. Final log `/tmp/hami-t06-sdk-final-20261210.log`, SHA-256 `8f8270403b827ad6477f609d4086e3a9945f329eb253f169328720a16be0ce2c`.
+
+  Last 30 output lines:
+
+  ```text
+  ✔ publisher reconnect refreshes an expired token before rejoining (0.410792ms)
+  ✔ viewer reconnect refreshes an expired token before rejoining (0.74725ms)
+  ✔ token provider rejects mismatched room, subject, role, or expiry (0.557583ms)
+  ✔ concurrent token refreshes share one provider result (0.120208ms)
+  ✔ publish and subscribe reject missing signed-token identities before negotiation (0.072583ms)
+  ✔ package exposes the browser client through CommonJS and ESM imports (1.735208ms)
+  ✔ CommonJS package entry keeps HamiClient default and exposes named helpers (3.37825ms)
+  ✔ ESM package entry exposes the same named helpers and default client (2.110333ms)
+  ✔ browser framing is byte-compatible with the Go HLS1 header (1.470208ms)
+  ✔ decoder respects typed-array offsets and lengths (0.151916ms)
+  ✔ receiver accepts snapshots and skips stale or missing volatile states (0.105459ms)
+  ✔ new epoch requires a snapshot and old-epoch replay cannot roll back (0.057708ms)
+  ✔ receiver returns defensive payload copies (0.172459ms)
+  ✔ malformed, invalid and oversize frames are rejected (0.365042ms)
+  ✔ P2P state channel is unordered and zero-retransmission (0.079208ms)
+  ✔ sendState requires open channel and sends complete binary state (0.073375ms)
+  ✔ bound data channel applies state and ignores replay (0.10375ms)
+  ✔ planner creates a deterministic bounded relay tree (0.619292ms)
+  ✔ relay peers are preferred as parents and viewers stay leaves (0.085416ms)
+  ✔ planner output is invariant to peer roster ordering (0.082625ms)
+  ✔ planner rejects invalid rosters, duplicates and invalid limits (0.177083ms)
+  ✔ every non-root peer is assigned once or sent to fallback (0.059958ms)
+  ℹ tests 64
+  ℹ suites 0
+  ℹ pass 64
+  ℹ fail 0
+  ℹ cancelled 0
+  ℹ skipped 0
+  ℹ todo 0
+  ℹ duration_ms 211.876917
+  ```
+- **Packed package:** `npm pack --pack-destination /tmp/hami-t06-package-smoke-after-types-20261210` exited 0 and produced 19 files, 63.1 kB. Tarball SHA-256 `be15532312639479f15b986702c1d401e9249a30b0e2b27be093fae6d665bfe4`; pack log `/tmp/hami-t06-package-pack-after-types-20261210.log`, SHA-256 `5189cf718bd86deb1c79578a8832fbdb4a9fdc1f093c2efadeeafacf596e8dde`. The package file allowlist excludes the TypeScript test fixture.
+
+  Last 30 pack output lines:
+
+  ```text
+  npm notice 11.3kB LICENSE
+  npm notice 12.1kB README.md
+  npm notice 3.3kB deploy/README.md
+  npm notice 13.1kB docs/agent-integration.md
+  npm notice 5.2kB docs/api-auth.md
+  npm notice 15.3kB docs/api.md
+  npm notice 11.2kB docs/configuration.md
+  npm notice 8.7kB docs/developer-integration.md
+  npm notice 29.4kB docs/known-limitations.md
+  npm notice 9.3kB examples/feed.html
+  npm notice 1.2kB package.json
+  npm notice 11.7kB sdk/web/hami-direct.js
+  npm notice 49.2kB sdk/web/hami.js
+  npm notice 469B sdk/web/index.cjs
+  npm notice 8.1kB sdk/web/index.d.ts
+  npm notice 624B sdk/web/index.mjs
+  npm notice 7.2kB sdk/web/livestate.js
+  npm notice 2.3kB sdk/web/peertree.js
+  npm notice 7.7kB sdk/web/README.md
+  npm notice Tarball Details
+  npm notice name: hami-media-client
+  npm notice version: 0.5.0
+  npm notice filename: hami-media-client-0.5.0.tgz
+  npm notice package size: 63.1 kB
+  npm notice unpacked size: 207.3 kB
+  npm notice shasum: 4dd9a4204ff739a6797b0fab9691d8b5fbaee06b
+  npm notice integrity: sha512-5kn2IRDah9t2K[...]mGDdauM2CplWA==
+  npm notice total files: 19
+  npm notice
+  hami-media-client-0.5.0.tgz
+  ```
+- **Clean local consumer:** `npm init --yes` and `npm install --ignore-scripts --no-audit --no-fund ../hami-media-client-0.5.0.tgz` exited 0; install output `added 1 package in 95ms`, log `/tmp/hami-t06-package-consumer-install-after-types-20261210.log`, SHA-256 `e63296e1f3c62f3c5edc301eae7d4aed2f266559176d78ad6fc97e40337ea4e2`. CJS smoke exited 0 (`CJS package import PASS 0.5.0`), log SHA-256 `9451d5f1dcda6010dac5c4325fbb7183e9a17d72b1a201f395157f36fc45be0f`; ESM smoke exited 0 (`ESM package import PASS 0.5.0`), log SHA-256 `1504ceccafecae3e60bf9bd4524f4253c56ec86aa5bcab08e08462324cce52ed`. These are local tarball/consumer checks, not a remote GitHub installation or npm registry publication.
+- **Packed-consumer TypeScript check:** `./node_modules/.bin/tsc --noEmit --strict --target ES2020 --module ESNext --moduleResolution Bundler --lib DOM,ES2020 /tmp/hami-t06-package-smoke-after-types-20261210/consumer/types-smoke.ts` exited 0 and printed `clean packed-consumer TypeScript import: PASS`; log `/tmp/hami-t06-clean-consumer-types-after-20261210.log`, SHA-256 `39b4e554e6f5b4029be76bfdd5301f36b563c63fa2707b547d44fcac8ec8d2a6`. The scratch consumer fixture was removed after the check.
+- **Changes:** Added a pinned TypeScript dev dependency and package type-test script; added the consumer import fixture; removed the duplicate declaration export; ignored `/node_modules/`; updated T06 status, SDK/limitation/changelog/atlas docs, and fail-before/pass-after evidence. Runtime JavaScript and server behavior did not change.
+- **Disposition:** Local T06 package entrypoint and TypeScript import checks pass. T06 remains PARTIAL: remote GitHub/registry install, a documented real supported-browser matrix, and browser publish/subscribe runs on those browsers remain open. Registry publication is not claimed. Hami Live remains deferred; no native SDK was added.
+- **Final validation:** `npm run test:types` exited 0 (log `/tmp/hami-t06-typescript-final-20261210.log`, SHA-256 `90fd5b678b7232456d5f4138d55b53e5834cacfe796e159c5760dd98014f9531`); the clean packed-consumer TypeScript check exited 0 (log `/tmp/hami-t06-clean-consumer-types-after-20261210.log`, SHA-256 `39b4e554e6f5b4029be76bfdd5301f36b563c63fa2707b547d44fcac8ec8d2a6`); `python3 scripts/test_source_manifest.py` exited 0 (3 tests; `/tmp/hami-t06-manifest-tests-20261210.log`, SHA-256 `89d79feb3f9f4d5bed17f078329c6f6a7f786ac18d354f60aad23051c243b39e`); `python3 scripts/source-manifest.py --check` exited 0 (`source manifest: PASS`; `/tmp/hami-t06-manifest-check-20261210.log`, SHA-256 `f363845d2b49b81f3a9bf5fe4aeb1efceb4c725c5485889d14b75efa0b52fe59`); `python3 scripts/leak-scan.py .` exited 0 (`310 files, 0 leak(s)`; `/tmp/hami-t06-leak-scan-20261210.log`, SHA-256 `374fe2a0d3f02ebcaabd8db05d43258f8e3c2bcf82b9e78597541fcc3c3b6dcb`); `git diff --check` exited 0. `npm pack --dry-run --json` exited 0 with 19 files, declaration included, and regression fixture excluded; JSON log `/tmp/hami-t06-package-dry-run-final-20261210.json`, SHA-256 `557a2b41621e6ae335aa37671c5c454d284d4eec799d64112c6a59c11da85c53`.
+- **CI/publication:** No CI run, push, or PR was performed. Local validation is complete; the T06 changes are pending a local commit. The atlas README and chapter continue to identify the atlas-wide source pin as stale rather than silently re-pinning the snapshot.

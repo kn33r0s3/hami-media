@@ -447,10 +447,12 @@ runners. They are sandbox failures, not code failures.
   digest pin on the base images (job 17.1, partial).
 - **Browser SDK package is present but not support-matrix-certified.**
   `package.json`, `HamiClient.VERSION`, and `docs/sdk.md` now agree on v0.5.0,
-  and 63 browser tests plus direct CommonJS/ESM import smoke pass. The package
-  has not been published or installed from a clean external package, TypeScript
-  declaration compilation was unavailable here, and the supported browser
-  matrix remains incomplete. Native SDKs are not implemented; see
+  and 64 browser SDK tests, a clean local packed-tarball install with CJS/ESM
+  imports, and pinned TypeScript 7.0.2 package-import checks against the repo
+  and installed tarball pass. The package has not been published or installed
+  from its remote GitHub source;
+  the supported browser matrix remains incomplete. Native SDKs are not
+  implemented; see
   `docs/sdk.md`.
 - **CI is wired and exact-head green.** Commit
   `5c6282ec15f74003d35832cfc9bd0730e92116a1` passed both `check` and
