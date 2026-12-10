@@ -6,6 +6,8 @@ hami-media
 # Run logs and measurement output stay out of the repo, except the recorded
 # local safe-suite summary referenced by docs/change-log.md.
 *.log
+/test/multiroom_browser_results*.json
+/test/*browser_results*.json
 /results/*
 !/results/test-all/
 /results/test-all/*/

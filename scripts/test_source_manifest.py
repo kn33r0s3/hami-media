@@ -44,6 +44,35 @@ class SourceManifestTest(unittest.TestCase):
             document = json.loads((root / "docs" / "source-manifest.json").read_text())
             self.assertEqual(sorted(document["files"]), ["example.go"])
 
+    def test_manifest_skips_browser_result_outputs(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            (root / ".gitignore").write_bytes(GITIGNORE.read_bytes())
+            (root / "test").mkdir()
+            outputs = [
+                root / "test" / "multiroom_browser_results-2099-01-01T00-00-00-000Z.json",
+                root / "test" / "multiroom_browser_results.json",
+            ]
+            for output in outputs:
+                output.write_text('{"pass":true}\n')
+                subprocess.run(["git", "-C", str(root), "add", "-f", str(output.relative_to(root))], check=True)
+            generate = subprocess.run(
+                ["python3", str(SCRIPT), "--root", str(root)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(generate.returncode, 0, generate.stderr)
+            document = json.loads((root / "docs" / "source-manifest.json").read_text())
+            for output in outputs:
+                self.assertNotIn(output.relative_to(root).as_posix(), document["files"])
+
+    def test_browser_harness_defaults_results_outside_test_directory(self):
+        harness = (SCRIPT.parent.parent / "test" / "browser_e2e.mjs").read_text()
+        self.assertIn("HAMI_E2E_RESULTS", harness)
+        self.assertIn("mkdtempSync", harness)
+        self.assertNotIn("|| `test/multiroom_browser_results-", harness)
+
     def test_check_detects_source_changes(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

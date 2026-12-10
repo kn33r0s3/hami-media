@@ -21,7 +21,9 @@ const browserScaleRooms = Number(process.env.HAMI_E2E_BROWSER_SCALE_ROOMS || 0);
 const chromePath = process.env.HAMI_E2E_CHROME ||
   '/Users/nirojpaudyal/Library/Caches/ms-playwright/chromium-1243/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing';
 const testRunID = new Date().toISOString().replace(/[:.]/g, '-');
-const resultsPath = process.env.HAMI_E2E_RESULTS || `test/multiroom_browser_results-${testRunID}.json`;
+const defaultResultsDirectory = fs.mkdtempSync(`${os.tmpdir()}/hami-browser-e2e-`);
+const resultsPath = process.env.HAMI_E2E_RESULTS ||
+  `${defaultResultsDirectory}/multiroom_browser_results-${testRunID}.json`;
 const externalServerURI = (process.env.HAMI_E2E_SERVER_URL || '').replace(/\/$/, '');
 const SERVER_PORT = 8095;
 const CDP_PORT = 9225;

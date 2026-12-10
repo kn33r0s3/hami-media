@@ -18,6 +18,13 @@ NATIVE_BINARY_MAGIC = (
 def is_generated_artifact(root: Path, path: Path) -> bool:
     if "__pycache__" in path.parts or path.suffix == ".pyc":
         return True
+    if (
+        len(path.parts) >= 2
+        and path.parts[0] == "test"
+        and path.suffix == ".json"
+        and ("browser_results" in path.name or path.name.startswith("multiroom_browser_results"))
+    ):
+        return True
     try:
         with (root / path).open("rb") as handle:
             return handle.read(4).startswith(NATIVE_BINARY_MAGIC)
