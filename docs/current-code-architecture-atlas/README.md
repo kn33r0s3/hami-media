@@ -81,6 +81,12 @@ viewer peers and confirms they cannot start extra reconnects. This is fake-peer
 unit evidence only; the atlas-wide source pin above remains stale relative to
 current `main`.
 
+**Incremental T03 ICE note (10 December 2026):** Chapter 10 now lists local
+production-owner tests for public ICE environment validation and generated
+candidate address/UDP-range mapping. The address is reserved documentation
+space gathered on a local socket; it is not public-network proof. The
+atlas-wide source pin remains stale relative to current `main`.
+
 ## Chapters
 
 1. [System context, repository topology, startup and room ownership](01-system-process-room.md)

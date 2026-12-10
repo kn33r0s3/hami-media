@@ -22,6 +22,13 @@ remains unverified.
 See `docs/session-log.md` and `docs/known-limitations.md` for evidence and
 boundaries.
 
+The 10 Dec 2026 T03 local audit adds tests for public ICE configuration
+validation and the generated candidate's advertised address/UDP range. This
+does not change the production path: the candidate uses documentation-only
+address space on a local socket, and public NAT/TURN delivery remains
+unverified. The architecture snapshot above remains pinned to its recorded
+source revision.
+
 ## What hami-media is
 
 A WebRTC forwarding server that can host multiple isolated rooms in one
