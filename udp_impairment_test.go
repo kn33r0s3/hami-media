@@ -164,6 +164,122 @@ func TestUDPImpairmentMuxDropsOnlySelectedPeerInBothDirections(t *testing.T) {
 	}
 }
 
+func TestBrowserServeTerminalFailureReconnect(t *testing.T) {
+	if os.Getenv("HAMI_RUN_BROWSER_TERMINAL_FAILURE") != "1" {
+		t.Skip("set HAMI_RUN_BROWSER_TERMINAL_FAILURE=1 to run the real-browser terminal ICE failure proof")
+	}
+	chromePath := os.Getenv("HAMI_E2E_CHROME")
+	if chromePath == "" {
+		t.Fatal("HAMI_E2E_CHROME is required")
+	}
+	binaryPath := os.Getenv("HAMI_E2E_BINARY")
+	if binaryPath == "" {
+		t.Fatal("HAMI_E2E_BINARY is required")
+	}
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatalf("find Node.js for browser E2E harness: %v", err)
+	}
+
+	settings, baseMux, err := loopbackSettings(true, 8*1024*1024)
+	if err != nil {
+		t.Fatalf("create loopback ICE mux: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := baseMux.Close(); err != nil {
+			t.Errorf("close loopback ICE mux: %v", err)
+		}
+	})
+	controller := newUDPImpairmentController()
+	impairmentMux := newUDPImpairmentMux(baseMux, controller)
+	settings.SetICEUDPMux(impairmentMux)
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
+
+	const adminKey = "hami-terminal-failure-admin-key-32"
+	server, verifier, _ := newBrowserServeTestServerWithAPI(t, adminKey, api)
+	server.settingsByShard = []webrtc.SettingEngine{settings}
+	server.muxByShard = []ice.UDPMux{impairmentMux}
+	server.muxes = []ice.UDPMux{impairmentMux}
+	state := newServeState()
+	state.openRoom(verifier.room)
+	server.rooms.onRoomCreated = state.openRoom
+	server.rooms.onRoomClosed = state.closeRoom
+
+	controlHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeM7HJSONError(w, http.StatusMethodNotAllowed, &net.AddrError{Err: "POST required", Addr: r.URL.Path})
+			return
+		}
+		if !isLoopbackRemoteAddr(r.RemoteAddr) {
+			writeM7HJSONError(w, http.StatusForbidden, &net.AddrError{Err: "UDP terminal-failure control accepts loopback clients only", Addr: r.RemoteAddr})
+			return
+		}
+		var request struct {
+			Address string `json:"address"`
+			Enabled bool   `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			writeM7HJSONError(w, http.StatusBadRequest, err)
+			return
+		}
+		if request.Address != "" {
+			target, err := net.ResolveUDPAddr("udp4", request.Address)
+			if err != nil || target.Port == 0 {
+				writeM7HJSONError(w, http.StatusBadRequest, &net.AddrError{Err: "valid IPv4 UDP target required", Addr: request.Address})
+				return
+			}
+			if err := controller.setTarget(target); err != nil {
+				writeM7HJSONError(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		controller.setEnabled(request.Enabled)
+		writeM7HJSON(w, http.StatusOK, controller.snapshot())
+	})
+	rootMux := http.NewServeMux()
+	rootMux.Handle("/test/udp-impairment", controlHandler)
+	rootMux.Handle("/", corsMiddleware(newBrowserServeMux(server, state, verifier, true)))
+	httpServer := httptest.NewServer(rootMux)
+	t.Cleanup(httpServer.Close)
+
+	resultsPath := filepath.Join(t.TempDir(), "terminal-failure-results.json")
+	command := exec.Command(nodePath, "test/browser_e2e.mjs")
+	command.Dir = "."
+	command.Env = append(os.Environ(),
+		"HAMI_E2E_BINARY="+binaryPath,
+		"HAMI_E2E_CHROME="+chromePath,
+		"HAMI_E2E_SERVER_URL="+httpServer.URL,
+		"HAMI_E2E_UDP_IMPAIRMENT_CONTROL_URL="+httpServer.URL+"/test/udp-impairment",
+		"HAMI_E2E_NETWORK_IMPAIRMENT_ONLY=0",
+		"HAMI_E2E_TERMINAL_FAILURE_ONLY=1",
+		"HAMI_E2E_RECONNECT_ONLY=0",
+		"HAMI_E2E_PRODUCTION_ONLY=0",
+		"HAMI_E2E_RESULTS="+resultsPath,
+	)
+	command.Stdout = os.Stdout
+	command.Stderr = os.Stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("run real-browser terminal failure harness: %v", err)
+	}
+	var result struct {
+		T02TerminalFailure struct {
+			Pass bool `json:"pass"`
+		} `json:"T02TerminalFailure"`
+	}
+	file, err := os.Open(resultsPath)
+	if err != nil {
+		t.Fatalf("open browser terminal-failure result: %v", err)
+	}
+	defer file.Close()
+	if err := json.NewDecoder(file).Decode(&result); err != nil {
+		t.Fatalf("decode browser terminal-failure result: %v", err)
+	}
+	if !result.T02TerminalFailure.Pass {
+		t.Fatal("browser terminal-failure result did not pass")
+	}
+}
+
 func TestBrowserServeUDPImpairmentReconnect(t *testing.T) {
 	if os.Getenv("HAMI_RUN_BROWSER_UDP_IMPAIRMENT") != "1" {
 		t.Skip("set HAMI_RUN_BROWSER_UDP_IMPAIRMENT=1 to run the real-browser UDP impairment proof")

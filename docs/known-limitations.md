@@ -12,6 +12,18 @@ limitation is not in this file, it is either fixed or it was missed
 
 **Status: PARTIAL — natural UDP recovery, token refresh, and server-process
 restart PASS at same-host browser/loopback scope; remote recovery remains open.**
+
+**Real-browser terminal-failure attempt (10 Dec 2026):** The implementation now
+has a test-only UDP impairment gate that holds the selected browser UDP
+candidate until Chromium reports `failed`, then restores traffic and exercises
+the real HamiClient publisher/viewer recovery path. It also checks explicit
+leave and bounded retry exhaustion. Unit coverage passed 66/66 SDK tests,
+focused Go/race cleanup tests passed, vet/build passed, and the leak scan passed.
+The real-browser gate was attempted with a built `/tmp/hami-media-t02-terminal`
+binary and
+`HAMI_RUN_BROWSER_TERMINAL_FAILURE=1 HAMI_E2E_CHROME=/nonexistent/Chromium.app/Contents/MacOS/Chromium`;
+it exited because Chromium was absent. The gate is NOT PASS, and no
+separate-device/network, NAT, TURN, or physical-browser claim is made.
 `HamiClient` has an opt-in `autoReconnect` path. Focused SDK tests cover
 publisher and viewer terminal rejoin, endpoint release before replacement,
 stable identity/track selection, a 16-second disconnected grace, bounded

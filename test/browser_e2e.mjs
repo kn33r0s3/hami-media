@@ -13,6 +13,7 @@ const productionLoadDurationMS = Number(process.env.HAMI_E2E_PRODUCTION_LOAD_MS 
 const productionStressRepeats = Number(process.env.HAMI_E2E_PRODUCTION_STRESS_REPEATS || 3);
 const productionOnly = process.env.HAMI_E2E_PRODUCTION_ONLY === '1';
 const reconnectOnly = process.env.HAMI_E2E_RECONNECT_ONLY === '1';
+const terminalFailureOnly = process.env.HAMI_E2E_TERMINAL_FAILURE_ONLY === '1';
 const tokenRefreshOnly = process.env.HAMI_E2E_TOKEN_REFRESH_ONLY === '1';
 const serverRestartOnly = process.env.HAMI_E2E_SERVER_RESTART_ONLY === '1';
 const networkImpairmentOnly = process.env.HAMI_E2E_NETWORK_IMPAIRMENT_ONLY === '1';
@@ -1223,6 +1224,258 @@ async function main() {
     console.log('Saved browser results to:', resultsPath);
     cleanup();
     process.exitCode = testResults.T02TokenRefresh.pass ? 0 : 1;
+    return;
+  }
+
+  if (terminalFailureOnly) {
+    const impairmentControlURL = process.env.HAMI_E2E_UDP_IMPAIRMENT_CONTROL_URL;
+    if (!impairmentControlURL) {
+      throw new Error('HAMI_E2E_UDP_IMPAIRMENT_CONTROL_URL is required for the terminal failure scenario');
+    }
+    const setUDPImpairment = async (address, enabled) => {
+      const response = await fetch(impairmentControlURL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(address ? { address, enabled } : { enabled })
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(`UDP impairment control failed: HTTP ${response.status} ${JSON.stringify(body)}`);
+      return body;
+    };
+
+    console.log('--- Testing T02: real browser terminal ICE failure and recovery ---');
+    const publisher = await startPublisher('default', 't02-terminal-publisher');
+    const viewer = await startViewer('default', 't02-terminal-viewer', 1);
+    await publisher.cdp.evalScript(`client.autoReconnect = true`);
+    await viewer.cdp.evalScript(`(() => {
+      const subClient = members.get('t02-terminal-publisher')?.subClients?.[0];
+      if (!subClient) return false;
+      subClient.autoReconnect = true;
+      window.__t02TerminalViewerClient = subClient;
+      window.__t02TerminalSignalingCounts = { publisher: 0, viewer: 0, leave: 0 };
+      const originalFetch = window.fetch.bind(window);
+      window.fetch = (url, options = {}) => {
+        const path = new URL(url, window.location.href).pathname;
+        if (options.method === 'POST' && path === '/publisher') window.__t02TerminalSignalingCounts.publisher++;
+        if (options.method === 'POST' && path === '/viewer') window.__t02TerminalSignalingCounts.viewer++;
+        if (options.method === 'POST' && (path === '/publisher/leave' || path === '/viewer/leave')) window.__t02TerminalSignalingCounts.leave++;
+        return originalFetch(url, options);
+      };
+      return true;
+    })()`);
+
+    const initialStats = await getServerStats();
+    const initialPublisherIdentity = await publisher.cdp.evalScript(`({
+      publisherID: client.publisherID,
+      subscriberRole: window.inspectHamiToken(client.token)?.roles,
+      tokenSubject: window.inspectHamiToken(client.token)?.sub,
+      trackIDs: client._localStream.getTracks().map(track => track.id)
+    })`);
+    const initialViewerIdentity = await viewer.cdp.evalScript(`({
+      viewerID: window.__t02TerminalViewerClient.viewerID,
+      subscriberID: window.__t02TerminalViewerClient.subscriberID,
+      tokenSubject: window.inspectHamiToken(window.__t02TerminalViewerClient.token)?.sub,
+      trackIDs: window.__t02TerminalViewerClient._subscriptionTracks.map(track => track.trackID)
+    })`);
+    await publisher.cdp.evalScript(`(
+      window.__t02TerminalPublisherPCBefore = client.publishPC,
+      window.__t02TerminalPublisherICEStates = [],
+      client.publishPC.addEventListener('iceconnectionstatechange', () =>
+        window.__t02TerminalPublisherICEStates.push(client.publishPC.iceConnectionState)
+      ),
+      true
+    )`);
+    await viewer.cdp.evalScript(`(
+      window.__t02TerminalViewerPCBefore = window.__t02TerminalViewerClient.pc,
+      window.__t02TerminalViewerICEStates = [],
+      window.__t02TerminalViewerClient.pc.addEventListener('iceconnectionstatechange', () =>
+        window.__t02TerminalViewerICEStates.push(window.__t02TerminalViewerClient.pc.iceConnectionState)
+      ),
+      true
+    )`);
+
+    let selectedCandidate = null;
+    const selectedFound = await waitUntil(async () => {
+      selectedCandidate = await publisher.cdp.evalScript(`(async () => {
+        const stats = await client.publishPC.getStats();
+        let pair = null;
+        stats.forEach(report => {
+          if (report.type === 'candidate-pair' &&
+              report.state === 'succeeded' &&
+              (report.nominated || report.selected)) pair = report;
+        });
+        if (!pair) return null;
+        const candidate = stats.get(pair.localCandidateId);
+        return candidate && candidate.address && candidate.port
+          ? { address: candidate.address, port: candidate.port }
+          : null;
+      })()`);
+      return selectedCandidate !== null;
+    }, 'publisher selected ICE candidate for terminal failure', 15000);
+    if (!selectedFound || !selectedCandidate) throw new Error('publisher selected ICE candidate was unavailable');
+
+    await setUDPImpairment(`${selectedCandidate.address}:${selectedCandidate.port}`, true);
+    const publisherFailed = await waitUntil(
+      async () => publisher.cdp.evalScript(`window.__t02TerminalPublisherICEStates.includes('failed')`),
+      'publisher browser ICE state to become failed',
+      60000
+    );
+    const publisherDisconnected = await publisher.cdp.evalScript(`window.__t02TerminalPublisherICEStates.includes('disconnected')`);
+    await setUDPImpairment(null, false);
+
+    const publisherRejoined = publisherFailed && await waitUntil(
+      async () => publisher.cdp.evalScript(`(
+        client.publishPC &&
+        client.publishPC !== window.__t02TerminalPublisherPCBefore &&
+        ['connected', 'completed'].includes(client.publishPC.iceConnectionState)
+      )`),
+      'publisher to rejoin after real terminal ICE failure',
+      30000
+    );
+    const publisherStable = publisherRejoined && await waitUntil(async () => {
+      const stats = await getServerStats();
+      return stats.publishers === 1 && stats.subscribers === 1;
+    }, 'terminal publisher rejoin endpoint/admission counts', 15000);
+
+    const viewerRejoined = publisherStable && await waitUntil(
+      async () => viewer.cdp.evalScript(`(
+        window.__t02TerminalViewerClient.pc &&
+        window.__t02TerminalViewerClient.pc !== window.__t02TerminalViewerPCBefore &&
+        ['connected', 'completed'].includes(window.__t02TerminalViewerClient.pc.iceConnectionState)
+      )`),
+      'viewer to rejoin after real terminal ICE failure',
+      30000
+    );
+    const viewerCurrentTime = await viewer.cdp.evalScript(`members.get('t02-terminal-publisher')?.videoEl.currentTime ?? -1`);
+    const viewerMediaRecovered = viewerRejoined && await waitUntil(
+      async () => viewer.cdp.evalScript(`members.get('t02-terminal-publisher')?.videoEl.currentTime > ${viewerCurrentTime}`),
+      'decoded viewer media to advance after terminal rejoin',
+      15000
+    );
+    const viewerStable = viewerMediaRecovered && await waitUntil(async () => {
+      const stats = await getServerStats();
+      return stats.publishers === 1 && stats.subscribers === 1;
+    }, 'terminal viewer rejoin endpoint/admission counts', 15000);
+
+    const publisherIdentityPreserved = publisherRejoined &&
+      await publisher.cdp.evalScript(`({
+        publisherID: client.publisherID,
+        tokenSubject: window.inspectHamiToken(client.token)?.sub,
+        trackIDs: client._localStream.getTracks().map(track => track.id)
+      })`).then(identity =>
+        identity.publisherID === initialPublisherIdentity.publisherID &&
+        identity.tokenSubject === initialPublisherIdentity.tokenSubject &&
+        JSON.stringify(identity.trackIDs) === JSON.stringify(initialPublisherIdentity.trackIDs)
+      );
+    const viewerIdentityPreserved = viewerRejoined &&
+      await viewer.cdp.evalScript(`({
+        viewerID: window.__t02TerminalViewerClient.viewerID,
+        subscriberID: window.__t02TerminalViewerClient.subscriberID,
+        tokenSubject: window.inspectHamiToken(window.__t02TerminalViewerClient.token)?.sub,
+        trackIDs: window.__t02TerminalViewerClient._subscriptionTracks.map(track => track.trackID)
+      })`).then(identity =>
+        identity.viewerID === initialViewerIdentity.viewerID &&
+        identity.subscriberID === initialViewerIdentity.subscriberID &&
+        identity.tokenSubject === initialViewerIdentity.tokenSubject &&
+        JSON.stringify(identity.trackIDs) === JSON.stringify(initialViewerIdentity.trackIDs)
+      );
+
+    await publisher.cdp.evalScript(`(
+      window.__t02TerminalFailedCountBeforeLeave =
+        window.__t02TerminalPublisherICEStates.filter(state => state === 'failed').length,
+      true
+    )`);
+    let leaveSelectedCandidate = null;
+    const leaveSelectedFound = await waitUntil(async () => {
+      leaveSelectedCandidate = await publisher.cdp.evalScript(`(async () => {
+        const stats = await client.publishPC.getStats();
+        let pair = null;
+        stats.forEach(report => {
+          if (report.type === 'candidate-pair' &&
+              report.state === 'succeeded' &&
+              (report.nominated || report.selected)) pair = report;
+        });
+        if (!pair) return null;
+        const candidate = stats.get(pair.localCandidateId);
+        return candidate && candidate.address && candidate.port
+          ? { address: candidate.address, port: candidate.port }
+          : null;
+      })()`);
+      return leaveSelectedCandidate !== null;
+    }, 'replacement publisher selected candidate before explicit leave', 15000);
+    if (!leaveSelectedFound || !leaveSelectedCandidate) {
+      throw new Error('replacement publisher selected ICE candidate was unavailable');
+    }
+    await setUDPImpairment(`${leaveSelectedCandidate.address}:${leaveSelectedCandidate.port}`, true);
+    const leavePublisherFailed = await waitUntil(
+      async () => publisher.cdp.evalScript(`(
+        window.__t02TerminalPublisherICEStates.filter(state => state === 'failed').length >
+          window.__t02TerminalFailedCountBeforeLeave &&
+        client.publishPC !== window.__t02TerminalPublisherPCBefore
+      )`),
+      'replacement publisher ICE state to become failed before leave',
+      60000
+    );
+    await publisher.cdp.evalScript(`(
+      window.__t02TerminalPublisherPCBeforeLeave = client.publishPC,
+      window.__t02TerminalPublisherCountBeforeLeave =
+        window.__t02TerminalPublisherSignalingCounts.publisher,
+      true
+    )`);
+    await publisher.cdp.evalScript(`(async () => {
+      await client.leave();
+      return true;
+    })()`);
+    await setUDPImpairment(null, false);
+    const publisherLeaveDrained = await waitUntil(async () => {
+      const stats = await getServerStats();
+      return stats.publishers === 0 && stats.subscribers === 0;
+    }, 'explicit terminal publisher leave cleanup', 15000);
+    const publisherLeaveStayedClosed = publisherLeaveDrained && await remainsTrue(async () => {
+      const state = await publisher.cdp.evalScript(`(
+        client.getState() === 'left' &&
+        client.publishPC === null &&
+        window.__t02TerminalPublisherSignalingCounts.publisher ===
+          window.__t02TerminalPublisherCountBeforeLeave
+      )`);
+      const stats = await getServerStats();
+      return state && stats.publishers === 0 && stats.subscribers === 0;
+    }, 2000);
+
+    const ghostCheck = await waitUntil(async () => {
+      const stats = await getServerStats();
+      return stats.publishers === 0 &&
+        stats.subscribers === 0 &&
+        (stats.peers === undefined || stats.peers === 0);
+    }, 'ghost membership and endpoint cleanup', 15000);
+
+    testResults.T02TerminalFailure = {
+      pass: initialStats.publishers === 1 && initialStats.subscribers === 1 &&
+        publisherFailed && publisherDisconnected && publisherRejoined && publisherStable &&
+        viewerRejoined && viewerStable && viewerMediaRecovered &&
+        publisherIdentityPreserved && viewerIdentityPreserved &&
+        leavePublisherFailed && publisherLeaveStayedClosed && ghostCheck,
+      initialEndpoints: { publishers: initialStats.publishers, subscribers: initialStats.subscribers },
+      publisherICEStates: await publisher.cdp.evalScript(`window.__t02TerminalPublisherICEStates`),
+      viewerICEStates: await viewer.cdp.evalScript(`window.__t02TerminalViewerICEStates`),
+      publisherDisconnected,
+      publisherFailed,
+      publisherRejoined,
+      publisherStable,
+      viewerRejoined,
+      viewerStable,
+      viewerMediaRecovered,
+      publisherIdentityPreserved,
+      viewerIdentityPreserved,
+      leavePublisherFailed,
+      publisherLeaveStayedClosed,
+      ghostCheck
+    };
+    fs.writeFileSync(resultsPath, JSON.stringify(testResults, null, 2));
+    console.log('T02 terminal failure result:', testResults.T02TerminalFailure.pass ? 'PASS' : 'FAIL');
+    console.log(JSON.stringify(testResults.T02TerminalFailure, null, 2));
+    cleanup();
+    process.exitCode = testResults.T02TerminalFailure.pass ? 0 : 1;
     return;
   }
 

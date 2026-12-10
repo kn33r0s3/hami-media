@@ -763,3 +763,15 @@
   - `python3 scripts/source-manifest.py --check` — exit 0 (`source manifest: PASS`).
   - `git diff --check` — exit 0.
 - **Limitations:** No track is marked complete solely from these local macOS unit/loopback/race/fuzz checks. Remote-network/NAT/TURN tests, real-browser matrix runs, Linux host deployment verification, and `govulncheck` remain open. Next incomplete track on the fixed roadmap: **T02**.
+
+## 2026-12-10 — T02 real-browser terminal-failure harness attempt
+
+- **Task:** Add a real Chromium/production `serve` terminal ICE-failure recovery gate, explicit leave during retry, bounded retry exhaustion, and truthful T02 evidence.
+- **Track and order:** T02 — Session lifecycle, signaling, reconnect, and recovery; 3/11.
+- **Scope clause:** “actual HamiClient integration tests cover loss/recovery/terminal failure; no duplicate session/admission; explicit leave never reconnects; reconnect works against real server.”
+- **Existing owners:** `sdk/web/hami.js`, `sdk/web/hami.test.js`, `test/browser_e2e.mjs`, `udp_impairment_test.go`, `serve.go`, `signaling.go`, `peer_signal.go`. The existing UDP impairment mux is test-only; production signaling/reconnect owners remain unchanged.
+- **Changes:** Added `TestBrowserServeTerminalFailureReconnect` and the `T02TerminalFailure` real-browser branch. The branch holds the selected Chromium UDP candidate until ICE reaches `failed`, restores traffic, and verifies real HamiClient publisher/viewer replacement, identity/tracks, decoded media, endpoint/admission counts, explicit leave, and no post-leave signaling. Added a bounded publisher retry-exhaustion SDK regression.
+- **Environment:** macOS arm64, Go 1.27.4, Node v26.8.1, Chromium absent.
+- **Focused pass evidence:** Full browser SDK suite 66/66 passed. Focused terminal/leave/retry SDK tests passed. `TestUDPImpairmentMuxDropsOnlySelectedPeerInBothDirections` passed. Focused T02 server cleanup, signaling, token, and UDP race tests passed. `go vet ./...` and `go build ./...` passed. `python3 scripts/leak-scan.py .` reported 310 files, 0 leaks. `git diff --check` passed.
+- **Chromium attempt:** `/tmp/hami-media-t02-terminal` was built. `HAMI_RUN_BROWSER_TERMINAL_FAILURE=1 HAMI_E2E_BINARY=/tmp/hami-media-t02-terminal HAMI_E2E_CHROME=/nonexistent/Chromium.app/Contents/MacOS/Chromium go test -run '^TestBrowserServeTerminalFailureReconnect$' -count=1 -v -timeout=3m .` exited 1 before browser startup: `Chrome binary is not executable at /nonexistent/Chromium.app/Contents/MacOS/Chromium: ENOENT`.
+- **Disposition:** Real-browser terminal-failure recovery is IMPLEMENTED as a runnable gate but NOT VERIFIED. T02 remains OPEN. Separate-device/separate-network, NAT/TURN, and remote recovery remain blocked. No pass is claimed from the failed Chromium attempt or unit/loopback results.

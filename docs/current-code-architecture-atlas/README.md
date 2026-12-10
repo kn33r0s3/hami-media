@@ -93,6 +93,15 @@ package tarball and CJS/ESM smoke checks do not establish remote installation,
 registry publication, or a supported-browser matrix. The atlas-wide source
 pin remains explicitly stale relative to current `main`.
 
+**Incremental T02 terminal-failure note (10 December 2026):** Chapter 10 now
+lists `TestBrowserServeTerminalFailureReconnect` and the `T02TerminalFailure`
+browser branch. It uses the existing test-only UDP impairment mux to hold the
+selected Chromium candidate until real ICE `failed`, then restores traffic and
+checks real HamiClient publisher/viewer recovery, identity, tracks, media,
+cleanup, explicit leave, and bounded retry exhaustion. The gate was attempted
+on macOS but Chromium was unavailable, so it does not certify the browser
+result. The atlas-wide source pin remains stale relative to current `main`.
+
 ## Chapters
 
 1. [System context, repository topology, startup and room ownership](01-system-process-room.md)

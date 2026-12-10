@@ -808,6 +808,39 @@ test('leave cancels a pending retry and prevents later signaling', async () => {
   assert.equal(posts.filter(call => call.path === '/publisher').length, 2);
 });
 
+test('bounded publisher retry exhaustion reports terminal error and stops', async () => {
+  let reportedError;
+  let publisherAttempts = 0;
+  const { client, peers, posts } = newClient({
+    autoReconnect: true,
+    onError: error => { reportedError = error; }
+  });
+  client._reconnectDelay = async () => {};
+  await client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+  client._post = async (path, body) => {
+    posts.push({ path, body });
+    if (path === '/publisher') {
+      publisherAttempts++;
+      throw Object.assign(new Error('publisher unavailable'), { code: 'SERVER_ERROR' });
+    }
+    return { answer: 'answer-sdp' };
+  };
+
+  client.publishPC.setICEState('failed');
+  await client._publisherReconnectPromise;
+
+  assert.equal(publisherAttempts, 12);
+  assert.equal(posts.filter(call => call.path === '/publisher').length, 13);
+  assert.equal(peers.length, 13);
+  assert.equal(client._publisherActive, false);
+  assert.equal(reportedError.code, 'SERVER_ERROR');
+
+  await client.leave();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(posts.filter(call => call.path === '/publisher').length, 13);
+  assert.equal(peers.length, 13);
+});
+
 test('reconnect stops on authentication failure and reports the terminal error', async () => {
   let reportedError;
   const { client, posts } = newClient({

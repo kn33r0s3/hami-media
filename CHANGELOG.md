@@ -9,6 +9,9 @@ Every tag gets an entry here before the tag is created (job 17.8).
 
 ### Added
 
+- T02 real-browser terminal ICE-failure harness using the existing test-only
+  UDP impairment owner and a bounded HamiClient retry-exhaustion SDK
+  regression. Physical Chromium recovery remains unverified on this machine.
 - Agent-oriented repository contract (AGENTS.md, llms.txt), application integration guide, and OpenAPI 3.1 serve-mode schema.
 - CommonJS/ESM/TypeScript package exports for HamiDirectPeer, HamiLiveState, and HamiPeerTree; peer relay helpers remain experimental.
 - T03 local regression coverage for public ICE environment validation and generated candidate address/UDP-port mapping; this is loopback TEST evidence, not public-network proof.
