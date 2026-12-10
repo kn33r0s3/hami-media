@@ -7,9 +7,24 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("source-manifest.py")
+GITIGNORE = SCRIPT.parent.parent / ".gitignore"
 
 
 class SourceManifestTest(unittest.TestCase):
+    def test_build_artifacts_are_gitignored(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            (root / ".gitignore").write_bytes(GITIGNORE.read_bytes())
+            (root / "hami-core").write_bytes(b"\x7fELF" + bytes(16))
+            (root / "hami-media.test").write_bytes(b"\x7fELF" + bytes(16))
+            for artifact in ("hami-core", "hami-media.test"):
+                ignored = subprocess.run(
+                    ["git", "-C", str(root), "check-ignore", "-q", artifact],
+                    check=False,
+                )
+                self.assertEqual(ignored.returncode, 0, artifact)
+
     def test_manifest_skips_binaries_and_bytecode(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

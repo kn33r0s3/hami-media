@@ -1,5 +1,18 @@
 # Session log
 
+## 2026-12-10 — T00 track clarification and V2 Linux verification
+
+- **Task:** Reconcile the historical V1 appendix with the canonical T01/T02 status, add explicit Git-ignore coverage for V2 build artifacts, and run the requested V2 checks in Codespaces without claiming the unavailable Mac evidence.
+- **Track and order:** T00 — Repository truth and change control; order 1/11. The V1 clarification preserves T01 as order 2/11 and T02 as order 3/11.
+- **Scope clause:** “source manifest is clean” and the V2 acceptance requirement to ignore `/hami-core` and `*.test`, skip ELF/Mach-O binaries, and prove the behavior with focused tests.
+- **Existing owners:** `docs/MASTER-TRACK.md`, `scripts/source-manifest.py`, `scripts/test_source_manifest.py`, `.gitignore`, and `docs/source-manifest.json`.
+- **Current classification:** V2 is partially implemented and IN PROGRESS. Binary detection and manifest exclusion already existed; the missing Git-ignore regression was added. Linux build/manifest evidence passes. Native macOS build evidence remains pending.
+- **Repository preflight:** `git status --short --branch` exit 0, clean `main`; `git rev-parse HEAD` exit 0, `baa463d41132403a3439b27db0026e31fd5b6c5f`; `git fetch origin` exit 0; `git rev-parse origin/main` exit 0, `fb6d6856c32a872c5e4dee714fa034fb0fb4bfbd`; local `main` is two commits ahead of remote main. The requested Mac checkout path was not present in this environment, so no Mac commands or pull/overwrite action were performed.
+- **Commands/results:** `go version` exit 0, `go1.27.4 linux/amd64`; `go build -o ./hami-core ./cmd/hami-core` exit 0; `go test -c -o ./hami-media.test .` exit 0; `git check-ignore -v hami-core hami-media.test` exit 0 and reported `.gitignore:22:/hami-core` and `.gitignore:23:*.test`; `python3 scripts/test_source_manifest.py` exit 0 with 3 tests passed; `python3 scripts/source-manifest.py --check` passed after regeneration; `gofmt -l .` empty; `go vet ./...` and `go build ./...` exit 0; browser SDK tests passed 63/63; `bash scripts/fuzz-smoke.sh` passed all targets; `python3 scripts/leak-scan.py .` exit 0 with 0 leaks; `go test ./... -count=1 -skip '^TestClusterDWHIPFFmpegEncoderAttempt$'` exit 0 in 205.997s and the race variant exit 0 in 216.226s. An unfiltered Go test failed only at the documented FFmpeg WHIP capability because this host reports `Requested output format 'whip' is not known`; no test was weakened or skipped in production code. `git diff --check` exit 0.
+- **Changes:** Added a dated clarification preserving the historical V1 appendix status; added a focused test that checks the repository `.gitignore` ignores both build artifacts; regenerated `docs/source-manifest.json`. No production code changed.
+- **Unfinished:** Run the same build-and-manifest sequence on the owner's Mac checkout and separately record native macOS results. T02 remains OPEN; remote second-device/network recovery, NAT/TURN, and full browser-matrix evidence are not established.
+- **Repository state:** Local `main` remains ahead of remote main at `baa463d`; four tracked files are modified and no generated build artifacts are tracked.
+
 ## 2026-12-09 — T02 second-device / separate-network gate blocked
 
 - **Task:** Assess and, if infrastructure permits, execute the T02 remote publisher/viewer recovery gate from two real devices on separate networks. No code change was authorized or made because the required infrastructure and approval are absent.

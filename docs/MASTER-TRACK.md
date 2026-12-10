@@ -346,18 +346,29 @@ commands, exit codes, and evidence artifacts when work is performed.
    such. The bounded package race checks, focused regressions, normal full
    suite, vet, and build passed in their recorded runs; those results do not
    certify all concurrency behavior or production security. This closes V1
-   only. T01 room-isolation, forwarding, shutdown, and network-evidence
-   requirements remain open; V2 is not authorized. See
-   `docs/fail-before-pass-after-register.md` and the 9 Dec 2026 session log.
+   only. At the 9 Dec 2026 checkpoint, T01 room-isolation, forwarding,
+   shutdown, and network-evidence requirements remained open and V2 was not
+   authorized. See `docs/fail-before-pass-after-register.md` and the 9 Dec
+   2026 session log.
    **Local evidence commit:** `a81f593d26113079d267ec82df62b5c46db3f43e`
    (not pushed).
+
+   **Dated clarification (10 Dec 2026):** the preceding paragraph preserves
+   the historical 9 Dec 2026 status. The canonical T01 section and status
+   table now record T01 COMPLETE at unit and same-host loopback scope, while
+   remote media and production-safe capacity remain gated under T03/T05.
+   T02 is OPEN with same-host browser evidence and a blocked remote-network
+   gate. V2 is therefore authorized under T00; its execution does not change
+   the fixed T00-to-T10 order or close any later track.
 2. **V2 — Exclude build binaries from the source manifest** — parent track:
-   T00. **Evidence: RAN (as supplied; independently verify).** Ensure
-   `/hami-core` and `*.test` build artifacts are ignored, ELF and Mach-O
-   binaries are skipped by `scripts/source-manifest.py`, and focused tests
-   cover the behavior. **Acceptance:** after rebuilding, the manifest
-   generator and `python3 scripts/source-manifest.py --check` pass, including
-   the new focused tests.
+   T00. **Evidence: IN PROGRESS; Linux/Codespaces verified, macOS pending.**
+   Ensure `/hami-core` and `*.test` build artifacts are ignored, ELF and
+   Mach-O binaries are skipped by `scripts/source-manifest.py`, and focused
+   tests cover the behavior. **Acceptance:** after rebuilding on both
+   machines, the manifest generator and
+   `python3 scripts/source-manifest.py --check` pass, including the new
+   focused tests. The current Linux run passes; the Mac run remains blocked
+   because this environment cannot access the owner's Mac checkout.
 3. **V3 — Reconcile jobs 2.1–2.10 evidence and stale documentation** — parent
    track: T00, then the existing implementation owner track for each finding.
    **Evidence: READ (as supplied).** Record the test evidence for every job
