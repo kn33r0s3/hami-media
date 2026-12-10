@@ -1,9 +1,9 @@
 # Known limitations
 
-Status: reconciled 9 Dec 2026 against upstream HEAD
-`07e4cd7594ef8074dd9f0883749b1840396dec7f` and the restored local changes.
-The validation snapshots below remain bound to their recorded source revisions
-and test runs; they are not new CI or VM claims.
+Status: reconciled 10 Dec 2026 against canonical `main`
+`708855c16d1bbe6ba0e21bb06e0096ba5de5fac6`. The validation snapshots below
+remain bound to their recorded source revisions and test runs; they are not new
+CI or VM claims.
 Every failing test and every disabled feature is listed here. If a
 limitation is not in this file, it is either fixed or it was missed
 — report the miss, do not assume it away.
@@ -69,6 +69,22 @@ clean endpoint release. The pass-after log is
 `06a29cdeb10e0fdf1e874bbb3b2be0d33a7dc8fd8d64c90d77953c77ab54639d`.
 This proves same-host process restart recovery only; it does not establish
 remote-device/network, NAT/TURN, or production restart orchestration.
+
+### macOS check at `708855c` (10 Dec 2026)
+
+On Apple arm64 / macOS 26.6.2 with Go 1.27.4 and Node v26.8.1, the 63-test
+browser SDK unit suite and focused Go tests for UDP-mux filtering, token
+issuance/expiry, signaling, leave, and peer cleanup passed, including the
+focused race run. `go vet ./...`, `go build ./...`, source-manifest tests and
+check, and leak scan also passed. This Mac has Firefox and Safari, but no
+Chromium executable at the browser harness's configured path. The current
+`test/browser_e2e.mjs` runner requires Chromium/CDP, and the repository does
+not define a browser support matrix; therefore no real-browser test ran on
+this Mac and Firefox/Safari are not counted as tested. These local checks do
+not replace or extend the recorded same-host Codespaces Chromium results.
+Command output and SHA-256 values are in the 10 Dec T02 entry in
+`docs/session-log.md`. The remote-device/separate-network, NAT/TURN, and full
+browser-matrix gates remain open.
 
 ### Second-device / separate-network gate — BLOCKED (9 Dec 2026)
 
