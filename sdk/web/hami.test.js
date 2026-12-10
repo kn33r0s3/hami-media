@@ -1138,3 +1138,145 @@ test('switchLayer preserves active SSE event stream reconnection', async () => {
   assert.equal(sources.length, 2, 'event stream must reconnect after switchLayer');
   await client.leave();
 });
+
+test('shareScreen and stopScreenShare stop screen tracks and guard onended after leave', async () => {
+  const originalNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let screenStopCount = 0;
+  let replacedTracks = [];
+  const cameraTrack = { id: 'cam-1', kind: 'video', enabled: true, stop() {} };
+  const screenTrack = {
+    id: 'scr-1',
+    kind: 'video',
+    enabled: true,
+    onended: null,
+    stop() {
+      screenStopCount++;
+    }
+  };
+  const screenStream = {
+    getTracks: () => [screenTrack],
+    getVideoTracks: () => [screenTrack]
+  };
+  const sender = {
+    track: cameraTrack,
+    async replaceTrack(next) {
+      replacedTracks.push(next);
+      this.track = next;
+    }
+  };
+
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    writable: true,
+    value: {
+      mediaDevices: {
+        async getUserMedia() { return { getTracks: () => [] }; },
+        async getDisplayMedia() {
+          return screenStream;
+        }
+      }
+    }
+  });
+
+  try {
+    const client = new HamiClient({
+      serverUrl: 'http://localhost:8080',
+      token: 'tok',
+      room: 'test-room',
+      fetch: async () => ({ ok: true, json: async () => ({}) })
+    });
+    client._post = async () => ({});
+    client._cameraTrack = cameraTrack;
+    client._videoMuted = true;
+    client.publishPC = {
+      getSenders: () => [sender],
+      close() {}
+    };
+
+    await client.shareScreen();
+    assert.equal(screenTrack.enabled, false, 'screen track inherits muted state');
+    assert.equal(replacedTracks[0], screenTrack);
+
+    await client.stopScreenShare();
+    assert.equal(screenStopCount, 1, 'stopScreenShare must stop screen track');
+    assert.equal(replacedTracks[1], cameraTrack);
+    assert.equal(cameraTrack.enabled, false, 'camera track preserves muted state');
+
+    await client.shareScreen();
+    const onEndedHandler = screenTrack.onended;
+    assert.equal(typeof onEndedHandler, 'function');
+    await client.leave();
+    assert.equal(screenStopCount, 2, 'leave must stop active screen track');
+    assert.equal(screenTrack.onended, null, 'leave must detach onended handler');
+
+    // Firing a cached onended callback after leave must not call replaceTrack on closed/cleared publishPC.
+    const countBeforeEnded = replacedTracks.length;
+    onEndedHandler();
+    assert.equal(replacedTracks.length, countBeforeEnded, 'onended after leave must not replaceTrack');
+  } finally {
+    if (originalNavigatorDesc) Object.defineProperty(globalThis, 'navigator', originalNavigatorDesc);
+    else delete globalThis.navigator;
+  }
+});
+
+test('stopPublishing stops active screen share tracks', async () => {
+  const originalNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let screenStopCount = 0;
+  const cameraTrack = { id: 'cam-2', kind: 'video', enabled: true, stop() {} };
+  const screenTrack = {
+    id: 'scr-2',
+    kind: 'video',
+    enabled: true,
+    onended: null,
+    stop() {
+      screenStopCount++;
+    }
+  };
+  const sender = {
+    track: cameraTrack,
+    async replaceTrack(next) {
+      this.track = next;
+    }
+  };
+
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    writable: true,
+    value: {
+      mediaDevices: {
+        async getUserMedia() { return { getTracks: () => [] }; },
+        async getDisplayMedia() {
+          return {
+            getTracks: () => [screenTrack],
+            getVideoTracks: () => [screenTrack]
+          };
+        }
+      }
+    }
+  });
+
+  try {
+    const client = new HamiClient({
+      serverUrl: 'http://localhost:8080',
+      token: 'tok',
+      room: 'test-room',
+      fetch: async () => ({ ok: true, json: async () => ({}) })
+    });
+    client._post = async () => ({});
+    client._cameraTrack = cameraTrack;
+    client._publisherActive = true;
+    client.publisherID = 'pub-1';
+    client.publishPC = {
+      getSenders: () => [sender],
+      close() {}
+    };
+
+    await client.shareScreen();
+    await client.stopPublishing();
+    assert.equal(screenStopCount, 1, 'stopPublishing must stop active screen track');
+    await client.leave();
+  } finally {
+    if (originalNavigatorDesc) Object.defineProperty(globalThis, 'navigator', originalNavigatorDesc);
+    else delete globalThis.navigator;
+  }
+});

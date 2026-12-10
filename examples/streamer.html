@@ -652,6 +652,15 @@ $('btn-stop-live').onclick = async () => {
     stopFilterPipeline();
     stopDeepARPipeline();
     await restoreDeepARCameraConstraints();
+    isScreenSharing = false;
+    micMuted = false;
+    camMuted = false;
+    $('btn-mic').textContent = 'Mute Mic';
+    $('btn-mic').classList.remove('active');
+    $('btn-cam').textContent = 'Mute Cam';
+    $('btn-cam').classList.remove('active');
+    $('btn-screen').textContent = 'Share Screen';
+    $('btn-screen').classList.remove('active');
     $('preview').srcObject = localStream;
     setStatus('Stopped publication (watching/in room)');
     $('btn-live').disabled = false;
@@ -715,6 +724,15 @@ $('btn-leave').onclick = async () => {
   sessionToken = '';
   stopFilterPipeline();
   stopDeepARPipeline();
+  isScreenSharing = false;
+  micMuted = false;
+  camMuted = false;
+  $('btn-mic').textContent = 'Mute Mic';
+  $('btn-mic').classList.remove('active');
+  $('btn-cam').textContent = 'Mute Cam';
+  $('btn-cam').classList.remove('active');
+  $('btn-screen').textContent = 'Share Screen';
+  $('btn-screen').classList.remove('active');
   try {
     await restoreDeepARCameraConstraints();
   } catch (err) {

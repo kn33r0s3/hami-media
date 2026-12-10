@@ -158,6 +158,8 @@
     this._eventsReconnectAttempt = 0;
     this._localStream = null;
     this._cameraTrack = null;
+    this._screenStream = null;
+    this._screenTrack = null;
     this._publisherActive = false;
     this._viewerActive = false;
     this._legacyViewerJoin = false;
@@ -762,35 +764,89 @@
     }, this);
   };
 
+  HamiClient.prototype._stopScreenTracks = function () {
+    var stream = this._screenStream;
+    var track = this._screenTrack;
+    this._screenStream = null;
+    this._screenTrack = null;
+    if (track) {
+      try { track.onended = null; } catch (_) {}
+      try { if (typeof track.stop === 'function') track.stop(); } catch (_) {}
+    }
+    if (stream && typeof stream.getTracks === 'function') {
+      stream.getTracks().forEach(function (t) {
+        if (t === track) return;
+        try { t.onended = null; } catch (_) {}
+        try { if (typeof t.stop === 'function') t.stop(); } catch (_) {}
+      });
+    }
+  };
+
   // S6: screen share with replaceTrack.
   HamiClient.prototype.shareScreen = async function () {
     if (!this.publishPC) throw HamiError('NOT_PUBLISHING', 'publish first');
     var screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
     var screenTrack = screenStream.getVideoTracks()[0];
+    if (!screenTrack) {
+      if (typeof screenStream.getTracks === 'function') {
+        screenStream.getTracks().forEach(function (t) { try { t.stop(); } catch (_) {} });
+      }
+      throw HamiError('NO_VIDEO_TRACK', 'display media returned no video track');
+    }
     screenTrack.enabled = !this._videoMuted;
     var sender = this.publishPC.getSenders().find(function (s) {
       return s.track && s.track.kind === 'video';
     });
-    if (!sender) throw HamiError('NO_VIDEO_SENDER', 'no video sender found');
-    await sender.replaceTrack(screenTrack);
+    if (!sender) {
+      if (typeof screenStream.getTracks === 'function') {
+        screenStream.getTracks().forEach(function (t) { try { t.stop(); } catch (_) {} });
+      }
+      throw HamiError('NO_VIDEO_SENDER', 'no video sender found');
+    }
+    try {
+      await sender.replaceTrack(screenTrack);
+    } catch (err) {
+      if (typeof screenStream.getTracks === 'function') {
+        screenStream.getTracks().forEach(function (t) { try { t.stop(); } catch (_) {} });
+      }
+      throw err;
+    }
+    this._stopScreenTracks();
+    this._screenStream = screenStream;
+    this._screenTrack = screenTrack;
     var self = this;
     screenTrack.onended = function () {
+      var activePC = self.publishPC;
+      if (self._screenTrack === screenTrack) {
+        self._screenStream = null;
+        self._screenTrack = null;
+      }
       // Return to camera when screen share stops
-      if (self._cameraTrack) {
-        sender.replaceTrack(self._cameraTrack);
+      if (activePC && self._cameraTrack) {
+        var currentSender = activePC.getSenders().find(function (s) {
+          return s.track === screenTrack || (s.track && s.track.kind === 'video');
+        });
+        if (currentSender) {
+          self._cameraTrack.enabled = !self._videoMuted;
+          currentSender.replaceTrack(self._cameraTrack);
+        }
       }
     };
     return { sharing: true };
   };
 
   HamiClient.prototype.stopScreenShare = async function () {
-    if (!this.publishPC || !this._cameraTrack) return;
-    var sender = this.publishPC.getSenders().find(function (s) {
-      return s.track && s.track.kind === 'video';
-    });
-    if (sender) {
-      this._cameraTrack.enabled = !this._videoMuted;
-      await sender.replaceTrack(this._cameraTrack);
+    try {
+      if (!this.publishPC || !this._cameraTrack) return;
+      var sender = this.publishPC.getSenders().find(function (s) {
+        return s.track && s.track.kind === 'video';
+      });
+      if (sender) {
+        this._cameraTrack.enabled = !this._videoMuted;
+        await sender.replaceTrack(this._cameraTrack);
+      }
+    } finally {
+      this._stopScreenTracks();
     }
   };
 
@@ -804,6 +860,7 @@
       this._clearTimer(this._publisherDisconnectTimer);
       this._publisherDisconnectTimer = null;
     }
+    this._stopScreenTracks();
     var leaveError = null;
     try {
       await this._post('/publisher/leave', {
@@ -1100,6 +1157,7 @@
     this._eventsRoom = null;
     this._subscriptionTracks = null;
     this._subscriptionUsesLegacyTransceivers = false;
+    this._stopScreenTracks();
     this._localStream = null;
     this._cameraTrack = null;
   };
