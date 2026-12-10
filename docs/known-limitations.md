@@ -349,6 +349,15 @@ runners. They are sandbox failures, not code failures.
   100-room runtime smoke test now explicitly initializes one empty Pion runtime
   per room.
   `-max-rooms` remains a software ceiling, not a measured safe capacity.
+- **Current M5 capacity rerun blocked by preflight (10 Dec 2026).** On the
+  Apple M5 / macOS 26.6.2 host, the read-only preflight found 5,187.50 MiB of
+  swap in use, above the documented 512 MiB maximum; `memory_pressure` reported
+  81% system-wide free memory and `vm_stat` reported 4,044,329 swapouts.
+  Because the swap gate failed, no 5,000-identity or 100-runtime capacity run
+  was started. The M5 measurements above are historical; later Codespaces
+  identity/runtime results are separate Linux evidence, not M5 or low-end-PC
+  certification. See `docs/session-log.md` for the preflight output hash and
+  unit-test commands.
 - **No independent track, subscription, or bandwidth admission limits.**
   Existing per-subscription queues are bounded, but ingress/egress
   bandwidth, socket/file-descriptor pressure, and per-room CPU/memory
