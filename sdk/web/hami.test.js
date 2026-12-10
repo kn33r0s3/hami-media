@@ -700,6 +700,44 @@ test('duplicate terminal callbacks do not start concurrent reconnect attempts', 
   await client.leave();
 });
 
+test('stale publisher and viewer callbacks are ignored after peer replacement', async () => {
+  const { client, peers, posts } = newClient({
+    autoReconnect: true,
+    publisherID: 'stable-publisher',
+    viewerID: 'stable-viewer',
+    subscriberID: 'stable-subscriber'
+  });
+  client._reconnectDelay = async () => {};
+
+  await client.publish({ getTracks: () => [{ kind: 'video', id: 'camera-track', enabled: true }] });
+  await client.subscribeTracks([
+    { publisherID: 'publisher-1', trackID: 'video-1', kind: 'video' }
+  ]);
+  const stalePublisher = client.publishPC;
+  const staleViewer = client.pc;
+
+  stalePublisher.setICEState('failed');
+  await client._publisherReconnectPromise;
+  staleViewer.setICEState('failed');
+  await client._viewerReconnectPromise;
+
+  const activePublisher = client.publishPC;
+  const activeViewer = client.pc;
+  assert.equal(peers.length, 4);
+  stalePublisher.setICEState('failed');
+  staleViewer.setICEState('closed');
+
+  assert.equal(client.publishPC, activePublisher);
+  assert.equal(client.pc, activeViewer);
+  assert.equal(client.publisherID, 'stable-publisher');
+  assert.equal(client.viewerID, 'stable-viewer');
+  assert.equal(client.subscriberID, 'stable-subscriber');
+  assert.equal(posts.filter(call => call.path === '/publisher').length, 2);
+  assert.equal(posts.filter(call => call.path === '/viewer').length, 2);
+  assert.equal(peers.length, 4);
+  await client.leave();
+});
+
 test('publisher reconnect retries beyond the old bound while the server releases its grace slot', async () => {
   let reportedError;
   let publisherAttempts = 0;

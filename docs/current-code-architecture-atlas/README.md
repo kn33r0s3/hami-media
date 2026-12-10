@@ -75,6 +75,12 @@ publisher/viewer and event-stream recovery, decoded-frame progress, stable
 identity/tracks, one endpoint each, no page reload, and clean cleanup. This
 passes only at same-host loopback scope; remote-network recovery remains open.
 
+**Incremental T02 stale-callback note (10 December 2026):** Chapter 11 now lists
+the SDK regression that invokes terminal callbacks on replaced publisher and
+viewer peers and confirms they cannot start extra reconnects. This is fake-peer
+unit evidence only; the atlas-wide source pin above remains stale relative to
+current `main`.
+
 ## Chapters
 
 1. [System context, repository topology, startup and room ownership](01-system-process-room.md)
