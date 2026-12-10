@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -62,6 +63,109 @@ func TestServeICEPeerSettingsAcceptsPublicMapping(t *testing.T) {
 		_ = mux.Close()
 	}
 	_ = settings
+}
+
+func TestLoadServeICEConfigRequiresCompletePublicMapping(t *testing.T) {
+	tests := []struct {
+		name        string
+		ip          string
+		portMin     string
+		portMax     string
+		wantErr     bool
+		wantAddress string
+	}{
+		{name: "default loopback", wantAddress: ""},
+		{name: "partial mapping", ip: "203.0.113.10", portMin: "40000", wantErr: true},
+		{name: "valid IPv4 mapping", ip: "203.0.113.10", portMin: "40000", portMax: "40100", wantAddress: "203.0.113.10"},
+		{name: "private address", ip: "192.168.1.10", portMin: "40000", portMax: "40100", wantErr: true},
+		{name: "zero port", ip: "203.0.113.10", portMin: "0", portMax: "40100", wantErr: true},
+		{name: "reversed range", ip: "203.0.113.10", portMin: "40100", portMax: "40000", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HAMI_SFU_ICE_PUBLIC_IP", tc.ip)
+			t.Setenv("HAMI_SFU_ICE_PORT_MIN", tc.portMin)
+			t.Setenv("HAMI_SFU_ICE_PORT_MAX", tc.portMax)
+			config, err := loadServeICEConfig()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("loadServeICEConfig() error = %v, wantErr %t", err, tc.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			address := ""
+			if config.advertisedIP != nil {
+				address = config.advertisedIP.String()
+			}
+			if address != tc.wantAddress {
+				t.Fatalf("advertised IP = %q, want %q", address, tc.wantAddress)
+			}
+		})
+	}
+}
+
+func TestServeICEPeerSettingsGatherConfiguredAddressAndPortRange(t *testing.T) {
+	const (
+		advertisedIP = "203.0.113.10"
+		portMin      = 60000
+		portMax      = 60100
+	)
+	config := serveICEConfig{
+		advertisedIP: net.ParseIP(advertisedIP),
+		portMin:      portMin,
+		portMax:      portMax,
+	}
+	settings, mux, err := serveICEPeerSettings(config)
+	if err != nil {
+		t.Fatalf("serveICEPeerSettings: %v", err)
+	}
+	if mux != nil {
+		defer func() { _ = mux.Close() }()
+	}
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
+	peer, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("create peer connection: %v", err)
+	}
+	defer func() { _ = peer.Close() }()
+	if _, err := peer.CreateDataChannel("ice-config-test", nil); err != nil {
+		t.Fatalf("create data channel: %v", err)
+	}
+	offer, err := peer.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("create offer: %v", err)
+	}
+	gathered := webrtc.GatheringCompletePromise(peer)
+	if err := peer.SetLocalDescription(offer); err != nil {
+		t.Fatalf("set local description: %v", err)
+	}
+	select {
+	case <-gathered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("ICE gathering did not complete")
+	}
+	local := peer.LocalDescription()
+	if local == nil {
+		t.Fatal("local description is nil after ICE gathering")
+	}
+	for _, line := range strings.Split(local.SDP, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 8 || !strings.HasPrefix(fields[0], "a=candidate:") || fields[6] != "typ" || fields[7] != "host" {
+			continue
+		}
+		port, err := strconv.Atoi(fields[5])
+		if err != nil {
+			t.Fatalf("parse host candidate port %q: %v", fields[5], err)
+		}
+		if fields[4] != advertisedIP {
+			t.Fatalf("host candidate address = %q, want configured %q", fields[4], advertisedIP)
+		}
+		if port < portMin || port > portMax {
+			t.Fatalf("host candidate port = %d, want within %d-%d", port, portMin, portMax)
+		}
+		return
+	}
+	t.Fatalf("no host candidate used configured address %s and UDP range %d-%d", advertisedIP, portMin, portMax)
 }
 
 func newBrowserServeTestServer(

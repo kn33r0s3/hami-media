@@ -374,6 +374,15 @@ runners. They are sandbox failures, not code failures.
   behavior have not passed an end-to-end test. Put signaling behind trusted
   HTTPS, expose only required UDP ranges, and do not treat this mode as
   production-ready without independent security and network review.
+- **T03 local network checks (TEST, macOS loopback):** A new production-owner
+  Pion gather test verifies the configured advertised candidate address and
+  bounded UDP range, using a reserved documentation IP and a local socket.
+  `TestSFUTURNRelayCarriesMedia` observes relay candidates on both local peers
+  and real RTP delivery through the in-process TURN server. STUN coverage is
+  candidate classification/request construction only; TCP/TLS TURN coverage
+  is listener handshake only, not TURN allocation or media. These results do
+  not establish public NAT, firewall, DNS, certificate, or remote-device
+  reachability. See the T03 entry in `docs/session-log.md`.
 - **No live packager/egress service** — the file-based H.264 packager exists,
   but it does not consume live room output. See the prototype boundaries above.
 - **No cross-host multi-node operation** and no physical-device matrix
