@@ -279,6 +279,15 @@ runners. They are sandbox failures, not code failures.
   0.415–0.965 ms with two shards. The older healthy-viewer attribution was not
   reproduced. Egress sharding remains disabled by default. This synthetic
   loopback result is not a WAN or browser measurement.
+- **T04 current local tests remain TEST-only (10 Dec 2026).** On source
+  revision `73b875b8e12d139dcbf672db9742deb6d3eed64f`, focused RTP, H.264
+  assembly, NACK/retransmit, queue, layer, bitrate, timing, impairment, and
+  SRTP replay tests passed; the opt-in PCMU Pion forwarding matrix passed 12
+  local trials with zero queue drops. The matrix does not decode or play audio,
+  and these tests do not establish WAN quality, browser decoded-frame
+  continuity, A/V acceptance thresholds, long-session behavior, or full
+  congestion control. Exact commands and evidence hashes are in
+  `docs/session-log.md`.
 - **Multi-room capacity and remote verification remain incomplete.** The server now has a room
   registry and distinct per-room media runtimes, allocated lazily on first
   acquisition, room-scoped tokens, and
