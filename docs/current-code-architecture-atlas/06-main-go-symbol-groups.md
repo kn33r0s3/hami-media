@@ -1,5 +1,5 @@
 
-`main.go` is 18,423 lines in this snapshot. The names below are grouped by responsibility, but they are all declarations in this one file. Many methods are on distinct receiver types; identical method names (for example `record`, `close`, `counts`, `enqueueRTP`, `writeRTP`) refer to separate receiver-owned behavior.
+`main.go` is 18,550 lines in this snapshot. The names below are grouped by responsibility, but they are all declarations in this one file. Many methods are on distinct receiver types; identical method names (for example `record`, `close`, `counts`, `enqueueRTP`, `writeRTP`) refer to separate receiver-owned behavior.
 
 **CLI, configuration, host gates and run coordination**
 

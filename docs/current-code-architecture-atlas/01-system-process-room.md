@@ -1,9 +1,9 @@
 # Hami-media — complete current-code architecture atlas
 
-**Snapshot:** `kn33r0s3/hami-media`, `main` at `a8d94f5617a21d33fb2284a9f355cd721a1974ce`  
-**Snapshot date:** 8 December 2026  
+**Snapshot:** `kn33r0s3/hami-media`, `main` at `e32db82afc19b287d68430cf6145bd3fc12098da`
+**Snapshot date:** 11 December 2026
 **Module:** `github.com/kn33r0s3/hami-media` · **Go:** 1.26.0 · **Pion WebRTC:** v4.2.26  
-**Repository tree at this source pin:** 428 tracked files; 121 Go files (48 ordinary build files, 73 test files); 27 JavaScript/HTML/MJS files, plus the CommonJS and TypeScript package entrypoints.
+**Repository tree at this source pin:** 446 tracked files; 131 Go files (50 ordinary build files, 81 test files); browser/HTML/MJS assets and the CommonJS, ESM, and TypeScript package entrypoints.
 
 > This atlas describes the code that exists at this exact commit. It does not silently substitute a proposed future architecture. A component marked *prototype*, *test-only*, *offline*, *proof-only*, or *not wired* is not part of the production SFU media path. Function indexes cover Go declarations, Go test/benchmark/fuzz declarations, browser JavaScript entry points, Python/shell tools, and repository assets identified at this snapshot. This is a system architecture and navigable declaration/file inventory, not commentary on every executable source line. For exact behavior inspect the full source function, callers/callees, and tests at the pinned commit. The master track governs future work.
 

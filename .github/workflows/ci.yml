@@ -36,6 +36,10 @@ jobs:
         run: |
           python3 scripts/source-manifest.py --check
           python3 scripts/test_source_manifest.py
+      - name: architecture atlas coverage
+        run: |
+          python3 scripts/atlas-coverage.py
+          python3 scripts/test_atlas_coverage.py
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

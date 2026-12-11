@@ -20,7 +20,7 @@ These assets are embedded by `serve.go` or used by the standalone sample/test ha
 | `examples/streamer.html` | `isDeepAREffect`, `getFilterLabel`, `setStatus`, `setServerCheck`, `explainStreamerError`, `createCameraSourceVideo`, `cleanup`, `checkReady`, `stopFilterPipeline`, `drawFilterFrame`, `startFilterPipeline`, `loadDeepARSDK`, `startDeepARPipeline`, `stopDeepARPipeline`, `restoreDeepARCameraConstraints`, `changeLiveFilter`, `appendChat`. | Streamer demo; camera/microphone capture, optional DeepAR filter pipeline, publish controls, UI state and chat. |
 | `examples/viewer.html` | `setStatus`, `setServerCheck`, `explainViewerError`, `appendChat`, `addParticipantTile`, `removeParticipantTile`, `subscribeToMember`, `focusTile`, `unfocusTile`. | Viewer demo; subscription tiles, status, participant UI and chat. |
 | `sample-apps/web/index.html` | `$`, `log`. | Minimal independent sample page. |
-| `test/browser_e2e.mjs` | `spawnTracked`, `cleanup`, `main`, `mintToken`, `getServerStats`, `cdpFetch`, `createCDPSession`, `send`, `evalScript`, `waitUntil`, `startPublisher`, `startViewer`, `attemptPublisher`, `attemptViewer`, `readHostSnapshot`, `readLoopbackCounters`, `observeHamiCore`, `recordLoadPhase`, `elapsedSeconds`, `percentile`. | Browser E2E orchestration, Chromium/CDP control, publishers/viewers, host/loopback metrics and evidence output. |
+| `test/browser_e2e.mjs` | Browser/CDP orchestration, synthetic publisher/viewer media, UDP impairment and native-peer diagnostics, server restart, token refresh, host/loopback counters, JSON telemetry and evidence output. | Browser E2E orchestration for same-host Chromium recovery and equivalence/control scenarios; it does not certify remote-network or mobile media. |
 | `test/get_default_offer_sdp.mjs`, `test/get_offer_sdp.mjs` | `run` in each file. | Offer/SDP diagnostic helpers. |
 | `test/playout-test.mjs` | `countPlayoutStalls`. | Browser playout-stall sampling. |
 | `test/test_codec_capabilities.html` | `run`. | Browser codec capability inspection. |
@@ -33,6 +33,7 @@ These assets are embedded by `serve.go` or used by the standalone sample/test ha
 
 | File | Functions / classes | Responsibility |
 |---|---|---|
+| `scripts/atlas-coverage.py` | `main`, `_link_target`, `_local_link_path`, `_check_chapter_index`, `_check_local_links`, `_check_test_inventory`, `_source_pin` | Validates the 13-chapter atlas index, linked chapter files, local Markdown targets, Go test inventory and source snapshot pin. |
 | `scripts/baseline-json.py` | `read_statuses`, `main` | Construct baseline JSON from test/status inputs. |
 | `scripts/compare-livekit.py` | `load`, `main` | Compare recorded Hami/LiveKit results. |
 | `scripts/delivery-economics.py` | `sha256_file`, `parse_viewer_steps`, `validate_load_confirmation`, `parse_args`, `git_value`, `host_identity`, `record_host_observation`, `host_network_delta`, `summarize_trial_result`, `invoke_load_trial`, `main` | Controlled delivery/load trial orchestration and evidence/economics reporting. |
@@ -40,6 +41,7 @@ These assets are embedded by `serve.go` or used by the standalone sample/test ha
 | `scripts/leak-scan.py` | `main` | Scan tracked source for sensitive local-path/credential patterns. |
 | `scripts/load-test.py` | `sha256_file`, `utc_now`, `parse_args`, `validate`, `write_manifest`, `main` | Load-test manifest, input validation, run metadata and execution entry point. |
 | `scripts/source-manifest.py` | `is_generated_artifact`, `tracked_source_paths`, `build_manifest`, `main` | Deterministic tracked-source manifest and check/write mode. |
+| `scripts/test_atlas_coverage.py` | `create_repository`, `AtlasCoverageTest`, `run_checker`, `test_warns_for_stale_pin_without_failing_coverage`, `test_fails_when_a_local_atlas_link_is_missing`, `test_fails_when_a_linked_chapter_is_missing`, `test_fails_when_a_go_test_declaration_is_missing_from_atlas` | Four focused regression cases for stale pins, missing links/chapters and unlisted Go test declarations. |
 | `scripts/test_delivery_economics.py` | `DeliveryEconomicsRunnerTests` | Delivery-economics runner tests. |
 | `scripts/test_load_test.py` | `LoadTestRunnerTests` | Load-test runner tests. |
 | `scripts/test_source_manifest.py` | `SourceManifestTest` | Source-manifest tests. |

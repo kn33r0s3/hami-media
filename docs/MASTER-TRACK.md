@@ -231,7 +231,7 @@ Add other out-of-track ideas to this table only, with a falsifiable hypothesis, 
 
 | Subtrack | Current classification | Already present | Gap before exit |
 |---|---|---|---|
-| T00 Repository truth | IMPLEMENTED; V2 COMPLETE; V3 CURRENT-HEAD VERIFIED | Canonical source `a00e4d6d7d32384472083b6ba8d70a4b395d792b`; 13-chapter atlas, manifest, mandatory pre-change scan, focused V3 matrix, and exact evidence in `docs/session-log.md` | Maintain the source pin and review the atlas/docs pin when source ownership changes |
+| T00 Repository truth | COMPLETE for repository inventory/manifest scope; GitHub CI execution remains unobserved | V2 complete; V3 verified at `a00e4d6d7d32384472083b6ba8d70a4b395d792b`; atlas reconciled and pinned to current HEAD `e32db82afc19b287d68430cf6145bd3fc12098da`; checker validates chapters, links, source pin and Go test inventory | GitHub Actions observation is external-to-checkout evidence; no unsupported CI pass claim |
 | T01 SFU correctness | COMPLETE — UNIT-TESTED / LOCAL-LOOPBACK-TESTED | Checkpoint `ca238c34328843822c75ff83a91087d1541ecf3d`; Pion router, room runtimes, isolation, bounded queues, NACK/retransmit, slow-viewer handling, compressed H.264/Opus forwarding, two-room browser-serving RTP/RTCP feedback isolation, five-room concurrent churn/recreation, and active-room browser-serving shutdown drain | No remaining T01 gate. Remote media and production-safe capacity are not certified; see T03/T05 |
 | T02 Session lifecycle | PARTIAL — same-host Chromium proofs pass; remote gate BLOCKED | Current-head UDP impairment, token refresh, and server restart proofs; decoded-frame recovery, stable identity, endpoint cleanup, and one endpoint of each kind | Second-device/separate-network recovery, remote/NAT/TURN recovery, full browser matrix |
 | T03 Public network | PARTIAL — local ICE/TURN tests pass; public gate BLOCKED | ICE configuration, credentials, TCP/TLS listeners, invalid credentials, relay allocation/shutdown, restart helpers, and loopback relay media | Public HTTPS/ICE route, reachable UDP/TCP media, real remote publisher/viewer receipt, restrictive-network TURN and owner-approved mobile field test |
@@ -458,10 +458,14 @@ commands, exit codes, and evidence artifacts when work is performed.
     preregistration and approved amendments; publish all runs, including
     failures, without changing the win bar.
 13. **V13 — Make the architecture atlas self-verifying** — parent track: T00.
-    **Evidence: REPORTED.** Run `scripts/atlas-coverage.py` in CI and warn
-    when the atlas source pin is stale. **Acceptance:** CI exercises coverage
-    and a stale pin produces the specified warning; current atlas coverage
-    passes.
+    **Evidence: LOCAL IMPLEMENTATION AND TESTS PASS; CI WIRING COMPLETE; CI RUN UNOBSERVED.**
+    `scripts/atlas-coverage.py` checks the 13-chapter index and local Markdown
+    links, and warns without failing when the pinned source differs from HEAD.
+    `.github/workflows/ci.yml` runs the checker and its focused tests. The
+    local checker passes (13 chapters, 16 local links), and its four focused
+    tests pass. The source pin records the reconciled snapshot and later
+    commits produce the intended non-fatal stale-pin warning. GitHub CI has
+    not yet been observed; its run is the remaining external evidence.
 14. **V14 — Extract importable packages** — parent track: T06, after V4.
     **Evidence: REPORTED.** This remains gated on the V4 measurement tag and
     the owner's explicit “start extraction” approval. **Acceptance:** a

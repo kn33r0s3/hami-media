@@ -1,5 +1,179 @@
 # Session log
 
+## 2026-12-11 — T00 atlas reconciliation
+
+- **Task:** Reconcile all 13 architecture-atlas chapters against `main` at `e32db82afc19b287d68430cf6145bd3fc12098da`, correct stale inventory and source references, preserve dirty work, and finish repository-owned T00 work.
+- **Track and order:** T00 — Repository truth, architecture map, and change control; 1/11.
+- **Scope clause:** “atlas is pinned to current source; file/function/test maps cover repo; production paths and prototypes are distinguishable; source manifest is clean.”
+- **Existing owners:** 13 atlas chapters under `docs/current-code-architecture-atlas/`, `scripts/atlas-coverage.py`, `scripts/test_atlas_coverage.py`, `docs/source-manifest.json`, and `docs/MASTER-TRACK.md`.
+- **Changes:** Pinned all atlas source metadata to `e32db82afc19b287d68430cf6145bd3fc12098da`; reconciled tracked-file, Go-file, Go-test, LOC, live-HLS, TURN TCP/TLS, multitrack, room-capacity, browser recovery, production observability, and test declarations. Removed stale 428/121/73/18,422/18,423 references and old snapshot links. Extended the checker to reject Go test declarations absent from the atlas index.
+- **Inventory evidence at the pinned `e32db82` source:** 446 tracked files, 131 Go files, 50 ordinary Go files, 81 Go test files, 76,390 total Go lines, 46,351 ordinary Go lines, 30,039 test lines, 77 retained `results/` files, 365 manifest source entries, and 43 tracked directories.
+- **Validation:** `python3 scripts/test_atlas_coverage.py` exit 0, 4 tests / OK. `python3 scripts/atlas-coverage.py` exit 0, 13 chapters / 16 local links / test inventory pass. Initial manifest check correctly reported stale hashes; `python3 scripts/source-manifest.py` then regenerated the canonical manifest.
+- **Remaining T00 external observation:** GitHub Actions execution of the wired checker/CI configuration has not been observed. Repository-owned T00 reconciliation is complete; T00 does not claim an observed CI run.
+- **Focused continuation evidence:** T02 lifecycle tests passed in `2.940s` for the publisher/viewer endpoint cleanup owner; browser recovery environment tests remain evidence-gated and were not promoted. T03 TURN/local network tests passed in `13.008s`. T04 live-HLS/payload/packager tests passed in `0.621s` root/outputs. T05 room identity/lifecycle tests passed in `1.108s`. T08 in-process multi-node tests passed in `1.314s`. T06 browser SDK tests passed 69/69 in `223.288292ms`. Final source-manifest check, 5 manifest tests, atlas 4-test suite, leak scan (313 files, 0 leaks), and `git diff --check` passed.
+
+## 2026-12-11 — T00 atlas verification and validation-runner coverage
+
+- **Task:** Continue the request to close repository-completable T00–T10 work, starting at the earliest incomplete track. This continuation was limited to T00 repository-truth tooling; it did not alter T02 production recovery or claim later tracks complete.
+- **Track and order:** T00 — Repository truth, architecture map, and change control; 1/11.
+- **Scope clause:** “keep one accurate repository map” and T00 exit requirement that the atlas is pinned to current source, file/function/test maps cover the repository, and the source manifest is clean.
+- **Existing owners:** `docs/current-code-architecture-atlas/README.md` and its 13 chapters; `scripts/atlas-coverage.py` and focused tests; `.github/workflows/ci.yml`; `scripts/fuzz-smoke.sh`; `scripts/source-manifest.py`; `docs/MASTER-TRACK.md`.
+- **Classification before this continuation:** Atlas chapter/link checking was newly implemented locally but had no recorded test results. The atlas source inventory and pin are stale. The fuzz smoke runner found targets repository-wide but ran all of them against the root Go package, skipping a fuzz target in `internal/livestate`.
+- **Changes:** Added a local atlas chapter/link checker with stale-pin warning and three focused tests; wired both into CI. Corrected fuzz-smoke discovery to preserve each fuzz function's owning Go package. Updated V13's evidence wording. These checks do not reconcile the atlas's semantic function/file inventory or update its source pin.
+- **Repository preservation:** Stayed on `main`; `HEAD` and `origin/main` both remained `e32db82afc19b287d68430cf6145bd3fc12098da`. Original dirty work was preserved. No staging, commit, push, reset, clean, stash, branch change, Docker, tunnel, or public exposure was performed.
+- **Implementation iteration evidence:** The initial atlas test run failed because Python 3.9.6 cannot evaluate `Path | None` at runtime; changed the annotation to `Optional`. A subsequent run exposed trailing Markdown hard-break spaces in the source-pin line; adjusted the pin regex. Both failures were corrected and the focused test suite then passed. The first fuzz-smoke run exited 0 but warned `testing: warning: no fuzz tests to fuzz` for `FuzzUnmarshalBinary`; inspection showed it lives in `internal/livestate` while the runner always used `.`. The runner was fixed and the rerun exercised all five targets, including that target, without the warning.
+- **Environment:** macOS arm64; Go 1.27.4 (module declares Go 1.26.0); Python 3.9.6; Node v26.8.1. Working tree base remained the recorded HEAD above.
+- **Validation commands and results:**
+  - `gofmt -l .` — exit 0, empty output.
+  - `go vet ./...` — exit 0, empty output.
+  - `go build ./...` — exit 0, empty output.
+  - `go test ./... -count=1` — exit 0. Log `/tmp/hami-close-go-tests.log`, SHA-256 `841d8e77d4b17bed9913447c746ba285486702fa0eec4baa11ccdfbb6a33a248`.
+  - `go test -race ./... -count=1` — exit 0. Log `/tmp/hami-close-go-race.log`, SHA-256 `14d55a615349d8dd6d401034f8e26f97e1cc7d548b12ff8a3145d527f8e29f89`.
+  - `node --test sdk/web/hami.test.js sdk/web/livestate.test.js sdk/web/hami-direct.test.js sdk/web/peertree.test.js sdk/web/index.test.js` — exit 0, 69 passed / 0 failed. Log `/tmp/hami-close-browser-sdk.log`, SHA-256 `f4d7ff2f10a8b44787114e57869e674cd3d9c5eeb6a976f72779f6260f22ebb7`.
+  - `python3 scripts/test_source_manifest.py` — exit 0, 5 tests passed. Log `/tmp/hami-close-source-manifest-tests.log`, SHA-256 `c13feaa13710c227e97ae19328a7e75b57b29ec8189b5726a7ac54f62be0e888`.
+  - `python3 scripts/test_atlas_coverage.py` — exit 0, 3 tests passed. Log `/tmp/hami-close-atlas-tests.log`, SHA-256 `14b5f0060e0c654622b8abe61b39182bdc8a9b475c55441219ff6e902b16b08c`.
+  - `python3 scripts/atlas-coverage.py` — exit 0; `atlas coverage: PASS (13 chapters, 16 local links)`. It warns that source pin `a8d94f5617a21d33fb2284a9f355cd721a1974ce` differs from HEAD `e32db82afc19b287d68430cf6145bd3fc12098da`.
+  - `sh scripts/fuzz-smoke.sh 5` — exit 0; all four root-package targets and `internal/livestate/FuzzUnmarshalBinary` completed a five-second fuzz smoke with no crash. Log `/tmp/hami-close-fuzz-smoke-fixed.log`, SHA-256 `60ed16d244c01a9ab27dd1c27426f5fa4bdac83ea5c1a04b2b415b56480cdbf7`.
+- **Last-30-line evidence:** The race-test log ends with `ok github.com/kn33r0s3/hami-media 225.722s`, both command packages `[no test files]`, then successful `internal/hamicore`, `internal/livestate`, and `outputs` packages. The fuzz log ends with `PASS`, `ok github.com/kn33r0s3/hami-media/internal/livestate 5.596s`, and `fuzz-smoke: all targets finished with no crash`. Full command output is retained at the listed `/tmp` paths.
+- **Final repository checks:** `python3 scripts/source-manifest.py` — exit 0, `source manifest written: docs/source-manifest.json`; log `/tmp/hami-close-manifest-generate.log`, SHA-256 `acb2ff01db40c00fa35dfcea4dc0b056e5f10fbaf1125438f6a0d68105e9912d`. `python3 scripts/source-manifest.py --check` — exit 0, `source manifest: PASS`; log `/tmp/hami-close-manifest-check.log`, SHA-256 `f363845d2b49b81f3a9bf5fe4aeb1efceb4c725c5485889d14b75efa0b52fe59`. Final `python3 scripts/test_source_manifest.py` — exit 0, 5 tests / OK; log SHA-256 `ce0b63edcb15b758d8c788ba185824a447f211e5b7bc0001f56a56d2ed55a36b`. Final atlas tests — exit 0, 3 tests / OK; log SHA-256 `28eaf32fed63e05c749850042cc79264e045cb1a54693ed7dfa3ef9681d983a8`. Final `python3 scripts/atlas-coverage.py` — exit 0, `atlas coverage: PASS (13 chapters, 16 local links)` with the stale-pin warning; log SHA-256 `71cdbac881de2569846ac0da5daa9d2d1b386d7a35dbf62322519382dbe20803`. Final `python3 scripts/leak-scan.py .` — exit 0, `leak scan: 313 files, 0 leak(s)`; log SHA-256 `517d29cfec0a2f30fd3e8125d76ab03fb27f12b66ec4e8ec6351b9020b8c4e20`. Final `git diff --check` — exit 0, empty output; log SHA-256 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
+- **Atlas reconciliation boundary:** The pin `a8d94f5617a21d33fb2284a9f355cd721a1974ce` is 89 changed paths behind current HEAD. Current HEAD inventory is 446 tracked files, 131 Go files, 81 Go test files, and 77 retained `results/` files; the pinned appendix reports 428, 121, 73, and 77 respectively. The 13-chapter/16-link checker establishes navigation/link integrity only; it does not reconcile the changed per-file/function/test maps or make it safe to change the pin alone.
+- **Final tree review:** `git status --short --branch` reports `main...origin/main`; 16 modified tracked paths and two untracked scripts, with no staged paths. The original dirty work remains present. The intended new files are `scripts/atlas-coverage.py` and `scripts/test_atlas_coverage.py`; both are necessary for the new checker and its regression cases. The final tracked diff summary is 16 files changed, 3,644 insertions and 495 deletions; most of the large browser harness change was pre-existing and preserved. No file was deleted, moved, or staged.
+- **Remaining status:** T00 remains PARTIAL until the atlas inventory/maps are reconciled and pinned to source, and GitHub CI has actually run. T01 is PASS at unit/local-loopback scope; T02–T07 are PARTIAL; T08 is BLOCKED by separate-process/host prerequisites; T09 is BLOCKED by preregistration/hardware/owner inputs; T10 is NOT STARTED as an acceptance track. No external, hardware, mobile-network, public-recovery, capacity, security-penetration, or Hami-versus-LiveKit gate is claimed closed. The next concrete T00 action is to reconcile the atlas's 89-path source delta against current code and tests; only after the inventory is verified should the pin be advanced. Independent external blockers still require their named infrastructure/owner inputs.
+
+## 2026-12-10 — T02 real-Chromium recovery stall isolation
+
+- **Task:** Distinguish Hami recovery failure from Chromium renderer/event-loop stall and CDP observation failure, preserving the existing T02 worktree. No production reconnect code was changed.
+- **Track and order:** T02 — Session lifecycle, signaling, reconnect, and recovery; 3/11.
+- **Scope clause:** “actual HamiClient integration tests cover loss/recovery/terminal failure; no duplicate session/admission; explicit leave never reconnects; reconnect works against real server.”
+- **Existing owners:** `sdk/web/hami.js` (`_recoverMediaPeer`, especially `peer.close()` before replacement creation), `test/browser_e2e.mjs`, `server_restart_test.go`, `udp_impairment_test.go`, `token_refresh_test.go`, and `sdk/web/hami.test.js`. The browser mode uses the production `serve` handlers; UDP impairment is test-only.
+- **Classification before this diagnostic:** The SDK reconnect path was production-wired; browser failure cause was unknown. The added instrumentation is test-only.
+- **Environment:** `main` / `origin/main` at `e32db82afc19b287d68430cf6145bd3fc12098da`; macOS arm64, Go 1.27.4, Node v26.8.1, Google Chrome for Testing 156.0.8078.4 (HeadlessChrome 156). `CHROME` was set to `"$HOME/Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"`. The existing unstaged T02 paths were retained; no files were staged or committed. Server binary `/tmp/hami-media-t02-e32db82` SHA-256 `0543573fccc7b5671ede6ae9fdc21344ca62a2e89e33f0b4218399a9fc7eb72b`.
+- **Test-only instrumentation:** `test/browser_e2e.mjs` injects a wrapper around `RTCPeerConnection.close()` before app code, emitting `pc.close.started`, `pc.close.completed`, or `pc.close.error`. It records sanitized browser-console argument text and page errors. Each recovery branch also makes one bounded `Runtime.evaluate('1 + 1', awaitPromise:false)` after its recovery window; it is a single diagnostic probe, not recovery polling. Existing binding telemetry records heartbeats, peer/ICE/signaling state, track/frame progress, CDP requests/responses/timeouts, page lifecycle, target/process state, and independent server stats.
+- **Root evidence (all three failure scenarios):** Following the failed publisher's `connectionState=failed` / `iceConnectionState=disconnected`, Hami successfully sent `/publisher/leave` (HTTP 200), then entered `RTCPeerConnection.close()` (`pc.close.started`). No `pc.close.completed` or subsequent publisher `pc.created` / `/publisher` request arrived. The publisher heartbeat stopped at this boundary. A simple synchronous `1 + 1` Runtime evaluation timed out after 3 seconds; page-level `Page.getFrameTree` also timed out in terminal/UDP runs, while `Browser.getVersion`, `Target.getTargets`, and viewer-page commands responded and the publisher target remained listed. No detach, target-crash, runtime-exception, page-error, or unhandled-rejection event was recorded; no console call was recorded in the recovery scenarios. The browser process remained alive and exited 0 during cleanup. The healthy token-refresh control closed its connected publisher/viewer peers and completed the close wrapper in 1–2 ms.
+- **Scenario results:** `TestBrowserServeServerRestartRecovery` — exit 1, no publisher replacement, no decoded-frame recovery, server sample showed 0 publishers / 1 subscriber / 0 tracks / 0 subscriptions / 0 ingress and forwarded packets. `TestBrowserServeTerminalFailureReconnect` — exit 1; ICE reached `disconnected` and aggregate `connectionState` reached `failed`, but `iceConnectionState=failed` was not observed; publisher close then blocked, with no replacement or media recovery. `TestBrowserServeUDPImpairmentReconnect` — exit 1; the first UDP interruption recovered on the original peer, but the subsequent terminal interruption reached failed/disconnected, and publisher close blocked before replacement; no decoded-frame recovery or resumed packet flow. None of these scenarios passes acceptance.
+- **Exact recovery commands and artifacts:**
+  - `HAMI_RUN_BROWSER_SERVER_RESTART=1 HAMI_E2E_BINARY=/tmp/hami-media-t02-e32db82 HAMI_E2E_CHROME="$CHROME" HAMI_E2E_TELEMETRY=/tmp/hami-t02-event-server-restart-console.telemetry.jsonl go test -run '^TestBrowserServeServerRestartRecovery$' -count=1 -v .` — exit 1; log `/tmp/hami-t02-event-server-restart-console.log`, SHA-256 `aa20009426f9f1dc5a12b0e8371be82124ec7ff96ec5ce46064bdbd0f70e1260`; telemetry SHA-256 `bcb07df23223ae1539a0b3f12f1f50f0c908955a504c25936fc1e3c416ce6be`.
+  - `HAMI_RUN_BROWSER_TERMINAL_FAILURE=1 HAMI_E2E_BINARY=/tmp/hami-media-t02-e32db82 HAMI_E2E_CHROME="$CHROME" HAMI_E2E_TELEMETRY=/tmp/hami-t02-event-terminal-failure-console.telemetry.jsonl go test -run '^TestBrowserServeTerminalFailureReconnect$' -count=1 -v .` — exit 1; log `/tmp/hami-t02-event-terminal-failure-console.log`, SHA-256 `2f1ecb6aa79de7ec9cf6f8a2c6a1bd58a5407e493809d37f7686dab6fc96a256`; telemetry SHA-256 `52289456ccd9004a990e9e4736296b2717fd16e1a3175daeb7656da5ba7a5087`.
+  - `HAMI_RUN_BROWSER_UDP_IMPAIRMENT=1 HAMI_E2E_BINARY=/tmp/hami-media-t02-e32db82 HAMI_E2E_CHROME="$CHROME" HAMI_E2E_TELEMETRY=/tmp/hami-t02-event-udp-impairment-console.telemetry.jsonl go test -run '^TestBrowserServeUDPImpairmentReconnect$' -count=1 -v .` — exit 1; log `/tmp/hami-t02-event-udp-impairment-console.log`, SHA-256 `eea140d7898c7dfeeb223e40d98a1dc8d0c39ca6803c308c780be629d9045385`; telemetry SHA-256 `a1974e0d9704e1918b68e892f00a74905024f58d5732d49795b9b367252a9de4`.
+- **Control commands and last-30-line output:**
+  - `CHROME="$HOME/Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"; HAMI_E2E_BINARY=/tmp/hami-media-t02-e32db82 HAMI_E2E_CHROME="$CHROME" HAMI_E2E_RESULTS=/tmp/hami-t02-event-control-s4-s14-console.json HAMI_E2E_TELEMETRY=/tmp/hami-t02-event-control-s4-s14-console.telemetry.jsonl node test/browser_e2e.mjs` — exit 0. Log SHA-256 `cfb50f217f207d7d53f49c6385d73a857dd033b16a23614eae07cc3dec271ccf`; result SHA-256 `a1ca992a5b278252688f8a3c7aa353928849b585f735986a054f6cd234b31149`; telemetry SHA-256 `5765ef59247bc968efec1e6c1b64cfee80e368ca696518d6b1d576dc481c4d2e`. Last output:
+    ```text
+          "cdp.Page.loadEventFired": 6,
+          "cdp.Page.frameStoppedLoading": 6,
+          "browser.pc.created": 7,
+          "browser.track.created": 14,
+          "browser.pc.local-track": 8,
+          "browser.pc.state": 42,
+          "browser.video.loadedmetadata": 8,
+          "browser.signaling.request": 10,
+          "browser.signaling.response": 10,
+          "browser.page.heartbeat": 78,
+          "browser.eventsource.created": 2,
+          "browser.eventsource.open": 2,
+          "browser.pc.remote-track": 6,
+          "browser.track.unmute": 6,
+          "browser.video.frame": 1,
+          "browser.pc.close.started": 3,
+          "browser.pc.close.completed": 3,
+          "browser.track.ended": 2
+        }
+      }
+    }
+    [server] serve: shutting down...
+    [CDP] streamer-4/9EB9A80B1AC9D3401BE7F20807771451 websocket closed {"code":1000,"reason":"none","pending":[]}
+    [CDP] viewer-2/94EA68ED77A4ACBE5C23BFD4F0EEB16F websocket closed {"code":1000,"reason":"none","pending":[]}
+    [CDP] streamer-3/AA02D59745BED3C387DF0627AC6152CA websocket closed {"code":1000,"reason":"none","pending":[]}
+    [CDP] streamer-2/0872B3AA566D950EEE259F1024D69440 websocket closed {"code":1000,"reason":"none","pending":[]}
+    [CDP] viewer-1/1D7416733D0F716E8923EE6447C29428 websocket closed {"code":1000,"reason":"none","pending":[]}
+    [CDP] streamer-1/2A9C2DFB0026AD4B26B081161A6E25D4 websocket closed {"code":1000,"reason":"none","pending":[]}
+    [CDP] Chrome process closed: exitCode=0 signal=none
+    ```
+  - `CHROME="$HOME/Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"; HAMI_RUN_BROWSER_TOKEN_REFRESH=1 HAMI_E2E_BINARY=/tmp/hami-media-t02-e32db82 HAMI_E2E_CHROME="$CHROME" HAMI_E2E_TELEMETRY=/tmp/hami-t02-event-control-token-refresh-console.telemetry.jsonl go test -run '^TestBrowserServeTokenRefreshReconnect$' -count=1 -v .` — exit 0, 6.044s. Log SHA-256 `80cc4bc1cf1f06a9fe4f6a6c64e5a595bf24661b3ff2154c77bc0a6596104dfc`; telemetry SHA-256 `247597786c70412ad9c255c412eab535929d9ac9552ad15a5b0c23d11ae8eaac`. Last output:
+    ```text
+    2026/12/11 01:16:37 OnTrack publisher=t02-token-publisher kind=audio id=e999649b-8226-4e88-b2d9-319402a480c1 streamID=-
+    2026/12/11 01:16:37 OnTrack publisher=t02-token-publisher kind=video id=76a4c5ea-1843-4dcd-9d34-39f774dfbeb3 streamID=-
+    T02 token refresh result: PASS
+    {
+      "pass": true,
+      "publisherRejoined": true,
+      "viewerReattached": true,
+      "publisherTokenRefreshed": true,
+      "viewerTokenRefreshed": true,
+      "publisherIdentityPreserved": true,
+      "viewerIdentityPreserved": true,
+      "refreshedEndpoints": true,
+      "cleanedEndpoints": true
+    }
+    Saved browser results to: /var/folders/6f/s75p5m_51kx5j4vk6f80k2kr0000gn/T/TestBrowserServeTokenRefreshReconnect1496687911/001/token-refresh-results.json
+    Saved browser telemetry to: /tmp/hami-t02-event-control-token-refresh-console.telemetry.jsonl
+    [CDP] publisher:demo/t02-token-publisher/3821678BE6D0B3AE49D2EFCFD32D293F websocket closed {"code":1000,"reason":"none","pending":[]}
+    [CDP] streamer-4/B99BB88C42947CE68FA16A2B6DA29411 websocket closed {"code":1000,"reason":"none","pending":[]}
+    [CDP] viewer-2/E29851D238BA55A521BC2147B561E2B3 websocket closed {"code":1000,"reason":"none","pending":[]}
+    [CDP] streamer-3/A727AC390C047B09C429C70B56D0A432 websocket closed {"code":1000,"reason":"none","pending":[]}
+    [CDP] streamer-2/848E467D0C302E5C5DB5ECAB831B163E websocket closed {"code":1000,"reason":"none","pending":[]}
+    [CDP] viewer-1/A80086455389376151877DA542A635D1 websocket closed {"code":1000,"reason":"none","pending":[]}
+    [CDP] streamer-1/A440844DDCF4CF8EE6D13D6F33F77C3D websocket closed {"code":1000,"reason":"none","pending":[]}
+    [CDP] browser-control/browser websocket closed {"code":1000,"reason":"none","pending":[]}
+    [CDP] viewer:demo/t02-token-viewer/DD3BC62986472A685BB0CE6D406280FC websocket error
+    [CDP] viewer:demo/t02-token-viewer/DD3BC62986472A685BB0CE6D406280FC websocket closed {"code":1006,"reason":"none","pending":[]}
+    [CDP] Chrome process closed: exitCode=0 signal=none
+    --- PASS: TestBrowserServeTokenRefreshReconnect (5.43s)
+    PASS
+    ok  	github.com/kn33r0s3/hami-media	6.044s
+    ```
+  - `node --test sdk/web/hami.test.js sdk/web/livestate.test.js sdk/web/hami-direct.test.js sdk/web/peertree.test.js sdk/web/index.test.js` — exit 0, 69 passed / 0 failed. Log SHA-256 `f4d7ff2f10a8b44787114e57869e674cd3d9c5eeb6a976f72779f6260f22ebb7`. Last output:
+    ```text
+    ✔ concurrent token refreshes share one provider result (0.0815ms)
+    ✔ publish and subscribe reject missing signed-token identities before negotiation (0.071833ms)
+    ✔ package exposes the browser client through CommonJS and ESM imports (1.982208ms)
+    ✔ switchLayer preserves active SSE event stream reconnection (3.100667ms)
+    ✔ shareScreen and stopScreenShare stop screen tracks and guard onended after leave (0.222625ms)
+    ✔ stopPublishing stops active screen share tracks (0.108875ms)
+    ✔ CommonJS package entry keeps HamiClient default and exposes named helpers (2.093125ms)
+    ✔ ESM package entry exposes the same named helpers and default client (2.114417ms)
+    ✔ browser framing is byte-compatible with the Go HLS1 header (1.326292ms)
+    ✔ decoder respects typed-array offsets and lengths (0.1115ms)
+    ✔ receiver accepts snapshots and skips stale or missing volatile states (0.112333ms)
+    ✔ new epoch requires a snapshot and old-epoch replay cannot roll back (0.061583ms)
+    ✔ receiver returns defensive payload copies (0.188584ms)
+    ✔ malformed, invalid and oversize frames are rejected (0.3815ms)
+    ✔ P2P state channel is unordered and zero-retransmission (0.104834ms)
+    ✔ sendState requires open channel and sends complete binary state (0.232958ms)
+    ✔ bound data channel applies state and ignores replay (0.244333ms)
+    ✔ planner creates a deterministic bounded relay tree (1.054917ms)
+    ✔ relay peers are preferred as parents and viewers stay leaves (0.114667ms)
+    ✔ planner output is invariant to peer roster ordering (0.09125ms)
+    ✔ planner rejects invalid rosters, duplicates and invalid limits (0.183625ms)
+    ✔ every non-root peer is assigned once or sent to fallback (0.063667ms)
+    ℹ tests 69
+    ℹ suites 0
+    ℹ pass 69
+    ℹ fail 0
+    ℹ cancelled 0
+    ℹ skipped 0
+    ℹ todo 0
+    ℹ duration_ms 182.151625
+    ```
+- **Other validation:** `go vet ./...` and `go build ./...` — exit 0, no output. `go test ./... -count=1` — exit 0; last output: `ok github.com/kn33r0s3/hami-media 219.764s`, both `cmd` packages `[no test files]`, `internal/hamicore 13.637s`, `internal/livestate 2.122s`, and `outputs 1.718s`; log SHA-256 `a68c4a7e24152eee43f78eb882cd6751fa23c0f2fd5004de692ef5241db4b968`. `go test -race ./... -count=1` — exit 0; last output: `ok github.com/kn33r0s3/hami-media 225.203s`, both `cmd` packages `[no test files]`, `internal/hamicore 18.827s`, `internal/livestate 3.241s`, and `outputs 2.718s`; log SHA-256 `036ca891818e137f13cf0f4a65b821c48276143017fe1c748f2819b32a272ad1`. `python3 scripts/source-manifest.py --check` — exit 0, `source manifest: PASS`; `python3 scripts/test_source_manifest.py` — exit 0, 5 tests / OK; `python3 scripts/leak-scan.py .` — exit 0, `311 files, 0 leaks`; `git diff --check`, `node --check test/browser_e2e.mjs`, and `gofmt -l .` — exit 0 with no output.
+- **Diagnosis:** Classification C is confirmed at the observation level: the publisher page's main-thread/event-loop progress stops inside the native `RTCPeerConnection.close()` call made by the Hami recovery path. This is not a CDP-only `Runtime.evaluate` observation defect. Evidence does not yet separate a Chrome/WebRTC close defect from an SDK lifecycle interaction that triggers it; the connected-peer token-refresh control is not an equivalent failed-peer close test.
+- **Next step:** Keep production reconnect behavior unchanged until a focused test-only experiment isolates `close()` on a failed outbound peer from Hami's rejoin flow, then test a replacement/cleanup ordering that cannot let that call block creation of the replacement. T02 stays OPEN; no remote-device, separate-network, NAT/TURN, or mobile recovery is claimed.
+
+## 2026-12-10 — T02 cached Chromium recovery reruns
+
+- **Task:** Verify the cached Chromium executable and repeat the real-browser server-restart, terminal-ICE-failure, and UDP-impairment recovery tests before deciding whether local T02 changes are ready to commit.
+- **Track and order:** T02 — Session lifecycle, signaling, reconnect, and recovery; 3/11.
+- **Scope clause:** “actual HamiClient integration tests cover loss/recovery/terminal failure; no duplicate session/admission; explicit leave never reconnects; reconnect works against real server.”
+- **Existing owners:** `sdk/web/hami.js` (`_recoverMediaPeer`), `sdk/web/hami.test.js`, `test/browser_e2e.mjs`, `server_restart_test.go`, `udp_impairment_test.go`, and `token_refresh_test.go`. Production mode: browser-serving `serve`; UDP impairment is test-only.
+- **Current classification:** Bounded reconnect is production-wired; the local active-state re-arm has a focused SDK regression. The browser harness uses real Chromium and production `serve` handlers. The cached-browser recovery gates below are still failing at CDP evaluation and do not establish recovery.
+- **Repository/environment:** Base and `origin/main` were both `e32db82afc19b287d68430cf6145bd3fc12098da`; no staged or untracked paths. Four pre-existing unstaged T02 files were preserved. macOS arm64, Go 1.27.4, Node v26.8.1. The cached Playwright `chromium-1248` executable is Google Chrome for Testing 156.0.8078.4 (arm64); the harness's default path points at `chromium-1243`, so each run set `HAMI_E2E_CHROME` explicitly. Reproduce the commands below with `CHROME="$HOME/Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"`. `go build -trimpath -o /tmp/hami-media-t02-e32db82 .` — exit 0.
+- **Recovery attempts:** Each command below was run twice, independently with `-count=1`; all six exited 1.
+  - `HAMI_RUN_BROWSER_SERVER_RESTART=1 HAMI_E2E_BINARY=/tmp/hami-media-t02-e32db82 HAMI_E2E_CHROME="$CHROME" go test -run '^TestBrowserServeServerRestartRecovery$' -count=1 -v -timeout=5m .` — both runs failed after 49.72s and 48.86s with `CDP Runtime.evaluate timed out after 15 seconds` while checking publisher rejoin after the server restart. Logs: `/tmp/hami-t02-server-restart-chrome156-run1.log` (SHA-256 `b7076d7d621e1e7bf60a7226963937a1b779a033916e133c87584938dd6ff8e5`) and `...-run2.log` (SHA-256 `c890e9523a531b41aeb75a342c0c397e90b3504062a427a8b653f7e22a811893`).
+  - `HAMI_RUN_BROWSER_TERMINAL_FAILURE=1 HAMI_E2E_BINARY=/tmp/hami-media-t02-e32db82 HAMI_E2E_CHROME="$CHROME" go test -run '^TestBrowserServeTerminalFailureReconnect$' -count=1 -v -timeout=5m .` — both runs failed after 138.85s and 138.92s with a `Runtime.evaluate` timeout while observing the browser ICE state. Logs: `/tmp/hami-t02-terminal-chrome156-run1.log` (SHA-256 `7f57d3b5d51b8b0cda9244be6d4baab406f3163612e5ace90efd3ecbecfcc94c`) and `...-run2.log` (SHA-256 `ca9f065410ab48c73f14025f4e8942c8c5e3a480b654e74caeb40b904123c018`).
+  - `HAMI_RUN_BROWSER_UDP_IMPAIRMENT=1 HAMI_E2E_BINARY=/tmp/hami-media-t02-e32db82 HAMI_E2E_CHROME="$CHROME" go test -run '^TestBrowserServeUDPImpairmentReconnect$' -count=1 -v -timeout=5m .` — both runs failed after 152.87s and 152.62s with a `Runtime.evaluate` timeout while observing publisher replacement. Logs: `/tmp/hami-t02-udp-chrome156-run1.log` (SHA-256 `0861142d65400bdcadb86be3de45db0c13460eaae14922019431e2f729f8d25d`) and `...-run2.log` (SHA-256 `b5986e6cba2fe0c0dc524125a9c4a8ca8e578e493e4329a38080706152b4f223`).
+- **Controls:** `HAMI_E2E_BINARY=/tmp/hami-media-t02-e32db82 HAMI_E2E_CHROME="$CHROME" HAMI_E2E_RESULTS=/tmp/hami-e2e-s4-s14-chrome156-control-results.json node test/browser_e2e.mjs` — exit 0; S4–S14 control cases all passed. Log SHA-256 `6416b8b45a0c9b2a40dd42535ebce71cfd563a23260ce54553e1bf8045ae65b0`; result JSON SHA-256 `243351abd36735fab2231ad9cb56d5743c0466d99f7febabcad6b74bcf95e7a6`. `HAMI_RUN_BROWSER_TOKEN_REFRESH=1 HAMI_E2E_BINARY=/tmp/hami-media-t02-e32db82 HAMI_E2E_CHROME="$CHROME" go test -run '^TestBrowserServeTokenRefreshReconnect$' -count=1 -v -timeout=5m .` — exit 0 in 95.86s; publisher/viewer refreshed and rejoined with stable identity and endpoint cleanup. Log SHA-256 `ae32d51aecb5f906a9849a90d6ea89dc3b90e7dbf519c187fc4ed9e449a8cd89`. `node --test sdk/web/hami.test.js sdk/web/livestate.test.js sdk/web/hami-direct.test.js sdk/web/peertree.test.js sdk/web/index.test.js` — exit 0, 69 passed, 0 failed, 0 skipped; log SHA-256 `9b475ad03d7b8c0fe2962d531999731d7580984e8e0f6e2406d6f54390e808ed`.
+- **CDP observations:** During the failed recovery attempts, diagnostics showed an open CDP WebSocket (`readyState=1`) and a still-listed page target; no `Target.detachedFromTarget`, `Inspector.targetCrashed`, or `Runtime.exceptionThrown` event was recorded. Chrome exited 0 during harness cleanup. These observations do not distinguish a stalled renderer/page event loop from a CDP/runtime problem or a Hami lifecycle defect. The recovery assertions therefore remain unverified; no root cause is claimed.
+- **Disposition:** The cached-browser availability issue is resolved, but T02 is **NOT READY TO COMMIT**: all six repeated recovery attempts failed, despite passing S4–S14, token-refresh, and SDK unit controls. Keep the four local T02 source/test edits uncommitted. T02 remains OPEN; separately routed network/device recovery remains untested.
+
 ## 2026-12-10 — T00–T10 full execution pass (macOS arm64 + Chromium 148 + TURN TCP/TLS)
 
 - **Task:** Execute all locally achievable engineering, real-browser, TURN, media, and release-check gates across `T00 → T10` on `main`, and record exact PASS / FAIL / BLOCKED_EXTERNAL status without fabricating any external gate.

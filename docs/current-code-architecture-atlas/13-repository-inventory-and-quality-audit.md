@@ -2,8 +2,8 @@
 
 **Repository:** `kn33r0s3/hami-media`  
 **Branch:** `main`  
-**Source snapshot:** `a8d94f5617a21d33fb2284a9f355cd721a1974ce`  
-**Audit date:** 8 December 2026  
+**Source snapshot:** `e32db82afc19b287d68430cf6145bd3fc12098da`
+**Audit date:** 11 December 2026
 **Role:** Inventory appendix to the one fixed [master track](../MASTER-TRACK.md). This is not a second roadmap.
 
 ## 1. Counting method and limits
@@ -16,60 +16,63 @@ The function/declaration inventories in chapters 05–08 and 11, Go test invento
 
 | Measure | Value |
 |---|---:|
-| Tracked files | 428 |
-| Tracked bytes | 4,381,974 | Git tree byte total at the pinned source snapshot; not runtime memory use |
-| Tracked directories | 48 |
-| Go files | 121 |
-| Total Go lines | 70,684 |
-| Ordinary (non-`_test.go`) Go files | 48 |
-| Ordinary Go lines | 45,107 |
-| Go test files (`*_test.go`) | 73 |
-| Go test/fixture lines | 25,577 |
-| Source-manifest entries | 350 |
+| Tracked files | 448 |
+| Tracked bytes | 5,037,557 | Git tree byte total at the pinned source snapshot; not runtime memory use |
+| Tracked directories | 43 |
+| Go files | 131 |
+| Total Go lines | 76,390 |
+| Ordinary (non-`_test.go`) Go files | 50 |
+| Ordinary Go lines | 46,351 |
+| Go test files (`*_test.go`) | 81 |
+| Go test/fixture lines | 30,039 |
+| Source-manifest entries | 367 |
 | Retained files under `results/` | 77 |
 
-The repository tree balances exactly: **350 manifest-covered files + 77 `results/` files + 1 source-manifest file = 428 tracked files**. `scripts/source-manifest.py` deliberately excludes the manifest itself and all `results/` artifacts. The manifest is not missing those 78 entries.
+The source manifest covers 367 generated/executable/documentation source
+entries in this snapshot. It deliberately excludes retained `results/`
+artifacts, generated artifacts, patch files and the manifest itself; its count
+is therefore not expected to sum to all tracked files.
 
 
 ### Top-level file distribution
 
 | Top-level area | Files | Classification |
 |---|---:|---|
-| Repository root | 106 | Go runtime and tests, package/module files, project policy and entry-point documents |
-| `docs/` | 131 | Canonical track, architecture atlas, developer/operator docs, decisions and archives |
+| Repository root | 115 | Go runtime and tests, package/module files, project policy and entry-point documents |
+| `docs/` | 132 | Canonical track, architecture atlas, developer/operator docs, decisions and archives |
 | `results/` | 77 | Dated measurements and test-run evidence; not runtime inputs |
 | `internal/` | 26 | Hami Core and LiveState separate packages |
-| `scripts/` | 29 | Build, test, measurement, verification, deployment and evidence tooling |
-| `test/` | 18 | Browser test harnesses and captured browser-run outputs |
-| `sdk/` | 13 | Browser JavaScript/TypeScript SDK, exports and tests |
+| `scripts/` | 31 | Build, test, measurement, verification, deployment and evidence tooling |
+| `test/` | 20 | Browser test harnesses and captured browser-run outputs |
+| `sdk/` | 14 | Browser JavaScript/TypeScript SDK, exports and tests |
 | `examples/` | 6 | Browser examples |
 | `deploy/` | 7 | Service, socket, launch, proxy and environment examples |
 | `deepar/` | 4 | Optional DeepAR catalog/documentation placeholders used by the streamer example |
 | `cmd/` | 2 | Hami Core and offline packager command entry points |
-| `outputs/` | 2 | Offline packager implementation and tests |
+| `outputs/` | 4 | Offline packager implementation and tests |
 | `sample-apps/` | 2 | Minimal web integration sample |
 | `observability/` | 2 | Dashboard and alert configuration |
-| `.devcontainer/`, `.githooks/`, `.github/` | 3 | Development environment, local hook and CI configuration |
+| `.devcontainer/`, `.githooks/`, `.github/` | 6 | Development environment, local hook and CI configuration |
 
 ## 3. Go source accounting
 
 | Go area | Lines | Meaning |
 |---|---:|---|
-| All Go files | 70,684 | Ordinary source plus tests and fixtures |
-| Ordinary build files | 45,107 | 48 non-`_test.go` files; includes separate commands and experimental packages, not just `-mode serve` |
-| Test/fixture files | 25,577 | 73 `*_test.go` files |
-| `main.go` | 18,422 | Central CLI, proof harness and SFU implementation |
-| `main_test.go` | 3,553 | Tests associated with the central package |
+| All Go files | 76,390 | Ordinary source plus tests and fixtures |
+| Ordinary build files | 46,351 | 50 non-`_test.go` files; includes separate commands and experimental packages, not just `-mode serve` |
+| Test/fixture files | 30,039 | 81 `*_test.go` files |
+| `main.go` | 18,550 | Central CLI, proof harness and SFU implementation |
+| `main_test.go` | 3,576 | Tests associated with the central package |
 | `internal/hamicore` | 23,268 | 18,297 implementation + 4,971 test lines; separate experimental observer/discovery/operator package |
 | `internal/livestate` | 682 | 307 implementation + 375 test lines; bounded state-channel helper, not a video codec |
 
 These areas overlap the all-Go totals and must not be added to them again. `main.go` is the largest single maintainability concentration. `internal/hamicore` is a substantial but separate experimental subsystem; it is not imported into the default SFU server path. The two figures are not evidence that either package is unused or should be deleted.
 
 Other material source surfaces include:
-- `sdk/web/`: 2,193 lines of JavaScript, TypeScript declarations, exports and tests (2,353 including its README); `hami.js` is 626 lines and `hami.test.js` is 338.
-- `test/browser_e2e.mjs`: 1,300 lines of browser end-to-end harness.
-- `scripts/`: 2,666 lines across 29 build, test, benchmark, evidence and operational scripts.
-- `examples/`: 1,906 lines across six browser examples/token helper.
+- `sdk/web/`: 3,747 lines of JavaScript, TypeScript declarations, exports and tests (3,941 including its README); `hami.js` is 1,201 lines and `hami.test.js` is 1,282.
+- `test/browser_e2e.mjs`: 2,391 lines of browser end-to-end harness.
+- `scripts/`: 3,054 lines across 31 build, test, benchmark, evidence and operational scripts.
+- `examples/`: 1,926 lines across six browser examples/token helper.
 - `REPORT.md`: 1,904 lines of research/evidence narrative, not executable code.
 
 ## 4. Ten test-only files reclassified out of the ordinary Go build
@@ -137,7 +140,7 @@ A file being outside the default serving path is not by itself grounds for delet
 
 ### Exact duplicate scan
 
-All 428 Git blobs were compared by blob identity. No exact duplicate production-source file was found. Exact duplicate blobs were confined to:
+All 448 Git blobs were compared by blob identity. No exact duplicate production-source file was found. Exact duplicate blobs were confined to:
 - zero-byte `vet.txt` run outputs (also identical to the empty `.gitkeep` placeholder);
 - identical short `leak.txt` outputs under separate historical test-run IDs.
 
@@ -159,7 +162,7 @@ The ten test-only files in section 4 were the first proven, safe scope reduction
 
 ### Remaining review candidates — not deletion decisions
 
-1. **`main.go` (18,422 lines):** large mixed CLI/proof/SFU concentration. Future decomposition may help maintainability, but only with a symbol/call graph, narrow package ownership and behavior-preserving regression tests. Do not rewrite the live media path as a cleanup exercise.
+1. **`main.go` (18,550 lines):** large mixed CLI/proof/SFU concentration. Future decomposition may help maintainability, but only with a symbol/call graph, narrow package ownership and behavior-preserving regression tests. Do not rewrite the live media path as a cleanup exercise.
 2. **`internal/hamicore` (23,268 Go lines including tests):** substantial separate experimental surface. Keep it outside the default SFU path; pause feature expansion while T01–T07 reliability work is active. Do not delete its research history or conflate it with the media server.
 3. **Historical reports and `results/`:** do not delete captured evidence merely because newer runs exist. Any compaction must preserve run IDs, dates, hardware, commands, raw results and the reason a run is superseded.
 4. **Optional examples/assets:** DeepAR, direct-peer and relay-tree examples are not required for SFU forwarding. Keep them labelled optional and verify package inclusion/runtime references before any removal.

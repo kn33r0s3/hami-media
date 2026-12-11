@@ -2,8 +2,12 @@
 
 **Repository:** [kn33r0s3/hami-media](https://github.com/kn33r0s3/hami-media)  
 **Branch:** `main`  
-**Source snapshot:** `a8d94f5617a21d33fb2284a9f355cd721a1974ce`  
-**Snapshot date:** 8 December 2026
+**Source snapshot:** `e32db82afc19b287d68430cf6145bd3fc12098da`
+**Snapshot date:** 11 December 2026
+
+This snapshot reconciles the complete tracked-file and Go test inventories
+against `main` at the source SHA above. Incremental notes below remain
+historical evidence labels; they do not replace the per-chapter current map.
 
 This is the one whole-repository architecture atlas, divided into linked Markdown chapters for navigation. Read it with the [master track](../MASTER-TRACK.md), which is the only execution roadmap. The atlas describes the source/repository inventory at the pinned commit, including the SFU, room/control lifecycles, feedback/recovery, proof system, packaged browser SDK, direct-peer/LiveState path, Hami Core, prototypes, declarations, tests, scripts, deployment assets, documentation, and evidence. It maps actual repository contents; it does not claim every prototype is production-wired or paraphrase every source statement.
 
@@ -19,20 +23,17 @@ for a future session and does not itself execute its audit or work phases.
 
 **Incremental test-inventory note (9 December 2026):** Chapter 10's
 `stallgate_test.go` row reflects the V1 CPU-stall test correction and its new
-timing-integration test. This does not refresh the atlas-wide source pin above,
-which remains stale relative to current `main`.
+timing-integration test. This incremental fact predates the full current-source
+atlas reconciliation.
 
 **Incremental serving-path note (9 December 2026):** Browser `serve`
 `/metrics` is admin-authenticated, and join/signaling rate policies are wired
-before room acquisition; Chapter 10 lists the route-level regressions. The
-atlas-wide source pin above remains stale relative to current `main`.
+before room acquisition; Chapter 10 lists the route-level regressions.
 
 **Incremental T01 RTCP note (9 December 2026):** Chapter 10 now lists
 `TestBrowserServeCrossRoomRTPAndRTCPFeedbackIsolation`, a local Pion
 browser-serving regression for two-room RTP/RTCP feedback isolation and room
-deletion continuity. Its passing evidence is recorded in the session log. This
-incremental inventory does not move the atlas-wide source pin above, which
-remains stale relative to current `main`.
+deletion continuity. Its passing evidence is recorded in the session log.
 
 **Incremental T01 room-churn note (9 December 2026):** Chapter 10 now lists
 `TestBrowserServeConcurrentFiveRoomChurn`, a local Pion browser-serving
@@ -40,8 +41,7 @@ regression covering concurrent five-room creation, publisher/viewer joins and
 leaves, deletion/recreation, room-local RTP, admission cleanup, and
 post-recreation media delivery. Its passing normal and focused race evidence is
 recorded in the session log. At that checkpoint, T01 remained open for
-integrated shutdown drain; the atlas-wide source pin above remains stale
-relative to current `main`.
+integrated shutdown drain.
 
 **Incremental T01 shutdown note (9 December 2026):** Chapter 10 now lists
 `TestBrowserServeShutdownDrainsActiveRooms`. It exercises two active rooms
@@ -49,16 +49,14 @@ through browser token/publisher/viewer handlers, sends PLI/FIR and NACK, then
 performs HTTP shutdown followed by the production room-close owner. The test
 checks peer/queue/admission/state cleanup and a non-increasing goroutine count;
 normal, repeated, race, and full Go-suite results are recorded in the session
-log. T01 is complete at local unit/loopback scope; the atlas-wide source pin
-above remains stale relative to current `main`.
+log. T01 is complete at local unit/loopback scope.
 
 **Incremental T02 UDP recovery note (9 December 2026):** Chapter 10 now lists
 `TestUDPImpairmentMuxDropsOnlySelectedPeerInBothDirections` and
 `TestBrowserServeUDPImpairmentReconnect`. The test-only Pion mux wrapper drops
 only the selected browser UDP candidate in both directions, while Chromium,
 HamiClient, and the production browser-serving handlers exercise actual ICE
-disconnection/recovery. Three consecutive runs passed on one Codespaces host;
-the atlas-wide source pin above remains stale relative to current `main`.
+disconnection/recovery. Three consecutive runs passed on one Codespaces host.
 
 **Incremental T02 token-refresh note (9 December 2026):** Chapter 10 now lists
 `TestBrowserServeTokenRefreshReconnect`. The real Chromium proof uses short-lived
@@ -78,20 +76,17 @@ passes only at same-host loopback scope; remote-network recovery remains open.
 **Incremental T02 stale-callback note (10 December 2026):** Chapter 11 now lists
 the SDK regression that invokes terminal callbacks on replaced publisher and
 viewer peers and confirms they cannot start extra reconnects. This is fake-peer
-unit evidence only; the atlas-wide source pin above remains stale relative to
-current `main`.
+unit evidence only.
 
 **Incremental T03 ICE note (10 December 2026):** Chapter 10 now lists local
 production-owner tests for public ICE environment validation and generated
 candidate address/UDP-range mapping. The address is reserved documentation
-space gathered on a local socket; it is not public-network proof. The
-atlas-wide source pin remains stale relative to current `main`.
+space gathered on a local socket; it is not public-network proof.
 
 **Incremental T06 SDK note (10 December 2026):** Chapter 11 now records the
 TypeScript declaration import regression and pinned compiler check. The local
 package tarball and CJS/ESM smoke checks do not establish remote installation,
-registry publication, or a supported-browser matrix. The atlas-wide source
-pin remains explicitly stale relative to current `main`.
+registry publication, or a supported-browser matrix.
 
 **Incremental T02 terminal-failure note (10 December 2026):** Chapter 10 now
 lists `TestBrowserServeTerminalFailureReconnect` and the `T02TerminalFailure`

@@ -1,10 +1,11 @@
 ## Appendix B — Go test and benchmark function inventory
 
-All 73 Go `_test.go` files are accounted for. The table below lists the files with `Test*`, `Benchmark*`, and `Fuzz*` declarations; twelve additional files define test-only helpers/prototype fixtures and therefore have no test declaration of their own. Those twelve are listed after the function inventory in part 2. The former FFmpeg helper is now correctly named `clusterd_test_helpers_test.go` and belongs to the test build.
+All 81 Go `_test.go` files are accounted for. The table below lists the files with `Test*`, `Benchmark*`, and `Fuzz*` declarations; twelve additional files define test-only helpers/prototype fixtures and therefore have no test declaration of their own. Those twelve are listed after the function inventory in part 2. The former FFmpeg helper is now correctly named `clusterd_test_helpers_test.go` and belongs to the test build.
 
 | Test file | Test / benchmark / fuzz declarations |
 |---|---|
-| `assembler_test.go` | `TestVideoFrameAssemblerSequenceWraparound`, `TestVideoFrameAssemblerSequenceWraparoundReordered`, `TestVideoFrameAssemblerPropertyReorderAndDuplicate`, `TestVideoFrameAssemblerPropertyDuplicatesOnly`, `TestVideoFrameAssemblerPropertyFullShuffleCompletesEveryFrame` |
+| `assembler_test.go` | `TestVideoFrameAssemblerSequenceWraparound`, `TestVideoFrameAssemblerSequenceWraparoundReordered`, `TestVideoFrameAssemblerPropertyReorderAndDuplicate`, `TestVideoFrameAssemblerPropertyDuplicatesOnly`, `TestVideoFrameAssemblerPropertyFullShuffleCompletesEveryFrame`, `TestVideoFrameAssemblerLateSpanHighBitTimestampAndSequence` |
+| `audio_mixer_path_test.go` | `TestAudioRTPMixerIsReachableOnlyFromExplicitProofMode` |
 | `audio_ext_test.go` | `TestClusterDOpusOneSpeakerHundredListeners`, `TestClusterDActiveSpeakerFiresWithinStatedTime`, `TestClusterDDTXSilentPeriodSendsOnlyKeepalives`, `TestClusterDAudioVideoSyncPerLayer` |
 | `auth_test.go` | `TestSFURelayRoleIsSeparateFromSFUPublish`, `TestSFUTokenMintVerifyRoundTrip`, `TestM7HRemoteSFUAuthKeyMatchesChildEnvironment`, `TestBrowserSFUTokenCarriesOnlyShortLivedTURNRESTCredentials`, `TestBrowserSFUTokenWithoutTURNKeepsTURNFieldsEmpty`, `TestSFUTokenExpiredRejected`, `TestSFUTokenWrongKeyRejected`, `TestSFUTokenMissingRejected`, `TestSFUTokenWrongRoomRejected`, `TestSFUTokenWrongRoleRejected`, `TestSFUTokenTamperedPayloadRejected`, `TestLoadSFUAuthKeyFromFileAndEnv`, `TestSFUHTTPAuthPublisher`, `TestSFUHTTPAuthViewer` |
 | `bench_test.go` | `BenchmarkCopyRTPPacketWithSharedPayload`, `BenchmarkCopyRTPPacketUnpooled`, `BenchmarkCopyRTPPacketVideoShape`, `BenchmarkCopyRTPPacketVideoShapeUnpooled`, `BenchmarkEgressShardVsDirect`, `BenchmarkEnqueueRTP`, `BenchmarkEnqueueRTPUnpooled`, `BenchmarkRTPQueuePacketPreparation`, `BenchmarkMultiroomRoomRuntimeLifecycle`, `BenchmarkMultiroomRoomStatsSnapshot` |
@@ -18,6 +19,7 @@ All 73 Go `_test.go` files are accounted for. The table below lists the files wi
 | `clusterd_misc_test.go` | `TestClusterDWHIPIngestOfferAnswer`, `TestClusterDWHIPRejectsBadRequests`, `TestClusterDEdgeSimulatorHitRatioAndStartTime`, `TestClusterDLatencyMethod`, `TestClusterDClientErrorReports` |
 | `cpuprofile_test.go` | `TestWriteM7HCPUProfileSameBinarySymbols`, `TestCPUProfileMetadataInWindow` |
 | `determinism_test.go` | `TestSeededPacketOrderIsIdenticalAcrossRuns`, `TestSeededAssemblerGivesIdenticalResults`, `TestSeededLossPatternIsIdenticalAcrossRuns` |
+| `encoded_payload_passthrough_test.go` | `TestSFUPreservesEncodedH264AndOpusPayloads` |
 | `direct_media_test.go` | `TestStreamCounterTracksRTPDatagramBytesSeparately` |
 | `faultinject_test.go` | `TestFaultInjectorDropBySequenceOnce`, `TestFaultInjectorDropByOrdinal`, `TestFaultInjectorDropByFrame`, `TestFaultInjectorDropRetransmitsAlways`, `TestFaultInjectorRulePrecedence`, `TestFaultInjectorNilIsNoop`, `TestFaultInjectorConcurrentUse`, `TestFaultInjectionWholeFrameDropDoesNotBlockLaterFrames`, `TestFaultInjectionForcedDropRun`, `TestFaultInjectionLostPFramePacketRetransmitted`, `TestFaultInjectionDropRetransmitsControl` |
 | `forwarding_audio_test.go` | `TestParameterizedLocalSFUAudioForwardingMatrix` |

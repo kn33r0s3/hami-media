@@ -71,6 +71,7 @@ flowchart LR
 ```
 
 - `outputs/packager.go` parses Annex-B NAL units, emits MP4 boxes, constructs AVC configuration, emits keyframe-aligned media segments and writes HLS playlists. `cmd/hami-packager` is the CLI wrapper.
+- `outputs/live_hls.go` provides an in-memory RTP-to-CMAF/HLS sliding-window packager with bounded segments and isolated segment reads. It has focused STAP-A/FU-A, corruption, memory-bound, FFmpeg decode and isolation tests. It is a library/component test surface and is not connected to a live room HTTP egress route.
 - `recording_prototype_test.go` has consent persistence, recording state, segment bookkeeping, MP4 finishing/remux and expiry/deletion helpers. It is not connected to live room output or a production egress HTTP API.
 - `whip_prototype_test.go` implements an SDP offer handler and track callback prototype; it is not integrated with room router admission and forwarding.
 - `cdn_sim_test.go` simulates edge/origin fetches and hit ratios; it is not a deployed CDN.
@@ -160,7 +161,7 @@ These are not optional footnotes. They determine which arrows are real and which
 10. Recording helpers and the file-based HLS packager are not live room egress/recording services.
 11. The browser JavaScript/TypeScript SDK is now packaged with CommonJS, ESM, and TypeScript entrypoints (`package.json` v0.5.0). Native Flutter/Swift/Kotlin/React Native SDKs remain absent. Direct-peer, LiveState, and PeerTree helpers remain experimental; packaging does not certify remote devices/networks or automatic media reconnect.
 12. `room_state_helpers_test.go` contains a test-only in-memory `messageBus` and fake session-resume store. Neither is wired to live Pion DataChannels or the browser SDK. `internal/livestate` has a separate Pion state-channel helper, but that is not equivalent to a product-wide media/data-channel service.
-13. This atlas is pinned to `a8d94f5617a21d33fb2284a9f355cd721a1974ce`. It includes the room/admin production/test boundary split; later documentation-only commits may update inventory text without changing the Go source snapshot.
+13. This atlas is pinned to `e32db82afc19b287d68430cf6145bd3fc12098da`. It includes the room/admin production/test boundary split and the current live-HLS, 5,000-room identity, multitrack, TURN TCP/TLS, browser recovery, and browser payload inventories.
 14. A 19,000 participant selective topology configuration is a logical test contract; its construction does not establish 19,000 live peer media delivery capacity.
 15. Hami's router forwarding metric population does not yet match LiveKit's primary/retransmit telemetry population. Do not claim a matched CPU-per-packet win from incompatible counters.
 

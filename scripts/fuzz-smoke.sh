@@ -16,7 +16,7 @@ if [ "$SECS" -lt 1 ]; then
   exit 2
 fi
 
-targets="$(grep -rh --include='*_test.go' '^func Fuzz' . | sed -E 's/^func ([^(]+).*/\1/' | sort -u)"
+targets="$(grep -rH --include='*_test.go' '^func Fuzz' . | sed -E 's#^([^:]+):func ([^(]+).*$#\1 \2#' | sort -u)"
 if [ -z "$targets" ]; then
   echo "fuzz-smoke: no Go fuzz targets found" >&2
   exit 1
@@ -24,9 +24,10 @@ fi
 
 log="$(mktemp)"
 echo "fuzz-smoke: go=$GO fuzztime=${SECS}s per target"
-for target in $targets; do
-  echo "--- $target (${SECS}s) ---"
-  if "$GO" test -run='^$' -fuzz="^${target}$" -fuzztime="${SECS}s" . > "$log" 2>&1; then
+printf '%s\n' "$targets" | while IFS=' ' read -r source target; do
+  package="$(dirname "$source")"
+  echo "--- $package/$target (${SECS}s) ---"
+  if "$GO" test -run='^$' -fuzz="^${target}$" -fuzztime="${SECS}s" "$package" > "$log" 2>&1; then
     tail -n 5 "$log"
   else
     status=$?
