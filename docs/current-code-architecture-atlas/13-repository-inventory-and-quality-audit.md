@@ -2,7 +2,7 @@
 
 **Repository:** `kn33r0s3/hami-media`  
 **Branch:** `main`  
-**Source snapshot:** `e32db82afc19b287d68430cf6145bd3fc12098da`
+**Source snapshot:** `09dbce11c64e37d5589286e61c6b3eff0b0736b5`
 **Audit date:** 11 December 2026
 **Role:** Inventory appendix to the one fixed [master track](../MASTER-TRACK.md). This is not a second roadmap.
 

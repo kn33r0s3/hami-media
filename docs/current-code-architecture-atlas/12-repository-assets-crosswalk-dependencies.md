@@ -102,19 +102,19 @@ This crosswalk is the quickest way to locate the owning source for a runtime beh
 
 ## Appendix H — Current source links at the pinned commit
 
-- [Full source tree at `e32db82`](https://github.com/kn33r0s3/hami-media/tree/e32db82afc19b287d68430cf6145bd3fc12098da)
+- [Full source tree at `09dbce1`](https://github.com/kn33r0s3/hami-media/tree/09dbce11c64e37d5589286e61c6b3eff0b0736b5)
 - [Master track — single canonical roadmap](../MASTER-TRACK.md)
-- [Root SFU + proof implementation: `main.go`](https://github.com/kn33r0s3/hami-media/blob/e32db82afc19b287d68430cf6145bd3fc12098da/main.go)
-- [Browser service: `serve.go`](https://github.com/kn33r0s3/hami-media/blob/e32db82afc19b287d68430cf6145bd3fc12098da/serve.go)
-- [Room manager: `rooms.go`](https://github.com/kn33r0s3/hami-media/blob/e32db82afc19b287d68430cf6145bd3fc12098da/rooms.go)
-- [Room runtime: `room_runtime.go`](https://github.com/kn33r0s3/hami-media/blob/e32db82afc19b287d68430cf6145bd3fc12098da/room_runtime.go)
-- [Auth: `auth.go`](https://github.com/kn33r0s3/hami-media/blob/e32db82afc19b287d68430cf6145bd3fc12098da/auth.go)
-- [Adaptive rendition: `adaptation.go`](https://github.com/kn33r0s3/hami-media/blob/e32db82afc19b287d68430cf6145bd3fc12098da/adaptation.go)
-- [Hami Core discovery: `internal/hamicore/discovery.go`](https://github.com/kn33r0s3/hami-media/blob/e32db82afc19b287d68430cf6145bd3fc12098da/internal/hamicore/discovery.go)
-- [Hami Core operator: `internal/hamicore/operator.go`](https://github.com/kn33r0s3/hami-media/blob/e32db82afc19b287d68430cf6145bd3fc12098da/internal/hamicore/operator.go)
-- [LiveState Go protocol: `internal/livestate/frame.go`](https://github.com/kn33r0s3/hami-media/blob/e32db82afc19b287d68430cf6145bd3fc12098da/internal/livestate/frame.go)
-- [Browser SDK: `sdk/web/hami.js`](https://github.com/kn33r0s3/hami-media/blob/e32db82afc19b287d68430cf6145bd3fc12098da/sdk/web/hami.js)
-- [Offline packager: `outputs/packager.go`](https://github.com/kn33r0s3/hami-media/blob/e32db82afc19b287d68430cf6145bd3fc12098da/outputs/packager.go)
+- [Root SFU + proof implementation: `main.go`](https://github.com/kn33r0s3/hami-media/blob/09dbce11c64e37d5589286e61c6b3eff0b0736b5/main.go)
+- [Browser service: `serve.go`](https://github.com/kn33r0s3/hami-media/blob/09dbce11c64e37d5589286e61c6b3eff0b0736b5/serve.go)
+- [Room manager: `rooms.go`](https://github.com/kn33r0s3/hami-media/blob/09dbce11c64e37d5589286e61c6b3eff0b0736b5/rooms.go)
+- [Room runtime: `room_runtime.go`](https://github.com/kn33r0s3/hami-media/blob/09dbce11c64e37d5589286e61c6b3eff0b0736b5/room_runtime.go)
+- [Auth: `auth.go`](https://github.com/kn33r0s3/hami-media/blob/09dbce11c64e37d5589286e61c6b3eff0b0736b5/auth.go)
+- [Adaptive rendition: `adaptation.go`](https://github.com/kn33r0s3/hami-media/blob/09dbce11c64e37d5589286e61c6b3eff0b0736b5/adaptation.go)
+- [Hami Core discovery: `internal/hamicore/discovery.go`](https://github.com/kn33r0s3/hami-media/blob/09dbce11c64e37d5589286e61c6b3eff0b0736b5/internal/hamicore/discovery.go)
+- [Hami Core operator: `internal/hamicore/operator.go`](https://github.com/kn33r0s3/hami-media/blob/09dbce11c64e37d5589286e61c6b3eff0b0736b5/internal/hamicore/operator.go)
+- [LiveState Go protocol: `internal/livestate/frame.go`](https://github.com/kn33r0s3/hami-media/blob/09dbce11c64e37d5589286e61c6b3eff0b0736b5/internal/livestate/frame.go)
+- [Browser SDK: `sdk/web/hami.js`](https://github.com/kn33r0s3/hami-media/blob/09dbce11c64e37d5589286e61c6b3eff0b0736b5/sdk/web/hami.js)
+- [Offline packager: `outputs/packager.go`](https://github.com/kn33r0s3/hami-media/blob/09dbce11c64e37d5589286e61c6b3eff0b0736b5/outputs/packager.go)
 
 ## Final boundary statement
 

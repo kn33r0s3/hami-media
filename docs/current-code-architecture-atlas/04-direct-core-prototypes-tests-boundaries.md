@@ -161,7 +161,7 @@ These are not optional footnotes. They determine which arrows are real and which
 10. Recording helpers and the file-based HLS packager are not live room egress/recording services.
 11. The browser JavaScript/TypeScript SDK is now packaged with CommonJS, ESM, and TypeScript entrypoints (`package.json` v0.5.0). Native Flutter/Swift/Kotlin/React Native SDKs remain absent. Direct-peer, LiveState, and PeerTree helpers remain experimental; packaging does not certify remote devices/networks or automatic media reconnect.
 12. `room_state_helpers_test.go` contains a test-only in-memory `messageBus` and fake session-resume store. Neither is wired to live Pion DataChannels or the browser SDK. `internal/livestate` has a separate Pion state-channel helper, but that is not equivalent to a product-wide media/data-channel service.
-13. This atlas is pinned to `e32db82afc19b287d68430cf6145bd3fc12098da`. It includes the room/admin production/test boundary split and the current live-HLS, 5,000-room identity, multitrack, TURN TCP/TLS, browser recovery, and browser payload inventories.
+13. This atlas is pinned to `09dbce11c64e37d5589286e61c6b3eff0b0736b5`. It includes the room/admin production/test boundary split and the current live-HLS, 5,000-room identity, multitrack, TURN TCP/TLS, browser recovery, and browser payload inventories.
 14. A 19,000 participant selective topology configuration is a logical test contract; its construction does not establish 19,000 live peer media delivery capacity.
 15. Hami's router forwarding metric population does not yet match LiveKit's primary/retransmit telemetry population. Do not claim a matched CPU-per-packet win from incompatible counters.
 

@@ -1,5 +1,17 @@
 # Session log
 
+## 2026-12-11 — T00 commit and GitHub Actions verification
+
+- **Task:** Finalize the reconciled atlas/checker work on `main`, commit only reviewed T00 hunks, push normally, and verify CI.
+- **Track and order:** T00 — Repository truth, architecture map, and change control; 1/11.
+- **Scope clause:** “keep one accurate repository map”; atlas inventory, source manifest and verification must describe the committed source snapshot.
+- **Owners:** `docs/current-code-architecture-atlas/`, `docs/MASTER-TRACK.md`, `scripts/atlas-coverage.py`, `scripts/source-manifest.py`, and `.github/workflows/ci.yml`.
+- **Commit and remote:** Created `09dbce11c64e37d5589286e61c6b3eff0b0736b5` (`T00 (1/11): reconcile the architecture atlas`) directly on `main`; normal `git push origin main` succeeded. The refreshed `origin/main` equals the commit.
+- **GitHub Actions:** `ci` run [48798781707](https://github.com/kn33r0s3/hami-media/actions/runs/48798781707) completed with conclusion `success` on the exact commit. Both `check` and `loopback-integration` jobs passed, including source-manifest and atlas coverage steps.
+- **Local focused checks:** `python3 scripts/atlas-coverage.py` — exit 0, 13 chapters / 16 local links; `python3 scripts/test_atlas_coverage.py` — exit 0, 4 tests; `python3 scripts/test_source_manifest.py` — exit 0, 5 tests; `git diff --cached --check` and `git diff --check` — exit 0. The source manifest was generated and checked against the exact staged snapshot (367 entries).
+- **Preservation:** Only reviewed T00 hunks from shared files were committed. The 14 pre-existing dirty paths remain present with their non-T00 work unstaged; no reset, clean, stash, branch change or destructive recovery was used.
+- **Follow-up:** The atlas metadata now points to commit `09dbce11c64e37d5589286e61c6b3eff0b0736b5`, the reconciled 448-file snapshot. A documentation-only pin follow-up is staged; the existing T02 changes remain unstaged and untouched.
+
 ## 2026-12-11 — T00 atlas reconciliation
 
 - **Task:** Reconcile all 13 architecture-atlas chapters against `main` at `e32db82afc19b287d68430cf6145bd3fc12098da`, correct stale inventory and source references, preserve dirty work, and finish repository-owned T00 work.
