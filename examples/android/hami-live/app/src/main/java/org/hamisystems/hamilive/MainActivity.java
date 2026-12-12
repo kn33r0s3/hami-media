@@ -136,7 +136,7 @@ public final class MainActivity extends Activity {
         TextView bar = label("‹   Hami Live", 16, Color.WHITE);
         bar.setPadding(dp(14), dp(12), dp(14), dp(12));
         bar.setBackgroundColor(0xff0f182b);
-        bar.setOnClickListener(v -> showHome());
+        bar.setOnClickListener(v -> returnHomeAfterHamiLeave());
         shell.addView(bar, new LinearLayout.LayoutParams(-1, dp(52)));
 
         web = new WebView(this);
@@ -180,6 +180,18 @@ public final class MainActivity extends Activity {
         web.loadDataWithBaseURL(trustedOrigin + "/", html, "text/html", "UTF-8", null);
     }
 
+    private void returnHomeAfterHamiLeave() {
+        if (web == null) {
+            showHome();
+            return;
+        }
+        web.evaluateJavascript(
+            "if (window.HamiLiveLeave) { window.HamiLiveLeave(); } " +
+            "else if (window.HamiNative) { window.HamiNative.onLeave(); }",
+            null
+        );
+    }
+
     private boolean sameOrigin(Uri uri) {
         if (uri == null || trustedOrigin == null || !"https".equalsIgnoreCase(uri.getScheme())) return false;
         Uri base = Uri.parse(trustedOrigin);
@@ -218,7 +230,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (web != null) showHome(); else super.onBackPressed();
+        if (web != null) returnHomeAfterHamiLeave(); else super.onBackPressed();
     }
 
     private TextView label(String value, int size, int color) {
