@@ -117,6 +117,23 @@ completed successfully. Only `main` remains a branch. The unmerged sync branch
 history was preserved under tag `archive/sync-hami-engineering-2026-12-06`;
 the merged shared-state branch and the archived sync branch were deleted.
 
+## 2026-12-12 — T02 browser recovery and transport evidence sync
+
+Working copy: `main`, starting HEAD
+`5439f9ebe70f23698bd6c3869560553263d8c5fe`, rebased onto fetched
+`origin/main` `d0a2b51708ec15805aa1fd81f6ea135fc7a57dfd`. The reviewed code
+commit is `7e53adaa78e57fe4388f5b18e9c41296f72e3b0f`.
+
+| Change | VM runs that passed before sync / validation |
+|---|---|
+| T02 production HamiClient recovery tests and test-only browser transport observability | No fresh J7 VM run. The owner authorized this one-time exception in [stop rules](./stop-rules.md); no VM pass is claimed. |
+| Local validation | Full Go vet/build/test/race checks and the browser SDK suite (71/71) passed for the same non-manifest source tree, as detailed in the current [session log](./session-log.md). After rebasing, the browser SDK suite passed 71/71, source-manifest tests passed 5/5, manifest check passed, and leak scan reported 315 files / 0 leaks. |
+| Browser experiment | The STUN-only control passed. The all-UDP deferral scenario exited 1 because native ICE never reached `failed`; it is a bounded negative result, not a recovery pass. T02 remains OPEN. |
+| Additional scope | TURN/configuration documentation was reconciled without changing runtime behavior. The incoming Android Hami Live example is a WebView vessel, not a native Kotlin SDK; no APK/device test is claimed. T03 remains OPEN. |
+
+Sync was authorized under the dated exception above. Final push and fast-forward
+pull results will be recorded in the session log after verification.
+
 
 ```
 ## YYYY-MM-DD — <short title>

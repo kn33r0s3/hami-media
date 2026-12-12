@@ -42,3 +42,12 @@ run. This is not a VM pass and does not change the evidence status: local
 tests are recorded separately, and no remote delivery, capacity, or
 production claim is made. The leak scan and applicable local checks remain
 required; all other phase gates remain in force.
+
+## 2026-12-12 — One-time owner-directed sync exception
+
+After being informed that the current `main` worktree contained runtime and
+test changes with no fresh J7 VM pass, the owner directed: “commit and push
+and pull.” For this sync only, that instruction authorizes proceeding without
+a fresh J7 VM run. This is not a VM pass and does not change evidence status.
+The leak scan and applicable local checks remain required; all other phase
+gates remain in force. T02 and T03 remain OPEN.
