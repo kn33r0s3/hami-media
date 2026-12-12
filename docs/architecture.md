@@ -22,6 +22,16 @@ remains unverified.
 See `docs/session-log.md` and `docs/known-limitations.md` for evidence and
 boundaries.
 
+On 11 Dec 2026, Chrome for Testing 156.0.8078.4 on macOS also passed one
+same-host browser run each for terminal/disconnected-grace recovery, server
+process restart, and UDP interruption. Publisher/viewer identities, server RTP
+flow, decoded video and audio resumption, and cleanup were observed. The
+terminal-named run reached aggregate `connectionState=failed` with ICE still
+`disconnected`, not ICE `failed`; recovered frames reported 320x180. This
+revalidates only the local test path and does not certify remote networking or
+720p media. The architecture snapshot above remains pinned and stale relative
+to the current checkout.
+
 The 10 Dec 2026 T03 local audit adds tests for public ICE configuration
 validation and the generated candidate's advertised address/UDP range. This
 does not change the production path: the candidate uses documentation-only

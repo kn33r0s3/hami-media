@@ -45,14 +45,11 @@ You should see a short report saying the frames arrived. If it prints an error i
 ## First browser stream (loopback)
 
 The built-in browser pages exercise the browser `serve` mode, not the
-simulated `pair` mode. From the repository root, build the binary and start a
-local-only server (macOS/Linux shell):
-
-```sh
-go build -trimpath -o hami-media .
-HAMI_SFU_HMAC_KEY="$(openssl rand -hex 32)" HAMI_SFU_ROOM=demo \
-  ./hami-media -mode serve -serve-listen 127.0.0.1:8080
-```
+simulated `pair` mode. Follow the
+[README browser-stream quickstart](../README.md#quickstart-real-browser-stream-on-this-machine)
+for the exact loopback launch procedure. It uses `go run .` on the current
+checkout and a private temporary key file, so it does not depend on an old
+binary or put the HMAC secret in shell history or output.
 
 In the same machine's browser, open
 `http://127.0.0.1:8080/examples/streamer.html` and
@@ -60,6 +57,8 @@ In the same machine's browser, open
 publisher and viewer IDs. Click **Go Live** and allow camera/microphone access,
 then click **Watch Room**. The pages request short-lived role-scoped tokens
 from the loopback-only `/browser-token` endpoint. Stop the server with Ctrl-C.
+For a presentation without a DeepAR license, keep the streamer filter on
+**None** or a built-in color look; avoid **Aviators (DeepAR sample)**.
 
 This is a real browser-to-browser WebRTC path over loopback. It does not prove
 remote reachability, NAT/TURN behavior, sustained multi-room isolation, or

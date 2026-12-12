@@ -86,8 +86,19 @@ with an SDP answer.
 2026: no `turnserver`, not in Homebrew), so the local proof uses
 `pion/turn` v5.1.3, an existing module dependency. It exercises UDP
 TURN, long-term credentials, and relay allocations confined to ports
-49152–50152. This is local/test evidence only; public deployment,
+49152–59152. This is local/test evidence only; public deployment,
 external relay addressing, and production readiness are unverified.
+
+The standalone server also wires optional TCP and TLS listeners through
+`HAMI_SFU_TURN_TCP_LISTEN` and `HAMI_SFU_TURN_TLS_LISTEN`; the TLS listener
+requires certificate and key files. A prior local macOS run recorded
+`TestSFUTURNTCPCarriesMedia` passing for TCP relay media. The separate
+`TestClusterCTURNTCPAndTLSListeners` test covers a TCP dial and TLS 1.2+
+listener handshake only. It does not test TURN/TLS allocation or media, and
+no public/external relay reachability has been established. The later
+10 Dec T03 focused audit ran the listener-handshake test, not the TCP
+relay-media test; its narrower result does not invalidate the earlier
+recorded TCP test result.
 
 **Running it standalone:**
 

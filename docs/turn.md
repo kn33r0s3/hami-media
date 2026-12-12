@@ -22,6 +22,10 @@ It listens until you stop it. Default listen address is `127.0.0.1:3478`. Change
 | `HAMI_SFU_TURN_PASSWORD_FILE` | — | Path to a file holding the TURN password. Preferred. |
 | `HAMI_SFU_TURN_REALM` | `hami` | TURN realm. |
 | `HAMI_SFU_TURN_LISTEN` | `127.0.0.1:3478` | Where the server listens. |
+| `HAMI_SFU_TURN_TCP_LISTEN` | — | Optional TCP TURN listener address. |
+| `HAMI_SFU_TURN_TLS_LISTEN` | — | Optional TLS TURN listener address; requires the certificate and key below. |
+| `HAMI_SFU_TURN_TLS_CERT_FILE` | — | Certificate file for the optional TLS listener. |
+| `HAMI_SFU_TURN_TLS_KEY_FILE` | — | Private key file for the optional TLS listener. |
 
 Set the password in exactly one place: file or environment, not both. The server refuses to start without a username and a password.
 
@@ -39,14 +43,23 @@ and matching firewall/NAT rules. In REST mode, configure the same
 public ICE address and UDP range. See the [configuration reference](configuration.md#turn-flags-mode-turn-server)
 for the complete settings.
 
-The current standalone `turn-server` mode listens for TURN over UDP. Allow
-inbound UDP on the TURN listener (normally 3478) and the relay allocation
-range (49152–59152), as well as the SFU's configured UDP range. A client
-network that blocks all UDP needs a TURN/TLS or other TCP-capable relay; this
-standalone mode does not expose that transport. An HTTPS tunnel for the web
-page does not expose either the SFU or TURN UDP ports.
+The standalone `turn-server` mode listens for TURN over UDP by default and can
+also bind optional TCP and TLS listeners with the settings above. Allow
+inbound traffic on each configured listener, the UDP relay allocation range
+(49152–59152), and the SFU's configured UDP range. The TLS listener requires
+both certificate and key files. The code wires these listeners into the
+standalone server, but test evidence is limited: local UDP and TCP relay-media
+tests exist, while the TLS test proves only a listener handshake. TURN/TLS
+media and public/external reachability have not been verified. An HTTPS tunnel
+for the web page does not expose the SFU or TURN media ports.
 
 ## What is proven, what is not
 
-- The TURN server runs standalone and serves the relay. Its unit tests pass.
-- The full gate — a client behind a real NAT, with UDP blocked, connecting through the relay and receiving frames — needs a second machine on a real network. Loopback does not count. That gate is still open. It is not claimed as passed here.
+- `TestSFUTURNRelayCarriesMedia` and `TestSFUTURNTCPCarriesMedia` cover local
+  UDP and TCP relay media. A prior local run recorded both as passing.
+  `TestClusterCTURNTCPAndTLSListeners` covers TCP listener dialing and a
+  TLS 1.2+ handshake; it does not prove TURN/TLS allocation or media.
+- A client behind a real NAT, with direct UDP unavailable, using a remote
+  relay and receiving media requires a second machine on a real network.
+  Loopback does not count. Public/external TURN reachability and that gate
+  remain unverified.

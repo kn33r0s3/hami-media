@@ -123,6 +123,10 @@ listens on loopback; remote clients need operator-minted tokens.
 |---|---|---|
 | `-turn-listen` | `HAMI_SFU_TURN_LISTEN` or `127.0.0.1:3478` | Where the TURN server listens. |
 
+Optional TCP and TLS listeners are configured with the environment variables
+below. TLS requires both a certificate and private key file. These settings
+do not establish remote reachability or TLS media support.
+
 ## Environment variables
 
 | Variable | Meaning |
@@ -137,9 +141,14 @@ listens on loopback; remote clients need operator-minted tokens.
 | `HAMI_SFU_TURN_PASSWORD_FILE` | Path to a file holding the TURN password. Preferred. |
 | `HAMI_SFU_TURN_REALM` | TURN realm. Default `hami`. |
 | `HAMI_SFU_TURN_LISTEN` | Where `-mode turn-server` listens. Default `127.0.0.1:3478`. |
+| `HAMI_SFU_TURN_TCP_LISTEN` | Optional TCP TURN listener address; unset disables it. |
+| `HAMI_SFU_TURN_TLS_LISTEN` | Optional TLS TURN listener address; requires the TLS certificate and key variables. |
+| `HAMI_SFU_TURN_TLS_CERT_FILE` | Certificate file for the optional TLS TURN listener. |
+| `HAMI_SFU_TURN_TLS_KEY_FILE` | Private key file for the optional TLS TURN listener. |
 | `HAMI_SFU_TURN_REST_SECRET` | TURN REST shared secret. Keep it server-side; do not place it in browser configuration. |
 | `HAMI_SFU_TURN_REST_SECRET_FILE` | Owner-only file containing the TURN REST shared secret; set instead of the direct secret variable. |
 | `HAMI_SFU_TURN_RELAY_IP` | Explicit routable relay address required for TURN REST mode. |
+| `HAMI_TRUSTED_PROXY_CIDRS` | Comma-separated proxy IPs/CIDRs. `X-Forwarded-For` is used only when the request's TCP peer matches one of these trusted proxies. |
 | `HAMI_SFU_ICE_PUBLIC_IP` | Public ICE candidate address for `serve`; IPv4 or IPv6. The ICE network type (UDP4 or UDP6) is selected from the address family. Required with both ICE port bounds. Must be globally routable (rejects loopback, link-local, RFC 1918, and IPv6 ULA). |
 | `HAMI_SFU_ICE_PORT_MIN` | Lowest UDP port in the public ICE range. |
 | `HAMI_SFU_ICE_PORT_MAX` | Highest UDP port in the public ICE range. |

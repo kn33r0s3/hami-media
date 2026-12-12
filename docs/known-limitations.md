@@ -10,8 +10,61 @@ limitation is not in this file, it is either fixed or it was missed
 
 ## T02 reconnect check (9 Dec 2026)
 
-**Status: PARTIAL — natural UDP recovery, token refresh, and server-process
-restart PASS at same-host browser/loopback scope; remote recovery remains open.**
+**Status: PARTIAL — natural UDP recovery, token refresh, server-process
+restart, and aggregate-connection-failure recovery PASS at same-host
+browser/loopback scope; genuine ICE-`failed` and remote recovery remain open.**
+
+### Aggregate-failure recovery follow-up (11 Dec 2026, TEST)
+
+The targeted Chromium terminal-failure scenario continued through the actual
+HamiClient aggregate-failure handler and reconnect path. The publisher reached
+ICE `disconnected`, then aggregate `connectionState=failed` with ICE still
+`disconnected`; the publisher rejoined, the viewer reattached, identities and
+two-track selections remained stable, media counters and decoded frames
+advanced, and explicit/automatic cleanup drained endpoints and impairment
+state. The publisher-only UDP filter recorded 619 dropped reads and 40 dropped
+writes; the viewer recorded zero. The test passed the aggregate recovery
+assertions but reported `genuineICEFailed=false`; this is not genuine
+ICE-failed recovery evidence. T02 remains OPEN pending that gate and
+second-device/separate-network acceptance. Exact command and artifacts are in
+the latest [session-log.md](./session-log.md) entry.
+
+### Selective STUN-Binding experiment (11 Dec 2026, TEST)
+
+A separate test-only impairment mode parsed Pion's existing STUN messages and
+dropped Binding requests for the publisher's local ICE ufrag while forwarding
+non-Binding UDP traffic. The publisher recorded 151 dropped inbound Binding
+requests and 7 dropped outbound Binding requests; the viewer agent recorded no
+drops. Chromium transitioned to ICE `disconnected`, then aggregate
+`connectionState=failed` while ICE remained `disconnected`. The actual
+HamiClient aggregate-failure handler and reconnect-begin path ran, publisher
+and viewer recovered, media resumed, and explicit/automatic cleanup returned
+endpoint and impairment counts to zero. `aggregateFailureRecoveryPass=true`,
+but `genuineICEFailed=false` and `genuineICEFailureRecoveryPass=false`.
+This is same-host aggregate-failure recovery evidence only; T02 remains OPEN
+for genuine ICE-failed recovery and separate-network acceptance. See the latest
+[session-log.md](./session-log.md) entry for the exact commands and artifact
+hashes.
+
+### Isolated genuine ICE-failure observation (11 Dec 2026, TEST)
+
+The opt-in test-only interception allowed the original HamiClient aggregate
+state handler to run but deferred only its aggregate-failure reconnect call.
+The native browser ICE listener remained active; the genuine ICE-failed handler
+and reconnect path were not bypassed. The baseline had succeeded, nominated
+host/host UDP pairs for publisher and viewer. The publisher became ICE
+`disconnected` at `18:10:58.216Z`, then aggregate `connectionState=failed` at
+`18:11:08.092Z`; HamiClient's aggregate handler ran and the test recorded the
+deferral. Chromium did not emit ICE `failed` during the bounded 90-second
+observation. Consequently no ICE-failure reconnect, replacement peer, or
+recovery media was demonstrated. Publisher-only impairment counted 151
+dropped Binding-request reads and 26 writes, with zero dropped Binding
+responses; it forwarded 444 non-Binding reads and 164 writes. The viewer had
+zero impairment drops. Explicit leave and automatic cleanup passed, leaving
+zero active impairment agents and zero publisher/subscriber/track/subscription
+counts. Both aggregate recovery and genuine ICE-failure recovery are NOT PASS
+in this deliberately isolated run; this is not a production defect finding.
+T02 remains OPEN. Artifacts and hashes are recorded in [session-log.md](./session-log.md).
 
 **Real-browser terminal-failure attempt (10 Dec 2026):** The implementation now
 has a test-only UDP impairment gate that holds the selected browser UDP
@@ -28,6 +81,129 @@ separate-device/network, NAT, TURN, or physical-browser claim is made.
 publisher and viewer terminal rejoin, endpoint release before replacement,
 stable identity/track selection, a 16-second disconnected grace, bounded
 concurrent retries, authentication failure, and explicit-leave cancellation.
+
+### macOS cached Chromium 156 rerun at `e32db82` (10 Dec 2026)
+
+A cached Playwright `chromium-1248` binary is present: Google Chrome for
+Testing `156.0.8078.4` (arm64). The earlier “Chromium absent” report referred
+to the harness's configured `chromium-1243` path, not to all cached browser
+executables. With `HAMI_E2E_CHROME` set to the cached binary and a `serve`
+binary built from the current worktree, two independent runs each of
+`TestBrowserServeServerRestartRecovery`,
+`TestBrowserServeTerminalFailureReconnect`, and
+`TestBrowserServeUDPImpairmentReconnect` all failed with a 15-second
+`Runtime.evaluate` timeout during the recovery observation. They do not pass
+or disprove actual media recovery because the browser assertions could not
+complete.
+
+The control tests passed with that same Chrome binary and server build:
+S4–S14 browser scenarios passed, token refresh rejoined publisher and viewer
+with stable identity and cleanup, and the browser SDK unit suite passed 69/69.
+During the six recovery failures, the CDP WebSocket remained open and the page
+target remained listed; no detach, target-crash, or runtime-exception event was
+recorded before timeout. Chrome exited normally during cleanup. The available
+evidence does not isolate a browser, CDP, or Hami lifecycle root cause.
+Commands, exit codes, log paths, and SHA-256 values are in the latest T02
+entry in `docs/session-log.md`. T02 remains **OPEN** and the local changes are
+not ready to commit. Remote-device/network, NAT/TURN, and mobile recovery
+remain unverified.
+
+#### Failed-peer close follow-up (10 Dec 2026)
+
+The CDP timeout was subsequently localized with pre-app instrumentation of
+`RTCPeerConnection.close()` and one bounded synchronous Runtime probe of
+`1 + 1` per page after the recovery window. In the server-restart,
+terminal-ICE-failure, and UDP-impairment runs, the failed publisher successfully
+sent `/publisher/leave`, emitted `pc.close.started`, and never emitted
+`pc.close.completed`; no replacement publisher PeerConnection or `/publisher`
+request followed. Its heartbeat stopped at that point, and the one-shot Runtime
+probe and (in terminal/UDP runs) `Page.getFrameTree` timed out. Meanwhile,
+browser-level version/target commands and the viewer page remained responsive,
+the publisher target stayed listed, and there was no detach, crash, or runtime
+exception event. A healthy token-refresh control closed connected peers
+normally. This establishes a publisher renderer/event-loop stall while the
+native close call is in progress, not an observation-only CDP failure. It does
+not yet distinguish a Chrome/WebRTC defect from an SDK lifecycle interaction
+that triggers the defect. All three recovery scenarios remain failed and
+uncertified; production reconnect code was not changed. See the latest T02
+entry in `docs/session-log.md` for exact commands, outputs, and hashes.
+
+#### Direct-native close comparison (11 Dec 2026)
+
+Test-only instrumentation now captures the native `RTCPeerConnection.close`
+method and a bounded peer/resource snapshot, and a direct-WebRTC publisher
+probe uses the existing `/publisher` signaling handler without loading
+`HamiClient`. Healthy connected Hami and direct-WebRTC peers close normally.
+A real HamiClient disconnected peer also closed normally when the captured
+native close was invoked directly. The direct-WebRTC disconnected publisher
+stalled: `pc.close.started` arrived, `pc.close.completed` did not, publisher
+heartbeat stopped, and bounded Runtime/Page CDP commands timed out while
+browser-level CDP stayed responsive. This narrows the issue to a
+Chromium/WebRTC or particular peer-state/resource interaction, but it does not
+yet prove a browser bug or eliminate signaling/transceiver differences.
+Production reconnect code was not changed; T02 remains OPEN.
+
+A matched 14-second post-fault run reduced the remaining state difference:
+Hami and direct failed peers both reached `connectionState=failed`,
+`iceConnectionState=disconnected`, `signalingState=stable`, and 2/2/2
+sender/receiver/transceiver counts with live tracks and a disconnected ICE
+transport. Hami native close completed; direct native close stalled. RTP
+counters and remote-inbound reports differed, but no pending signaling or
+Hami cleanup operation was present. DTLS state and the causal effect of
+cumulative RTP/resources remain unproven. T02 remains OPEN.
+
+Three additional controlled pairs reproduced the split: Hami native close
+completed in each pair, while direct native close stalled in each pair.
+The enhanced snapshots matched codec, transceiver, ICE/DTLS, track and peer
+state fields, but the 10% RTP-delta gate still failed because direct baseline
+media history already contained approximately 278 encoded video frames and
+46,000 audio packets, while Hami baseline remained near zero. The pair is
+therefore inconclusive, not a matched browser/WebRTC result. The smallest
+next step is an identical pre-fault media soak or baseline relocation before
+rerunning one pair with normalized RTP deltas.
+
+An equalized-media gate now requires at least 100 encoded video frames and
+100 audio packets plus five increasing packet/byte/frame samples before a
+baseline is recorded. The Hami equalized case passed at 103 video frames and
+270 audio packets, but native close stalled after 262 frames. The direct
+fixture failed before impairment: video frame/packet/byte counters remained
+fixed at 278/550/350617 while audio counters increased. This gate mismatch
+prevents any direct/native-close pair claim and must be fixed with a shared
+moving-frame source or an identical synthetic source before rerunning.
+
+#### Equalized synthetic media native-close pair (11 Dec 2026)
+
+The test-only harness now uses one 1280x720 canvas-video source and the same
+fake-audio capture for both publisher setups. Both passed the readiness gate
+before fresh baselines were recorded: Hami 103 encoded video frames and 242
+audio packets; direct 101 encoded video frames and 235 audio packets. The
+source is nominally 30 fps, but measured encoded progression over the run was
+about 14 fps; this is not a 30-fps media-quality result.
+
+The pair met the comparison gate: both negotiated H.264/Opus-capable sendonly
+transceivers with live audio/video tracks, host/UDP candidates, and the same
+`failed/disconnected/stable` state immediately before close. Baseline-relative
+audio packet/byte deltas were 757/45,225 for Hami and 764/45,829 for direct;
+video packet/byte/frame deltas were 240/96,487/233 and 242/93,245/232. Each
+delta differed by less than 10%. Failure-to-close was 14,010 ms versus
+14,007 ms. Both captured native close calls returned, both peers reached
+`closed`, and page Runtime, Page.getFrameTree, and browser-level CDP probes
+responded. One post-close heartbeat was observed per page; the harness's
+aggregate heartbeat `responsive` flag remained false, so sustained heartbeat
+health is not claimed. The configured post-disconnection delay was 14,000 ms
+for both; impairment-to-disconnection was 5,146 ms versus 5,276 ms, making
+total impairment-on time through close about 127 ms different. No tolerance for
+that combined duration was specified; this timing difference is reported
+rather than hidden.
+
+This single matched pair does not reproduce the earlier opposite close
+outcomes and does not establish their root cause. The server observed one
+publisher and two tracks, but zero subscribers and zero forwarded packets;
+this is not viewer recovery, media-forwarding, or decoded-frame evidence.
+There is no production reconnect change justified by this comparison. T02
+remains OPEN pending end-to-end publisher/viewer recovery and decoded-media
+proof. Exact commands, counters, and evidence hashes are in
+`docs/session-log.md`.
 
 The test-only `udp_impairment_test.go` wraps the real Pion `ice.UDPMux` with a
 per-peer datagram filter. It requires ordinary UDP sockets, not
@@ -131,6 +307,160 @@ Missing before this gate can run:
 3. Owner approval for the real-phone/mobile-data field test.
 4. A reproducible harness run that captures both browser stats, ICE states,
    server logs, endpoint counts, environment, raw output, and exact commit.
+
+### Live mobile-data route preflight (11 Dec 2026) — BLOCKED
+
+The user reports a phone is ready on mobile data with Wi-Fi disabled, but the
+cross-network test was not started. The Mac's two existing Hami `serve`
+processes bind only to loopback and have no public ICE/TURN configuration.
+There is no HTTPS listener on 443 or TURN listener on 3478/5349. The visible
+`cloudflared` URL-mode process targets a local Python model-gateway service,
+not a verified Hami-media route; no public hostname was verified. The router
+did not advertise UPnP IGD, and its HTTP/HTTPS admin UI did not respond, so the
+router WAN/public IPv4 and CGNAT status could not be determined. No public IP
+echo service or external UDP probe was used. The existing Hami listeners and
+network configuration were left unchanged.
+
+The public HTTPS signaling, public ICE UDP range, and TURN relay gates are
+therefore BLOCKED/NOT TESTED. Neither media direction, recovery, nor cleanup
+was tested on the phone. T02 remains OPEN. The exact local evidence, gate
+classifications, and SHA-256 values are in the 11 Dec 2026 entry in
+`docs/session-log.md`; exact private LAN values are kept only in the `/tmp`
+preflight report.
+
+The existing free tunnel tools do not fill the gap. The installed Cloudflare
+Quick Tunnel is version 2026.9.1; its documented email allow-list requires
+2026.9.2, and Quick Tunnels do not support SSE. The installed ngrok 3.39.11
+configuration validates, but ngrok's documented endpoint protocols are
+HTTP/S, TCP, and TLS, not UDP. Neither supplies the public UDP ICE address and
+port-range forwarding required by this Hami server. See the official
+[Cloudflare Quick Tunnel documentation](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
+and [ngrok endpoint protocol documentation](https://ngrok.com/docs/gateway/endpoints/protocols/).
+The compatibility assessment is saved in `/tmp/hami-t02-tunnel-options-2026-12-11.txt`.
+
+### macOS Chrome 156 same-host recovery revalidation (11 Dec 2026)
+
+One run each of `TestBrowserServeTerminalFailureReconnect`,
+`TestBrowserServeServerRestartRecovery`, and
+`TestBrowserServeUDPImpairmentReconnect` passed on macOS/arm64 with Chrome for
+Testing 156.0.8078.4 and the current test server binary. Each run passed its
+synthetic audio/video readiness gate with one publisher, one subscriber, two
+tracks, two track subscriptions, increasing server ingress/forwarding, and
+viewer audio/video progress before impairment. Recovery preserved publisher
+and viewer identities, restored viewer media and server RTP flow, and drained
+the expected endpoints on explicit leave.
+
+The terminal-failure-named run did **not** observe
+`iceConnectionState=failed`: it observed `iceConnectionState=disconnected`
+and aggregate `connectionState=failed`, then retried after the configured
+disconnected grace. It proves that disconnected-grace path, not terminal ICE
+failure. The recovered browser video frames reported 320x180; this is not
+720p media proof. During UDP cleanup, the example replaced its subscription
+client after publisher rejoin, so the harness now selects the active member
+subscription before explicit leave. This is a test-only observation/cleanup
+correction; production reconnect behavior was not changed. Earlier failed
+harness runs were retained and are documented with the passing run hashes in
+`docs/session-log.md`.
+
+These are same-host loopback results only. The second-device/separate-network,
+public NAT/TURN, physical-device, and full browser-matrix gates remain
+unverified; T02 remains OPEN.
+
+### Current-main recovery rerun (11 Dec 2026)
+
+At `5439f9ebe70f23698bd6c3869560553263d8c5fe`, the browser baseline,
+`TestBrowserServeServerRestartRecovery`, and
+`TestBrowserServeUDPImpairmentReconnect` passed on macOS/arm64 with Chrome for
+Testing 156.0.8078.4. Recovery baselines had one publisher, one subscriber,
+two tracks, two subscriptions, and increasing server RTP counters. Restart
+recovery restored 52 audio packets, 133 video packets, and 30 decoded frames;
+UDP impairment recovery restored 100 audio packets, 61 video packets, and
+60 decoded frames. Publisher/viewer identities remained stable, endpoint
+counts returned to one publisher and one subscriber, and explicit leave
+drained endpoints.
+
+The UDP run recorded real browser ICE `connected` → `disconnected` and
+`disconnected` → `connected` transitions during the short interruption. A
+longer interruption produced aggregate `connectionState=failed` while
+`iceConnectionState` remained `disconnected`; it is not evidence of genuine
+ICE `failed`. That recovery rerun did not repeat the strict terminal-failure
+test. The browser token-expiry scenario passed for both publisher and viewer,
+preserving identities and cleaning endpoints, but its available harness
+closes the peer and dispatches a synthetic event to trigger rejoin. It proves
+token refresh within the HamiClient path, not a natural ICE transition or
+recovery from network loss. These are same-host TEST results, not
+independent-network evidence. Logs, structured results, telemetry, and hashes
+are recorded in `docs/session-log.md`; T02 remains OPEN.
+
+The forced-close publisher/viewer reconnect-only harness exited 1 on this
+current head. It closed and reconnected both browser peers, but its viewer
+media assertion waited on `videoEl.currentTime`, which remained 0 even as
+browser frame telemetry reported increasing frame and media-time values; a
+subsequent publisher-page CDP evaluation also timed out. Because this scenario
+uses synthetic event dispatch and does not provide an independent network
+impairment, it is an inconclusive harness TEST failure, not a production
+recovery defect or genuine ICE-failed result. Its logs and telemetry are
+preserved in `/tmp/hami-t02-current.HZxmV4/`.
+
+### Terminal ICE-failed acceptance attempt (11 Dec 2026)
+
+The requested current-head real-browser terminal test ran once with Chrome for
+Testing 156.0.8078.4 and exited 1. Baseline media passed, but the real browser
+stayed at ICE `disconnected` for the 90-second observation window even after
+aggregate `connectionState=failed`. HamiClient received the disconnected state
+and scheduled its test-extended grace period; it did not receive an ICE-failed
+event or initiate rejoin. Thus publisher/viewer recovery, identity preservation
+across rejoin, and recovered media remain unverified. Endpoint counts never
+exceeded one publisher, one subscriber, two tracks, and two subscriptions;
+explicit leave suppressed further publisher requests, cleanup completed, and
+the final endpoint/track/subscription counts were zero. This is a failed
+terminal-ICE acceptance gate, not a demonstrated production defect. The raw
+test log, telemetry, and recovered JSON are under
+`/tmp/hami-t02-terminal-test.log`,
+`/tmp/hami-t02-terminal-telemetry.jsonl`, and
+`/tmp/hami-t02-terminal-current-5439f9e-results.json`.
+
+### Chromium 1248 strict terminal-failure rerun (11 Dec 2026)
+
+The requested five-minute `TestBrowserServeTerminalFailureReconnect` run used
+the available Chrome for Testing 156.0.8078.4 executable and exited 1 after
+104.553 seconds. Its real publisher/viewer baseline passed (one publisher,
+one subscriber, two tracks/subscriptions; 52 audio packets, 31 video packets,
+and 30 decoded viewer frames). Telemetry recorded host/host selected UDP
+pairs. The targeted impairment dropped 621 reads and 120 writes. Chromium
+reported ICE `disconnected`, then aggregate `connectionState=failed`, but
+never reported `iceConnectionState=failed` during the 90-second observation.
+HamiClient scheduled its disconnected grace period (16 seconds requested,
+120 seconds in this test) and did not begin recovery. Publisher/viewer rejoin,
+post-recovery identity/track stability, and resumed media were not verified.
+No duplicate endpoint admission was observed. Explicit leave prevented
+additional publisher requests; both cleanup actions completed and final
+publisher/subscriber/track/subscription counts were zero. This is a failed
+terminal-ICE acceptance gate, not a demonstrated production defect. No
+production code changed. The raw log, telemetry, and reconstructed result are
+under `/tmp/hami-t02-terminal-chromium1248-5439f9e-20261211.log`,
+`/tmp/hami-t02-current.HZxmV4/terminal-failure-telemetry.jsonl`, and
+`/tmp/hami-t02-terminal-chromium1248-5439f9e-20261211-results.json`. T02
+remains OPEN.
+
+### Per-agent UDP strict rerun (11 Dec 2026)
+
+The test-only Pion mux filter was keyed to the publisher server ICE ufrag and
+blocked reads and writes for that agent only. The baseline passed with one
+publisher/subscriber, two tracks/subscriptions, increasing RTP counters, and
+decoded viewer media. The publisher's nominated host/host UDP pair remained
+in progress under impairment; the browser transitioned to ICE `disconnected`
+at `16:36:27.118Z`, then aggregate `connectionState=failed` at
+`16:36:37.119Z`, with ICE still `disconnected`. HamiClient's real aggregate
+failure handler and reconnect-begin event ran with `peerICEState=disconnected`.
+The strict test stopped without a genuine ICE `failed` event, so replacement
+peer recovery and post-recovery media were not demonstrated. Publisher
+impairment counters were 621 dropped reads and 40 dropped writes; viewer
+counters were zero. Explicit leave completed and cleanup returned impairment
+agents, endpoints, publishers, subscribers, tracks, and subscriptions to zero.
+The test exited 1. This is a failed terminal-ICE gate, not a production defect;
+no production code changed. See the latest T02 session-log entry for the exact
+command and artifact hashes. Separate-network/mobile acceptance remains open.
 
 ## Local validation on 07e4cd7 plus restored T02 changes (9 Dec 2026)
 
@@ -398,8 +728,11 @@ runners. They are sandbox failures, not code failures.
   loopback-only; remote clients require operator-minted room/role tokens.
   Browser-serve `/metrics` now requires `HAMI_ADMIN_KEY`, and publisher,
   viewer, and peer-signaling routes enforce per-IP/per-subject rate limits.
-  IP identity uses the TCP `RemoteAddr`; forwarded headers are not trusted, so
-  clients behind a reverse proxy share the proxy's IP quota. Public ICE
+  IP identity defaults to the TCP `RemoteAddr`. `X-Forwarded-For` is used only
+  when that peer address matches an explicitly configured
+  `HAMI_TRUSTED_PROXY_CIDRS` entry; otherwise forwarded headers are ignored.
+  Without trusted-proxy configuration, clients behind a reverse proxy share
+  the proxy's IP quota. Public ICE
   address and UDP-range settings exist, but remote-network media and NAT/TURN
   behavior have not passed an end-to-end test. Put signaling behind trusted
   HTTPS, expose only required UDP ranges, and do not treat this mode as
@@ -408,10 +741,15 @@ runners. They are sandbox failures, not code failures.
   Pion gather test verifies the configured advertised candidate address and
   bounded UDP range, using a reserved documentation IP and a local socket.
   `TestSFUTURNRelayCarriesMedia` observes relay candidates on both local peers
-  and real RTP delivery through the in-process TURN server. STUN coverage is
-  candidate classification/request construction only; TCP/TLS TURN coverage
-  is listener handshake only, not TURN allocation or media. These results do
-  not establish public NAT, firewall, DNS, certificate, or remote-device
+  and real RTP delivery through the in-process TURN server.
+  `TestSFUTURNTCPCarriesMedia` covers TCP relay media and has a prior local
+  macOS pass recorded. The later 10 Dec T03 focused audit ran TCP/TLS listener
+  handshakes but did not rerun that TCP media test. TLS evidence is listener
+  handshake only, not TURN/TLS allocation or media. The standalone server
+  wires optional TCP/TLS listeners; it does not follow that their public
+  reachability or TLS media has passed. STUN coverage is candidate
+  classification/request construction only. These local results do not
+  establish public NAT, firewall, DNS, certificate, or remote-device
   reachability. See the T03 entry in `docs/session-log.md`.
 - **No live packager/egress service** — the file-based H.264 packager exists,
   but it does not consume live room output. See the prototype boundaries above.

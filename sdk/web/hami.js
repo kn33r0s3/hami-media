@@ -180,6 +180,20 @@
     this._state = 'idle'; // idle, watching, live, left
   }
 
+  HamiClient.prototype._attachMediaPeerListeners = function (kind, peer) {
+    if (!peer) return;
+    var self = this;
+    peer.oniceconnectionstatechange = function () {
+      self._handleMediaPeerState(kind, peer, peer.iceConnectionState);
+    };
+    peer.onconnectionstatechange = function () {
+      var connState = peer.connectionState;
+      if (connState === 'failed' || connState === 'closed') {
+        self._handleMediaPeerState(kind, peer, connState);
+      }
+    };
+  };
+
   HamiClient.prototype._handleMediaPeerState = function (kind, peer, state) {
     var isPublisher = kind === 'publisher';
     var peerField = isPublisher ? 'publishPC' : 'pc';
@@ -245,7 +259,7 @@
     var peerField = isPublisher ? 'publishPC' : 'pc';
     var activeField = isPublisher ? '_publisherActive' : '_viewerActive';
     var generationField = isPublisher ? '_publisherReconnectGeneration' : '_viewerReconnectGeneration';
-    if (this[peerField] !== peer || !this[activeField]) return;
+    if (this[peerField] !== peer) return;
     try {
       if (isPublisher) {
         await this._post('/publisher/leave', {
@@ -265,7 +279,8 @@
       // A failed cleanup request must not prevent the bounded reconnect path.
     }
     if (this[generationField] !== generation || this._state === 'left' ||
-        !this[activeField] || this[peerField] !== peer) return;
+        this[peerField] !== peer) return;
+    this[activeField] = true;
     this[peerField] = null;
     try { peer.close(); } catch (_) { /* already closed */ }
     this._state = isPublisher
@@ -495,9 +510,7 @@
     this.publishPC = publishPC;
     var self = this;
     var registered = false;
-    publishPC.oniceconnectionstatechange = function () {
-      self._handleMediaPeerState('publisher', publishPC, publishPC.iceConnectionState);
-    };
+    this._attachMediaPeerListeners('publisher', publishPC);
     this._localStream = stream;
     var reconnectGeneration = this._publisherReconnectGeneration;
 
@@ -631,9 +644,7 @@
     var self = this;
     var registered = false;
     pc.ontrack = function (ev) { if (self.onTrack) self.onTrack(ev.track, ev.streams); };
-    pc.oniceconnectionstatechange = function () {
-      self._handleMediaPeerState('viewer', pc, pc.iceConnectionState);
-    };
+    this._attachMediaPeerListeners('viewer', pc);
     var reconnectGeneration = this._viewerReconnectGeneration;
 
     try {
@@ -713,9 +724,7 @@
     this.pc = pc;
     var self = this;
     pc.ontrack = function (ev) { if (self.onTrack) self.onTrack(ev.track, ev.streams); };
-    pc.oniceconnectionstatechange = function () {
-      self._handleMediaPeerState('viewer', pc, pc.iceConnectionState);
-    };
+    this._attachMediaPeerListeners('viewer', pc);
     var reconnectGeneration = this._viewerReconnectGeneration;
     this._legacyViewerJoin = true;
     try {

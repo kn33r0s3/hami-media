@@ -1,7 +1,9 @@
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
+import path from 'node:path';
 
 const WebSocketImpl = globalThis.WebSocket ||
   createRequire(import.meta.url)('undici').WebSocket;
@@ -17,6 +19,9 @@ const terminalFailureOnly = process.env.HAMI_E2E_TERMINAL_FAILURE_ONLY === '1';
 const tokenRefreshOnly = process.env.HAMI_E2E_TOKEN_REFRESH_ONLY === '1';
 const serverRestartOnly = process.env.HAMI_E2E_SERVER_RESTART_ONLY === '1';
 const networkImpairmentOnly = process.env.HAMI_E2E_NETWORK_IMPAIRMENT_ONLY === '1';
+const nativeCloseProbe = process.env.HAMI_E2E_NATIVE_CLOSE_PROBE === '1';
+const nativeCloseCase = process.env.HAMI_E2E_NATIVE_CLOSE_CASE || '';
+const nativeCloseFaultDelayMS = Number(process.env.HAMI_E2E_NATIVE_CLOSE_FAULT_DELAY_MS || 14000);
 const browserScaleRooms = Number(process.env.HAMI_E2E_BROWSER_SCALE_ROOMS || 0);
 const chromePath = process.env.HAMI_E2E_CHROME ||
   '/Users/nirojpaudyal/Library/Caches/ms-playwright/chromium-1243/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing';
@@ -24,15 +29,1196 @@ const testRunID = new Date().toISOString().replace(/[:.]/g, '-');
 const defaultResultsDirectory = fs.mkdtempSync(`${os.tmpdir()}/hami-browser-e2e-`);
 const resultsPath = process.env.HAMI_E2E_RESULTS ||
   `${defaultResultsDirectory}/multiroom_browser_results-${testRunID}.json`;
+const telemetryPath = process.env.HAMI_E2E_TELEMETRY || `${resultsPath}.telemetry.jsonl`;
 const externalServerURI = (process.env.HAMI_E2E_SERVER_URL || '').replace(/\/$/, '');
 const SERVER_PORT = 8095;
 const CDP_PORT = 9225;
 const HMAC_KEY = 'part3-test-hmac-key-0123456789abcdef';
-const ADMIN_KEY = 'hami-local-browser-e2e-admin-key-32-bytes';
+const ADMIN_KEY = process.env.HAMI_ADMIN_KEY || 'hami-local-browser-e2e-admin-key-32-bytes';
 const children = new Set();
 const sessions = new Set();
+const activeEvidenceSamplerStops = new Set();
+let activeScenarioCleanup = null;
+const serverLogEvents = [];
 const testResults = {};
 let resultsFileReserved = false;
+let telemetryStream;
+let telemetryWriteError = null;
+let telemetryEventCount = 0;
+let telemetryDroppedCount = 0;
+let telemetryFinalized = false;
+const telemetryEventLimit = 50000;
+const telemetryCounts = new Map();
+const telemetryBindingName = '__hamiT02Telemetry';
+const cdpBrowserDiagnostics = {
+  exitCode: null,
+  exitSignal: null,
+  error: null
+};
+
+function scrubDiagnosticText(value) {
+  return String(value)
+    .replace(/\bBearer\s+[^\s,;]+/gi, 'Bearer <redacted>')
+    .replace(/\b(token|authorization|hmac(?:[_ -]?key)?)\s*[:=]\s*["']?[^,\s"'&]+/gi, '$1=<redacted>')
+    .replace(/\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '<redacted-jwt>')
+    .replace(/([?&][^=\s&]*(?:token|auth|key)[^=]*=)[^&\s]*/gi, '$1<redacted>')
+    .slice(0, 1000);
+}
+
+function sanitizeTelemetryValue(value, key = '') {
+  if (/(?:token|secret|authorization|hmac|sdp|offer|ufrag|ice.?pwd)/i.test(key)) return '<redacted>';
+  if (typeof value === 'string') return scrubDiagnosticText(value);
+  if (Array.isArray(value)) return value.map(item => sanitizeTelemetryValue(item));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([field, item]) =>
+      [field, sanitizeTelemetryValue(item, field)]));
+  }
+  return value;
+}
+
+async function getPeerRemoteAnswerUfrag(cdp, peerExpression, expectedPeerId) {
+  const peer = await cdp.evalScript(`(() => {
+    const pc = ${peerExpression};
+    if (!pc || !pc.remoteDescription || pc.remoteDescription.type !== 'answer') return null;
+    const peerID = Array.from(window.__hamiT02PeerConnections.entries())
+      .find(([, candidate]) => candidate === pc)?.[0] || null;
+    const ufrags = [...new Set(
+      [...pc.remoteDescription.sdp.matchAll(/^a=ice-ufrag:([A-Za-z0-9+/]{4,256})[ \\t]*\\r?$/gm)]
+        .map(match => match[1])
+    )];
+    return ufrags.length === 1 ? { peerID, ufrag: ufrags[0] } : null;
+  })()`);
+  if (!peer || peer.peerID !== expectedPeerId || typeof peer.ufrag !== 'string') {
+    throw new Error('server ICE ufrag was not available from the expected remote answer');
+  }
+  return peer.ufrag;
+}
+
+function recordTelemetry(source, detail = {}) {
+  if (!telemetryStream || telemetryFinalized) return;
+  if (telemetryEventCount >= telemetryEventLimit) {
+    telemetryDroppedCount++;
+    return;
+  }
+  telemetryEventCount++;
+  const type = detail.type || detail.method || source;
+  const key = `${source}.${type}`;
+  telemetryCounts.set(key, (telemetryCounts.get(key) || 0) + 1);
+  const event = {
+    observedAt: new Date().toISOString(),
+    observedAtMs: Date.now(),
+    source,
+    ...sanitizeTelemetryValue(detail)
+  };
+  try {
+    telemetryStream.write(`${JSON.stringify(event)}\n`);
+  } catch (error) {
+    telemetryWriteError = error;
+  }
+}
+
+function telemetrySummary() {
+  return {
+    path: telemetryPath,
+    eventCount: telemetryEventCount,
+    droppedCount: telemetryDroppedCount,
+    counts: Object.fromEntries(telemetryCounts)
+  };
+}
+
+async function finalizeTelemetry() {
+  if (telemetryFinalized) return;
+  telemetryFinalized = true;
+  if (telemetryStream) {
+    await new Promise((resolve, reject) => {
+      telemetryStream.end(error => error ? reject(error) : resolve());
+    });
+  }
+  if (telemetryWriteError) throw telemetryWriteError;
+}
+
+async function saveResults() {
+  testResults.diagnostics = telemetrySummary();
+  await finalizeTelemetry();
+  fs.writeFileSync(resultsPath, JSON.stringify(testResults, null, 2));
+}
+
+function browserTelemetrySource() {
+  return `(() => {
+    const bindingName = ${JSON.stringify(telemetryBindingName)};
+    const binding = window[bindingName];
+    if (typeof binding !== 'function' || window.__hamiT02ProbeInstalled) return;
+    window.__hamiT02ProbeInstalled = true;
+    const emit = (type, detail = {}) => {
+      try {
+        binding(JSON.stringify({
+          type,
+          pageTimeMs: performance.now(),
+          wallTimeMs: Date.now(),
+          url: location.origin + location.pathname,
+          ...detail
+        }));
+      } catch {}
+    };
+    const peerIds = new WeakMap();
+    const peerConnections = new Map();
+    const cachedPeerStats = new WeakMap();
+    const lastStatsState = new WeakMap();
+    const lastPeerStateObservation = new WeakMap();
+    let nextPeerId = 0;
+    let nextPeerStateObservationSequence = 0;
+    const NativePeerConnection = window.RTCPeerConnection;
+    const closeDescriptor = typeof NativePeerConnection === 'function'
+      ? Object.getOwnPropertyDescriptor(NativePeerConnection.prototype, 'close')
+      : null;
+    const originalNativeClose = closeDescriptor?.value ||
+      (typeof NativePeerConnection === 'function' ? NativePeerConnection.prototype.close : null);
+    const emitSafely = (type, detail) => {
+      try { emit(type, detail); } catch {}
+    };
+    if (new URLSearchParams(location.search).get('hamiT02SyntheticVideo') === '1') {
+      const mediaDevices = navigator.mediaDevices;
+      const nativeGetUserMedia = mediaDevices.getUserMedia.bind(mediaDevices);
+      Object.defineProperty(mediaDevices, 'getUserMedia', {
+        configurable: true,
+        value: async constraints => {
+          if (!constraints?.video) return nativeGetUserMedia(constraints);
+          const audioStream = constraints.audio
+            ? await nativeGetUserMedia({ audio: constraints.audio, video: false })
+            : new MediaStream();
+          const canvas = document.createElement('canvas');
+          canvas.width = 1280;
+          canvas.height = 720;
+          const context = canvas.getContext('2d', { alpha: false });
+          if (!context) throw new Error('test synthetic video canvas is unavailable');
+          context.fillStyle = '#101820';
+          context.fillRect(0, 0, canvas.width, canvas.height);
+          let frameCount = 0;
+          const draw = () => {
+            const bar = frameCount % canvas.width;
+            context.fillStyle = '#101820';
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            context.fillStyle = '#00a8e8';
+            context.fillRect(bar, 0, 24, canvas.height);
+            context.fillStyle = '#ffffff';
+            context.fillRect((frameCount * 37) % canvas.width, 120, 80, 80);
+            frameCount++;
+          };
+          const videoStream = canvas.captureStream(0);
+          const videoTrack = videoStream.getVideoTracks()[0];
+          if (!videoTrack || typeof videoTrack.requestFrame !== 'function') {
+            throw new Error('test synthetic video track does not support requestFrame');
+          }
+          let drawInterval = 0;
+          const stopDrawing = () => clearInterval(drawInterval);
+          drawInterval = setInterval(() => {
+            if (videoTrack.readyState !== 'live') {
+              stopDrawing();
+              return;
+            }
+            draw();
+            videoTrack.requestFrame();
+          }, 1000 / 30);
+          videoTrack.addEventListener('ended', stopDrawing, { once: true });
+          const stream = new MediaStream([
+            ...audioStream.getAudioTracks(),
+            videoTrack
+          ]);
+          window.__hamiT02SyntheticMedia = {
+            get frameCount() { return frameCount; },
+            stop: stopDrawing
+          };
+          emitSafely('synthetic-media.started', {
+            videoWidth: canvas.width,
+            videoHeight: canvas.height,
+            videoFrameRate: 30,
+            audioTrackCount: audioStream.getAudioTracks().length,
+            videoTrackSettings: videoStream.getVideoTracks()[0]?.getSettings?.() || {}
+          });
+          return stream;
+        }
+      });
+    }
+    const trackSnapshot = (track, direction) => {
+      if (!track) return null;
+      let settings = {};
+      let constraints = {};
+      let capabilities = {};
+      try { settings = track.getSettings ? track.getSettings() : {}; } catch {}
+      try { constraints = track.getConstraints ? track.getConstraints() : {}; } catch {}
+      try { capabilities = track.getCapabilities ? track.getCapabilities() : {}; } catch {}
+      return {
+        direction,
+        id: track.id,
+        kind: track.kind,
+        readyState: track.readyState,
+        enabled: track.enabled,
+        muted: track.muted,
+        settings,
+        constraints,
+        capabilities
+      };
+    };
+    const peerRole = () => {
+      const context = window.__hamiT02RoleContext || {};
+      if (context.role) return context.role;
+      if (location.pathname.endsWith('/streamer.html')) return 'publisher';
+      if (location.pathname.endsWith('/viewer.html')) return 'viewer';
+      return 'direct-webrtc';
+    };
+    const peerParticipantID = () => {
+      const context = window.__hamiT02RoleContext || {};
+      const client = window.client || {};
+      return context.participantID || client.publisherID ||
+        client.viewerID || client.subscriberID || null;
+    };
+    const snapshotPeer = pc => {
+      const senders = pc.getSenders();
+      const receivers = pc.getReceivers();
+      const transceivers = pc.getTransceivers();
+      const transports = new Set();
+      const dtlsTransports = new Set();
+      for (const transceiver of transceivers) {
+        const dtlsTransport = transceiver.sender?.transport || transceiver.receiver?.transport;
+        if (dtlsTransport?.iceTransport) transports.add(dtlsTransport.iceTransport);
+        if (transceiver.sender?.transport) dtlsTransports.add(transceiver.sender.transport);
+        if (transceiver.receiver?.transport) dtlsTransports.add(transceiver.receiver.transport);
+      }
+      const negotiatedCodecs = new Map();
+      for (const sender of senders) {
+        try {
+          for (const codec of sender.getParameters()?.codecs || []) {
+            negotiatedCodecs.set(codec.mimeType + '/' + codec.payloadType, codec);
+          }
+        } catch {}
+      }
+      for (const receiver of receivers) {
+        try {
+          for (const codec of receiver.getParameters()?.codecs || []) {
+            negotiatedCodecs.set(codec.mimeType + '/' + codec.payloadType, codec);
+          }
+        } catch {}
+      }
+      return {
+        applicationRole: peerRole(),
+        participantID: peerParticipantID(),
+        connectionState: pc.connectionState,
+        iceConnectionState: pc.iceConnectionState,
+        signalingState: pc.signalingState,
+        senderCount: senders.length,
+        receiverCount: receivers.length,
+        transceiverCount: transceivers.length,
+        tracks: [
+          ...senders.map(sender => trackSnapshot(sender.track, 'local')),
+          ...receivers.map(receiver => trackSnapshot(receiver.track, 'remote'))
+        ].filter(Boolean),
+        activeMediaTrackCount: [...senders, ...receivers]
+          .filter(item => item.track && item.track.readyState === 'live').length,
+        mediaSource: window.__hamiT02SyntheticMedia ? {
+          type: 'canvas',
+          frameCount: window.__hamiT02SyntheticMedia.frameCount,
+          width: 1280,
+          height: 720,
+          frameRate: 30
+        } : null,
+        transceivers: transceivers.map(transceiver => ({
+          mid: transceiver.mid,
+          direction: transceiver.direction,
+          currentDirection: transceiver.currentDirection,
+          stopped: transceiver.stopped,
+          senderTrackId: transceiver.sender?.track?.id || null,
+          receiverTrackId: transceiver.receiver?.track?.id || null,
+          senderEncodings: (() => {
+            try {
+              return (transceiver.sender?.getParameters()?.encodings || []).map(encoding => ({
+                rid: encoding.rid,
+                active: encoding.active,
+                scaleResolutionDownBy: encoding.scaleResolutionDownBy,
+                maxBitrate: encoding.maxBitrate,
+                maxFramerate: encoding.maxFramerate
+              }));
+            } catch { return []; }
+          })(),
+          senderCodecs: (() => {
+            try {
+              return (transceiver.sender?.getParameters()?.codecs || []).map(codec => ({
+                mimeType: codec.mimeType,
+                payloadType: codec.payloadType,
+                clockRate: codec.clockRate,
+                channels: codec.channels
+              }));
+            } catch { return []; }
+          })(),
+          receiverCodecs: (() => {
+            try {
+              return (transceiver.receiver?.getParameters()?.codecs || []).map(codec => ({
+                mimeType: codec.mimeType,
+                payloadType: codec.payloadType,
+                clockRate: codec.clockRate,
+                channels: codec.channels
+              }));
+            } catch { return []; }
+          })()
+        })),
+        iceTransports: Array.from(transports, transport => ({
+          state: transport.state,
+          gatheringState: transport.gatheringState,
+          role: transport.role
+        })),
+        dtlsTransports: Array.from(dtlsTransports, transport => ({
+          state: transport.state,
+          iceTransportState: transport.iceTransport?.state || null,
+          iceGatheringState: transport.iceTransport?.gatheringState || null
+        })),
+        negotiatedCodecs: Array.from(negotiatedCodecs.values()).map(codec => ({
+          mimeType: codec.mimeType,
+          payloadType: codec.payloadType,
+          clockRate: codec.clockRate,
+          channels: codec.channels
+        })).sort((a, b) => (a.mimeType + '/' + a.payloadType).localeCompare(b.mimeType + '/' + b.payloadType))
+      };
+    };
+    const transportObservers = new WeakMap();
+    const activeTransportObservers = new Set();
+    const transportObjectIDs = new WeakMap();
+    const transportSampleIntervalMs = 250;
+    let nextICETransportID = 0;
+    let nextDTLSTransportID = 0;
+    let nextTransportObservationSequence = 0;
+    let transportSamplingSessionActive = false;
+    let transportSamplingSessionLabel = null;
+    const transportObjectID = (kind, transport) => {
+      let id = transportObjectIDs.get(transport);
+      if (!id) {
+        id = kind === 'ice'
+          ? 'ice-transport-' + (++nextICETransportID)
+          : 'dtls-transport-' + (++nextDTLSTransportID);
+        transportObjectIDs.set(transport, id);
+      }
+      return id;
+    };
+    const getTransportObserver = (pc, peerId) => {
+      let observer = transportObservers.get(pc);
+      if (observer) return observer;
+      observer = {
+        pc,
+        peerId,
+        active: false,
+        startPromise: null,
+        interval: null,
+        listeners: [],
+        iceTransports: new Map(),
+        dtlsTransports: new Map(),
+        lastTransportStates: new Map(),
+        lastAssociations: null,
+        statsQueue: Promise.resolve(),
+        statsSamplePending: false,
+        pendingSampleReason: null,
+        statsSamplePromise: null,
+        statsSampleSequence: 0,
+        lastCandidatePairStats: new Map(),
+        nativeGetStats: pc.getStats,
+        originalGetStatsDescriptor: null,
+        wrappedGetStats: null,
+        samplingLabel: null
+      };
+      transportObservers.set(pc, observer);
+      return observer;
+    };
+    const emitTransportObservation = (observer, type, detail = {}) => {
+      emitSafely(type, {
+        peerId: observer.peerId,
+        observerSequence: ++nextTransportObservationSequence,
+        monotonicTimeMs: performance.now(),
+        wallTimeMs: Date.now(),
+        connectionState: observer.pc.connectionState ?? null,
+        iceConnectionState: observer.pc.iceConnectionState ?? null,
+        ...detail
+      });
+    };
+    const queuePeerGetStats = (observer, args = []) => {
+      const request = observer.statsQueue.then(() =>
+        Reflect.apply(observer.nativeGetStats, observer.pc, args));
+      observer.statsQueue = request.then(() => undefined, () => undefined);
+      return request;
+    };
+    const installSerializedGetStats = observer => {
+      const pc = observer.pc;
+      if (observer.wrappedGetStats) return;
+      observer.originalGetStatsDescriptor = Object.getOwnPropertyDescriptor(pc, 'getStats') || null;
+      observer.nativeGetStats = pc.getStats;
+      observer.wrappedGetStats = function (...args) {
+        return queuePeerGetStats(observer, args);
+      };
+      Object.defineProperty(pc, 'getStats', {
+        configurable: true,
+        enumerable: observer.originalGetStatsDescriptor?.enumerable || false,
+        writable: true,
+        value: observer.wrappedGetStats
+      });
+    };
+    const restoreSerializedGetStats = observer => {
+      if (!observer.wrappedGetStats) return;
+      const current = Object.getOwnPropertyDescriptor(observer.pc, 'getStats');
+      if (current?.value !== observer.wrappedGetStats) {
+        emitTransportObservation(observer, 'pc.transport-observer-error', {
+          reason: 'getStats-wrapper-replaced-before-cleanup'
+        });
+        return;
+      }
+      if (observer.originalGetStatsDescriptor) {
+        Object.defineProperty(observer.pc, 'getStats', observer.originalGetStatsDescriptor);
+      } else {
+        delete observer.pc.getStats;
+      }
+      observer.wrappedGetStats = null;
+      observer.originalGetStatsDescriptor = null;
+    };
+    const transportStateValue = (observer, kind, id, transport, phase) => {
+      const state = typeof transport.state === 'string' ? transport.state : null;
+      const key = kind + ':' + id;
+      const previousState = observer.lastTransportStates.get(key);
+      if (phase !== 'initial' && previousState === state) return;
+      observer.lastTransportStates.set(key, state);
+      const relatedIceState = kind === 'ice'
+        ? state
+        : (typeof transport.iceTransport?.state === 'string' ? transport.iceTransport.state : null);
+      const relatedDtlsState = kind === 'dtls'
+        ? state
+        : Array.from(observer.dtlsTransports.values())
+          .find(item => item.transport.iceTransport === transport)?.transport.state || null;
+      emitTransportObservation(
+        observer,
+        kind === 'ice' ? 'pc.ice-transport-state' : 'pc.dtls-transport-state',
+        {
+          transportId: id,
+          transportKind: kind,
+          state,
+          iceState: relatedIceState,
+          dtlsState: relatedDtlsState,
+          phase
+        }
+      );
+      if (observer.active) {
+        requestTransportStatsSnapshot(observer, kind + '-transport-state-change');
+      }
+    };
+    const attachTransportStateListener = (observer, kind, transport) => {
+      if (!transport || (typeof transport !== 'object' && typeof transport !== 'function')) return null;
+      const id = transportObjectID(kind, transport);
+      const collection = kind === 'ice' ? observer.iceTransports : observer.dtlsTransports;
+      if (collection.has(id)) return id;
+      const item = { transport, listenerAttached: false };
+      collection.set(id, item);
+      const listener = () => transportStateValue(observer, kind, id, transport, 'transition');
+      if (typeof transport.addEventListener === 'function') {
+        transport.addEventListener('statechange', listener);
+        item.listenerAttached = true;
+        observer.listeners.push({ transport, listener });
+      } else {
+        emitTransportObservation(observer, 'pc.transport-observer-error', {
+          transportId: id,
+          transportKind: kind,
+          reason: 'statechange-event-listener-unavailable'
+        });
+      }
+      transportStateValue(observer, kind, id, transport, 'initial');
+      return id;
+    };
+    const refreshTransportAssociations = (observer, reason, force = false) => {
+      const associations = [];
+      let transceivers;
+      try {
+        transceivers = observer.pc.getTransceivers();
+      } catch (error) {
+        emitTransportObservation(observer, 'pc.transport-observer-error', {
+          reason: 'get-transceivers-failed',
+          detail: String(error && error.message || error).slice(0, 200)
+        });
+        return [];
+      }
+      for (const transceiver of transceivers) {
+        const senderDTLS = transceiver.sender?.transport || null;
+        const receiverDTLS = transceiver.receiver?.transport || null;
+        const senderICE = senderDTLS?.iceTransport || null;
+        const receiverICE = receiverDTLS?.iceTransport || null;
+        const senderDTLSID = senderDTLS
+          ? attachTransportStateListener(observer, 'dtls', senderDTLS)
+          : null;
+        const receiverDTLSID = receiverDTLS
+          ? attachTransportStateListener(observer, 'dtls', receiverDTLS)
+          : null;
+        const senderICEID = senderICE
+          ? attachTransportStateListener(observer, 'ice', senderICE)
+          : null;
+        const receiverICEID = receiverICE
+          ? attachTransportStateListener(observer, 'ice', receiverICE)
+          : null;
+        associations.push({
+          mid: typeof transceiver.mid === 'string' ? transceiver.mid : null,
+          direction: typeof transceiver.direction === 'string' ? transceiver.direction : null,
+          currentDirection: typeof transceiver.currentDirection === 'string'
+            ? transceiver.currentDirection
+            : null,
+          sender: { dtlsTransportId: senderDTLSID, iceTransportId: senderICEID },
+          receiver: { dtlsTransportId: receiverDTLSID, iceTransportId: receiverICEID }
+        });
+      }
+      const serialized = JSON.stringify(associations);
+      if (force || serialized !== observer.lastAssociations) {
+        observer.lastAssociations = serialized;
+        emitTransportObservation(observer, 'pc.transport-association', {
+          reason,
+          associations
+        });
+      }
+      return associations;
+    };
+    const nullableStat = (report, field) =>
+      report[field] === undefined || report[field] === null ? null : report[field];
+    const summarizePeerStats = stats => {
+      const reports = [];
+      const candidates = new Map();
+      const transportReports = [];
+      stats.forEach(report => {
+        if (report.type === 'local-candidate' || report.type === 'remote-candidate') {
+          candidates.set(report.id, report);
+        } else if (report.type === 'transport') {
+          transportReports.push(report);
+        }
+      });
+      const selectedPairIDs = new Set();
+      let selectedPairIDExposed = false;
+      for (const report of transportReports) {
+        if (report.selectedCandidatePairId !== undefined) {
+          selectedPairIDExposed = true;
+          if (typeof report.selectedCandidatePairId === 'string') {
+            selectedPairIDs.add(report.selectedCandidatePairId);
+          }
+        }
+      }
+      stats.forEach(report => {
+        if (report.type === 'candidate-pair') {
+          const local = candidates.get(report.localCandidateId);
+          const remote = candidates.get(report.remoteCandidateId);
+          reports.push({
+            type: 'candidate-pair',
+            candidatePairId: report.id,
+            pairId: report.id,
+            rtcStatsTimestamp: nullableStat(report, 'timestamp'),
+            transportId: nullableStat(report, 'transportId'),
+            state: nullableStat(report, 'state'),
+            nominated: nullableStat(report, 'nominated'),
+            selected: selectedPairIDExposed ? selectedPairIDs.has(report.id) : null,
+            selectedCandidatePairId: selectedPairIDExposed
+              ? (selectedPairIDs.size === 1 ? Array.from(selectedPairIDs)[0] : null)
+              : null,
+            localCandidateType: nullableStat(local || {}, 'candidateType'),
+            remoteCandidateType: nullableStat(remote || {}, 'candidateType'),
+            protocol: nullableStat(local || {}, 'protocol'),
+            relayProtocol: nullableStat(local || {}, 'relayProtocol'),
+            requestsSent: nullableStat(report, 'requestsSent'),
+            requestsReceived: nullableStat(report, 'requestsReceived'),
+            responsesSent: nullableStat(report, 'responsesSent'),
+            responsesReceived: nullableStat(report, 'responsesReceived'),
+            consentRequestsSent: nullableStat(report, 'consentRequestsSent'),
+            currentRoundTripTime: nullableStat(report, 'currentRoundTripTime'),
+            availableOutgoingBitrate: nullableStat(report, 'availableOutgoingBitrate'),
+            availableIncomingBitrate: nullableStat(report, 'availableIncomingBitrate'),
+            bytesSent: nullableStat(report, 'bytesSent'),
+            bytesReceived: nullableStat(report, 'bytesReceived'),
+            packetsSent: nullableStat(report, 'packetsSent'),
+            packetsReceived: nullableStat(report, 'packetsReceived')
+          });
+        } else if (report.type === 'transport') {
+          reports.push({
+            type: 'transport',
+            transportStatsId: report.id,
+            rtcStatsTimestamp: nullableStat(report, 'timestamp'),
+            dtlsState: nullableStat(report, 'dtlsState'),
+            iceRole: nullableStat(report, 'iceRole'),
+            selectedCandidatePairId: nullableStat(report, 'selectedCandidatePairId'),
+            bytesSent: nullableStat(report, 'bytesSent'),
+            bytesReceived: nullableStat(report, 'bytesReceived'),
+            packetsSent: nullableStat(report, 'packetsSent'),
+            packetsReceived: nullableStat(report, 'packetsReceived')
+          });
+        } else if (['outbound-rtp', 'inbound-rtp', 'remote-inbound-rtp'].includes(report.type)) {
+          const fields = [
+            'type', 'id', 'timestamp', 'transportId', 'mid', 'kind', 'state',
+            'bytesSent', 'bytesReceived', 'packetsSent', 'packetsReceived',
+            'framesSent', 'framesReceived', 'framesEncoded', 'framesDecoded',
+            'framesDropped', 'retransmittedPacketsSent', 'nackCount', 'pliCount',
+            'firCount', 'jitter', 'roundTripTime', 'totalRoundTripTime'
+          ];
+          const summary = {};
+          for (const field of fields) {
+            if (report[field] !== undefined) {
+              summary[field === 'timestamp' ? 'rtcStatsTimestamp' : field] = report[field];
+            }
+          }
+          reports.push(summary);
+        }
+      });
+      return reports;
+    };
+    const summarizeTransportStats = (observer, stats, reason) => {
+      const reports = summarizePeerStats(stats);
+      const counters = [
+        'requestsSent', 'requestsReceived', 'responsesSent', 'responsesReceived',
+        'consentRequestsSent', 'bytesSent', 'bytesReceived', 'packetsSent', 'packetsReceived'
+      ];
+      const currentPairs = new Map();
+      for (const report of reports) {
+        if (report.type !== 'candidate-pair') continue;
+        const previous = observer.lastCandidatePairStats.get(report.candidatePairId);
+        for (const field of counters) {
+          const currentValue = report[field];
+          const previousValue = previous?.[field];
+          report[field + 'Delta'] = typeof currentValue === 'number' &&
+            typeof previousValue === 'number'
+            ? currentValue - previousValue
+            : null;
+        }
+        currentPairs.set(report.candidatePairId, report);
+      }
+      observer.lastCandidatePairStats = currentPairs;
+      const observerTransports = [
+        ...Array.from(observer.iceTransports, ([transportId, item]) => ({
+          transportId,
+          transportKind: 'ice',
+          state: typeof item.transport.state === 'string' ? item.transport.state : null
+        })),
+        ...Array.from(observer.dtlsTransports, ([transportId, item]) => ({
+          transportId,
+          transportKind: 'dtls',
+          state: typeof item.transport.state === 'string' ? item.transport.state : null,
+          iceState: typeof item.transport.iceTransport?.state === 'string'
+            ? item.transport.iceTransport.state
+            : null
+        }))
+      ];
+      return {
+        reason,
+        sampleSequence: ++observer.statsSampleSequence,
+        samplingIntervalMs: transportSampleIntervalMs,
+        monotonicTimeMs: performance.now(),
+        connectionState: observer.pc.connectionState ?? null,
+        iceConnectionState: observer.pc.iceConnectionState ?? null,
+        observerTransports,
+        reports
+      };
+    };
+    const requestTransportStatsSnapshot = (observer, reason) => {
+      if (!observer.active) return Promise.resolve(null);
+      if (observer.statsSamplePending) {
+        observer.pendingSampleReason = reason;
+        return observer.statsSamplePromise;
+      }
+      observer.statsSamplePending = true;
+      const samplePromise = queuePeerGetStats(observer).then(stats => {
+        const snapshot = summarizeTransportStats(observer, stats, reason);
+        emitTransportObservation(observer, 'pc.transport-stats-snapshot', snapshot);
+        return snapshot;
+      }, error => {
+        emitTransportObservation(observer, 'pc.transport-stats-error', {
+          reason,
+          detail: String(error && error.message || error).slice(0, 200)
+        });
+        return null;
+      }).finally(() => {
+        observer.statsSamplePending = false;
+        observer.statsSamplePromise = null;
+        const nextReason = observer.pendingSampleReason;
+        observer.pendingSampleReason = null;
+        if (observer.active && nextReason) requestTransportStatsSnapshot(observer, nextReason);
+      });
+      observer.statsSamplePromise = samplePromise;
+      return samplePromise;
+    };
+    const startPeerTransportSampling = (observer, label) => {
+      if (observer.active) {
+        return Promise.resolve({
+          peerId: observer.peerId,
+          alreadyActive: true,
+          iceTransportCount: observer.iceTransports.size,
+          dtlsTransportCount: observer.dtlsTransports.size
+        });
+      }
+      if (observer.startPromise) return observer.startPromise;
+      observer.startPromise = (async () => {
+        observer.active = true;
+        observer.samplingLabel = label;
+        installSerializedGetStats(observer);
+        const associations = refreshTransportAssociations(observer, 'observation-start', true);
+        emitTransportObservation(observer, 'pc.transport-observer-start', {
+          label,
+          samplingIntervalMs: transportSampleIntervalMs,
+          associations
+        });
+        observer.interval = setInterval(() => {
+          if (!observer.active) return;
+          refreshTransportAssociations(observer, 'periodic-discovery');
+          requestTransportStatsSnapshot(observer, 'periodic');
+        }, transportSampleIntervalMs);
+        const firstSnapshot = await requestTransportStatsSnapshot(observer, 'observation-start');
+        if (!firstSnapshot) {
+          throw new Error('initial transport getStats snapshot failed for ' + observer.peerId);
+        }
+        return {
+          peerId: observer.peerId,
+          label,
+          started: true,
+          iceTransportCount: observer.iceTransports.size,
+          dtlsTransportCount: observer.dtlsTransports.size,
+          listenersAttached: observer.listeners.length,
+          firstSampleSequence: firstSnapshot.sampleSequence,
+          startedAtMonotonicMs: performance.now(),
+          startedAtWallTimeMs: Date.now()
+        };
+      })().finally(() => {
+        observer.startPromise = null;
+      });
+      return observer.startPromise;
+    };
+    const stopPeerTransportSampling = async observer => {
+      if (!observer.active && !observer.wrappedGetStats) {
+        return { peerId: observer.peerId, stopped: true, alreadyStopped: true };
+      }
+      observer.active = false;
+      if (observer.interval !== null) {
+        clearInterval(observer.interval);
+        observer.interval = null;
+      }
+      observer.pendingSampleReason = null;
+      for (const { transport, listener } of observer.listeners) {
+        transport.removeEventListener('statechange', listener);
+      }
+      observer.listeners.length = 0;
+      await observer.statsQueue;
+      restoreSerializedGetStats(observer);
+      const result = {
+        peerId: observer.peerId,
+        stopped: !observer.active && observer.interval === null && observer.listeners.length === 0,
+        statsSampleSequence: observer.statsSampleSequence
+      };
+      observer.iceTransports.clear();
+      observer.dtlsTransports.clear();
+      observer.lastTransportStates.clear();
+      observer.lastCandidatePairStats.clear();
+      activeTransportObservers.delete(observer);
+      emitTransportObservation(observer, 'pc.transport-observer-stop', result);
+      return result;
+    };
+    const startTransportSampling = async (pc, label) => {
+      const peerId = peerIds.get(pc) || 'unknown';
+      const observer = getTransportObserver(pc, peerId);
+      transportSamplingSessionActive = true;
+      transportSamplingSessionLabel = label;
+      activeTransportObservers.add(observer);
+      return startPeerTransportSampling(observer, label);
+    };
+    const stopAllTransportSampling = async () => {
+      transportSamplingSessionActive = false;
+      transportSamplingSessionLabel = null;
+      const observers = Array.from(activeTransportObservers);
+      const results = await Promise.all(observers.map(observer =>
+        stopPeerTransportSampling(observer)));
+      return {
+        stopped: results.every(result => result.stopped),
+        peerCount: results.length,
+        peers: results
+      };
+    };
+    const observeHamiPeerStates = pc => {
+      const peerId = peerIds.get(pc) || null;
+      const transportObserver = getTransportObserver(pc, peerId);
+      const record = (stateMachine, eventName, phase) => {
+        const state = stateMachine === 'iceConnectionState'
+          ? pc.iceConnectionState
+          : pc.connectionState;
+        const observation = {
+          peerId,
+          stateMachine,
+          state,
+          eventName,
+          phase,
+          sequence: ++nextPeerStateObservationSequence,
+          pageTimeMs: performance.now(),
+          wallTimeMs: Date.now()
+        };
+        lastPeerStateObservation.set(pc, observation);
+        let transportStates = {};
+        try {
+          const snapshot = snapshotPeer(pc);
+          transportStates = {
+            iceTransports: snapshot.iceTransports,
+            dtlsTransports: snapshot.dtlsTransports
+          };
+        } catch (error) {
+          emitSafely('pc.state-observation-error', {
+            peerId,
+            stateMachine,
+            message: String(error && error.message || error).slice(0, 200)
+          });
+        }
+        emitSafely(stateMachine === 'iceConnectionState' ? 'pc.ice-state' : 'pc.aggregate-state', {
+          peerId,
+          stateMachine,
+          state,
+          phase,
+          eventName,
+          observationSequence: observation.sequence,
+          iceConnectionState: pc.iceConnectionState,
+          connectionState: pc.connectionState,
+          ...transportStates
+        });
+        if (transportObserver.active) {
+          requestTransportStatsSnapshot(transportObserver, 'peer-' + stateMachine + '-change');
+        }
+      };
+      pc.addEventListener('iceconnectionstatechange', () =>
+        record('iceConnectionState', 'iceconnectionstatechange', 'transition'));
+      pc.addEventListener('connectionstatechange', () =>
+        record('connectionState', 'connectionstatechange', 'transition'));
+      record('iceConnectionState', 'pcFactory', 'initial');
+      record('connectionState', 'pcFactory', 'initial');
+      if (transportSamplingSessionActive) {
+        activeTransportObservers.add(transportObserver);
+        startPeerTransportSampling(transportObserver, transportSamplingSessionLabel)
+          .catch(error => emitTransportObservation(transportObserver, 'pc.transport-observer-error', {
+            reason: 'peer-start-failed',
+            detail: String(error && error.message || error).slice(0, 200)
+          }));
+      }
+    };
+    Object.defineProperty(window, '__hamiT02GetPeerStateObservation', {
+      value: pc => lastPeerStateObservation.get(pc) || null
+    });
+    const captureResourceSnapshot = async (pc, peerId, reason) => {
+      let stats = [];
+      try {
+        const observer = getTransportObserver(pc, peerId);
+        const rtcStats = await queuePeerGetStats(observer);
+        stats = summarizePeerStats(rtcStats);
+      } catch (error) {
+        emitSafely('pc.resource-snapshot-error', {
+          peerId,
+          reason,
+          message: String(error && error.message || error).slice(0, 200)
+        });
+      }
+      const snapshot = snapshotPeer(pc);
+      emitSafely('pc.resource-snapshot', {
+        peerId,
+        reason,
+        ...snapshot,
+        stats
+      });
+      return { peerId, reason, ...snapshot, stats };
+    };
+    const requestPeerStatsSnapshot = (pc, peerId, reason) => {
+      try {
+        const observer = getTransportObserver(pc, peerId);
+        queuePeerGetStats(observer).then(stats => {
+          const snapshot = summarizePeerStats(stats);
+          cachedPeerStats.set(pc, snapshot);
+          emitSafely('pc.stats-snapshot', { peerId, reason, reports: snapshot });
+        }, error => emitSafely('pc.stats-error', {
+          peerId, reason, message: String(error && error.message || error).slice(0, 200)
+        }));
+      } catch (error) {
+        emitSafely('pc.stats-error', {
+          peerId, reason, message: String(error && error.message || error).slice(0, 200)
+        });
+      }
+    };
+    const invokeNativeClose = (pc, closeArgs, source) => {
+      const peerId = peerIds.get(pc) || 'unknown';
+      let snapshot = {};
+      try { snapshot = snapshotPeer(pc); }
+      catch (error) {
+        snapshot.snapshotError = String(error && error.message || error).slice(0, 200);
+      }
+      emitSafely('pc.close.started', {
+        peerId,
+        source,
+        ...snapshot,
+        stats: cachedPeerStats.get(pc) || null
+      });
+      captureResourceSnapshot(pc, peerId, 'immediate-before-close').catch(() => {});
+      if (typeof originalNativeClose !== 'function') {
+        throw new Error('native RTCPeerConnection.close is unavailable');
+      }
+      try {
+        const result = Reflect.apply(originalNativeClose, pc, closeArgs);
+        emitSafely('pc.close.completed', {
+          peerId,
+          source,
+          connectionState: pc.connectionState,
+          iceConnectionState: pc.iceConnectionState,
+          signalingState: pc.signalingState
+        });
+        return result;
+      } catch (error) {
+        emitSafely('pc.close.error', {
+          peerId,
+          source,
+          message: String(error && error.message || error).slice(0, 200)
+        });
+        throw error;
+      }
+    };
+    if (typeof NativePeerConnection === 'function' && typeof originalNativeClose === 'function') {
+      Object.defineProperty(window, '__hamiT02PeerConnections', { value: peerConnections });
+      Object.defineProperty(window, '__hamiT02CapturePeerSnapshot', {
+        value: (peerId, reason) => {
+          const pc = peerConnections.get(peerId);
+          if (!pc) throw new Error('unknown instrumented peer ' + peerId);
+          return captureResourceSnapshot(pc, peerId, reason);
+        }
+      });
+      Object.defineProperty(window, '__hamiT02StartTransportSampling', {
+        value: (pc, label) => startTransportSampling(pc, label)
+      });
+      Object.defineProperty(window, '__hamiT02StopTransportSampling', {
+        value: () => stopAllTransportSampling()
+      });
+      Object.defineProperty(window, '__hamiT02SummarizePeerStats', {
+        value: stats => summarizePeerStats(stats)
+      });
+      Object.defineProperty(window, '__hamiT02DirectNativeClose', {
+        value: peerId => {
+          const pc = peerConnections.get(peerId);
+          if (!pc) throw new Error('unknown instrumented peer ' + peerId);
+          invokeNativeClose(pc, [], 'direct-native');
+          return {
+            peerId,
+            connectionState: pc.connectionState,
+            iceConnectionState: pc.iceConnectionState,
+            signalingState: pc.signalingState
+          };
+        }
+      });
+    }
+    const instrumentTrack = (track, direction, peerId) => {
+      if (!track || track.__hamiT02Observed) return;
+      try { Object.defineProperty(track, '__hamiT02Observed', { value: true }); } catch {}
+      emit('track.created', { direction, peerId, trackId: track.id, kind: track.kind, readyState: track.readyState });
+      for (const eventName of ['mute', 'unmute', 'ended']) {
+        track.addEventListener(eventName, () => emit('track.' + eventName, {
+          direction, peerId, trackId: track.id, kind: track.kind, readyState: track.readyState
+        }));
+      }
+    };
+    if (typeof NativePeerConnection === 'function') {
+      window.RTCPeerConnection = new Proxy(NativePeerConnection, {
+        construct(target, args, newTarget) {
+          const pc = Reflect.construct(target, args, newTarget);
+          const peerId = 'pc-' + (++nextPeerId);
+          peerIds.set(pc, peerId);
+          peerConnections.set(peerId, pc);
+          emit('pc.created', {
+            peerId,
+            configuration: args[0] ? { iceTransportPolicy: args[0].iceTransportPolicy || 'all' } : {}
+          });
+          for (const [eventName, propertyName] of [
+            ['connectionstatechange', 'connectionState'],
+            ['iceconnectionstatechange', 'iceConnectionState'],
+            ['signalingstatechange', 'signalingState']
+          ]) {
+            pc.addEventListener(eventName, () => {
+              const snapshot = snapshotPeer(pc);
+              emit('pc.state', {
+                peerId, eventName,
+                connectionState: pc.connectionState,
+                iceConnectionState: pc.iceConnectionState,
+                signalingState: pc.signalingState,
+                state: pc[propertyName],
+                iceTransports: snapshot.iceTransports,
+                dtlsTransports: snapshot.dtlsTransports
+              });
+            });
+            pc.addEventListener(eventName, () => {
+              const state = pc.connectionState + '/' + pc.iceConnectionState;
+              if (lastStatsState.get(pc) === state ||
+                  !['connected', 'disconnected', 'failed', 'closed'].some(value =>
+                    pc.connectionState === value || pc.iceConnectionState === value)) return;
+              lastStatsState.set(pc, state);
+              requestPeerStatsSnapshot(pc, peerId, 'state:' + state);
+            });
+          }
+          pc.addEventListener('track', event => {
+            instrumentTrack(event.track, 'remote', peerId);
+            emit('pc.remote-track', {
+              peerId,
+              trackId: event.track.id,
+              kind: event.track.kind,
+              streamIds: event.streams.map(stream => stream.id),
+              transceiverMid: event.transceiver && event.transceiver.mid
+            });
+          });
+          pc.close = function (...closeArgs) {
+            return invokeNativeClose(pc, closeArgs, 'application');
+          };
+          for (const methodName of ['addTrack', 'addTransceiver']) {
+            const original = pc[methodName].bind(pc);
+            pc[methodName] = function (trackOrKind, ...rest) {
+              const result = original(trackOrKind, ...rest);
+              if (trackOrKind && typeof trackOrKind === 'object' && typeof trackOrKind.id === 'string') {
+                instrumentTrack(trackOrKind, 'local', peerId);
+                emit('pc.local-track', { peerId, trackId: trackOrKind.id, kind: trackOrKind.kind });
+              }
+              return result;
+            };
+          }
+          return pc;
+        }
+      });
+    }
+    let hamiClientValue = window.HamiClient;
+    const wrappedHamiClients = new WeakMap();
+    const wrapHamiClient = constructor => {
+      if (typeof constructor !== 'function') return constructor;
+      const existing = wrappedHamiClients.get(constructor);
+      if (existing) return existing;
+      const wrapped = new Proxy(constructor, {
+        construct(target, args, newTarget) {
+          const options = args[0] && typeof args[0] === 'object' ? args[0] : {};
+          const providedFactory = options.pcFactory;
+          let client;
+          const pcFactory = function (configuration) {
+            const peer = typeof providedFactory === 'function'
+              ? Reflect.apply(providedFactory, client, [configuration])
+              : new window.RTCPeerConnection(configuration);
+            observeHamiPeerStates(peer);
+            return peer;
+          };
+          const wrappedArgs = args.slice();
+          wrappedArgs[0] = { ...options, pcFactory };
+          client = Reflect.construct(target, wrappedArgs, newTarget);
+          return client;
+        }
+      });
+      wrappedHamiClients.set(constructor, wrapped);
+      return wrapped;
+    };
+    Object.defineProperty(window, 'HamiClient', {
+      configurable: true,
+      enumerable: true,
+      get: () => hamiClientValue,
+      set: constructor => {
+        hamiClientValue = wrapHamiClient(constructor);
+      }
+    });
+
+    const originalFetch = window.fetch.bind(window);
+    const observedPaths = new Set(['/publisher', '/publisher/leave', '/viewer', '/viewer/leave', '/browser-token']);
+    const safeBodyFields = [
+      'room_id', 'publisher_id', 'viewer_id', 'subscriber_id',
+      'key', 'keys', 'tracks', 'track_id', 'role', 'subject'
+    ];
+    window.fetch = function (input, init = {}) {
+      let parsedURL;
+      try { parsedURL = new URL(typeof input === 'string' ? input : input.url, location.href); }
+      catch { return originalFetch(input, init); }
+      if (!observedPaths.has(parsedURL.pathname)) return originalFetch(input, init);
+      let safeBody = {};
+      if (typeof init.body === 'string') {
+        try {
+          const body = JSON.parse(init.body);
+          for (const field of safeBodyFields) {
+            if (body[field] !== undefined) safeBody[field] = body[field];
+          }
+        } catch {}
+      }
+      const method = String(init.method || (typeof input === 'object' && input.method) || 'GET').toUpperCase();
+      emit('signaling.request', { path: parsedURL.pathname, method, body: safeBody });
+      return originalFetch(input, init).then(response => {
+        emit('signaling.response', { path: parsedURL.pathname, method, status: response.status, ok: response.ok });
+        return response;
+      }, error => {
+        emit('signaling.error', { path: parsedURL.pathname, method, message: String(error && error.message || error).slice(0, 200) });
+        throw error;
+      });
+    };
+
+    if (typeof window.EventSource === 'function') {
+      const NativeEventSource = window.EventSource;
+      window.EventSource = new Proxy(NativeEventSource, {
+        construct(target, args, newTarget) {
+          const source = Reflect.construct(target, args, newTarget);
+          let eventPath = '';
+          try { eventPath = new URL(args[0], location.href).pathname; } catch {}
+          emit('eventsource.created', { path: eventPath });
+          source.addEventListener('open', () => emit('eventsource.open', { path: eventPath }));
+          source.addEventListener('error', () => emit('eventsource.error', { path: eventPath, readyState: source.readyState }));
+          return source;
+        }
+      });
+    }
+
+    const observedVideos = new WeakSet();
+    const observeVideo = video => {
+      if (observedVideos.has(video)) return;
+      observedVideos.add(video);
+      const videoId = video.id || 'video';
+      for (const eventName of ['loadedmetadata', 'play', 'playing', 'pause', 'waiting', 'ended', 'error']) {
+        video.addEventListener(eventName, () => emit('video.' + eventName, {
+          videoId,
+          readyState: video.readyState,
+          paused: video.paused,
+          currentTime: video.currentTime,
+          videoWidth: video.videoWidth,
+          videoHeight: video.videoHeight,
+          errorCode: video.error && video.error.code
+        }));
+      }
+      if (typeof video.requestVideoFrameCallback === 'function') {
+        let frameCount = 0;
+        const onFrame = (now, metadata) => {
+          frameCount++;
+          if (frameCount === 1 || frameCount % 30 === 0) emit('video.frame', {
+            videoId,
+            frameCount,
+            presentedFrames: metadata.presentedFrames,
+            mediaTime: metadata.mediaTime,
+            expectedDisplayTime: metadata.expectedDisplayTime,
+            currentTime: video.currentTime,
+            videoWidth: video.videoWidth,
+            videoHeight: video.videoHeight
+          });
+          video.requestVideoFrameCallback(onFrame);
+        };
+        video.requestVideoFrameCallback(onFrame);
+      }
+    };
+    document.querySelectorAll('video').forEach(observeVideo);
+    new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node instanceof HTMLVideoElement) observeVideo(node);
+          if (node.querySelectorAll) node.querySelectorAll('video').forEach(observeVideo);
+        }
+      }
+    }).observe(document, { childList: true, subtree: true });
+
+    window.addEventListener('error', event => emit('page.error', {
+      message: String(event.message || 'error').slice(0, 300),
+      filename: event.filename ? new URL(event.filename, location.href).pathname : '',
+      line: event.lineno,
+      column: event.colno
+    }));
+    window.addEventListener('unhandledrejection', event => emit('page.unhandled-rejection', {
+      reason: String(event.reason && event.reason.message || event.reason || 'unknown').slice(0, 300)
+    }));
+    emit('page.instrumented', { readyState: document.readyState });
+    setInterval(() => emit('page.heartbeat', {
+      visibilityState: document.visibilityState,
+      readyState: document.readyState
+    }), 1000);
+  })();`;
+}
 
 function spawnTracked(command, args, options) {
   const child = spawn(command, args, options);
@@ -42,20 +1228,37 @@ function spawnTracked(command, args, options) {
 }
 
 function cleanup() {
+  for (const stopSampler of activeEvidenceSamplerStops) stopSampler();
   for (const session of sessions) session.close();
   for (const child of children) {
     if (!child.killed) child.kill();
   }
 }
 
-process.once('SIGINT', () => {
-  cleanup();
-  process.exitCode = 130;
-});
-process.once('SIGTERM', () => {
-  cleanup();
-  process.exitCode = 143;
-});
+async function runActiveScenarioCleanup() {
+  const runCleanup = activeScenarioCleanup;
+  activeScenarioCleanup = null;
+  if (!runCleanup) return null;
+  return runCleanup();
+}
+
+async function cleanupAfterSignal(exitCode) {
+  try {
+    const result = await runActiveScenarioCleanup();
+    recordTelemetry('scenario-cleanup', { type: 'signal', result });
+  } catch (error) {
+    recordTelemetry('scenario-cleanup', {
+      type: 'signal-error',
+      message: scrubDiagnosticText(error && error.message || error)
+    });
+  } finally {
+    cleanup();
+    process.exitCode = exitCode;
+  }
+}
+
+process.once('SIGINT', () => { void cleanupAfterSignal(130); });
+process.once('SIGTERM', () => { void cleanupAfterSignal(143); });
 
 // Let's create an orchestrated browser test runner that evaluates
 // Streamer and Viewer interactions inside Headless Chrome.
@@ -88,6 +1291,22 @@ async function main() {
     throw new Error(`Refusing to overwrite existing browser results: ${resultsPath}`);
   }
   resultsFileReserved = true;
+  if (fs.existsSync(telemetryPath)) {
+    throw new Error(`Refusing to overwrite existing browser telemetry: ${telemetryPath}`);
+  }
+  fs.mkdirSync(path.dirname(telemetryPath), { recursive: true });
+  telemetryStream = fs.createWriteStream(telemetryPath, { flags: 'wx' });
+  telemetryStream.on('error', error => { telemetryWriteError = error; });
+  recordTelemetry('run', {
+    type: 'started',
+    runId: testRunID,
+    baseCommit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+    nodeVersion: process.version,
+    platform: `${process.platform}/${process.arch}`,
+    chromePath,
+    binaryPath,
+    binarySHA256: createHash('sha256').update(fs.readFileSync(binaryPath)).digest('hex')
+  });
   
   // 1. Mint tokens for both rooms.
   const mintToken = (room, roles, sub, ttl = '1h') => {
@@ -126,7 +1345,8 @@ async function main() {
     HAMI_SFU_TURN_REST_SECRET_FILE: '',
     HAMI_SFU_TURN_PASSWORD: '',
     HAMI_SFU_TURN_PASSWORD_FILE: '',
-    HAMI_ADMIN_KEY: ADMIN_KEY
+    HAMI_ADMIN_KEY: ADMIN_KEY,
+    HAMI_ENABLE_MANAGED_OPERATOR_CONTROLS: '1'
   };
 
   const streamer1Token = await mintToken('demo', 'publish', 'streamer-1');
@@ -151,7 +1371,29 @@ async function main() {
       '-max-room-publishers', '3',
       '-max-room-subscribers', '24'
     ], { env: testEnv });
-    serverProc.stderr.on('data', d => process.stderr.write(`[server] ${d}`));
+    let serverLogBuffer = '';
+    serverProc.stderr.on('data', data => {
+      process.stderr.write(`[server] ${data}`);
+      serverLogBuffer += data.toString();
+      const lines = serverLogBuffer.split('\n');
+      serverLogBuffer = lines.pop() || '';
+      for (const line of lines) {
+        if (line.trim()) {
+          const message = scrubDiagnosticText(line);
+          serverLogEvents.push(message);
+          recordTelemetry('server-log', { type: 'line', message });
+        }
+      }
+    });
+    serverProc.once('close', (code, signal) => {
+      if (serverLogBuffer.trim()) {
+        const message = scrubDiagnosticText(serverLogBuffer);
+        serverLogEvents.push(message);
+        recordTelemetry('server-log', { type: 'line', message });
+      }
+      recordTelemetry('server-process', { type: 'closed', code, signal });
+    });
+    recordTelemetry('server-process', { type: 'started', pid: serverProc.pid });
     return serverProc;
   };
   const stopServeProcess = async () => {
@@ -166,11 +1408,82 @@ async function main() {
   const serverURI = externalServerURI || `http://127.0.0.1:${SERVER_PORT}`;
   async function getServerStats() {
     const response = await fetch(`${serverURI}/stats`, {
-      headers: { 'Authorization': `Bearer ${ADMIN_KEY}` }
+      headers: { 'Authorization': `Bearer ${ADMIN_KEY}` },
+      signal: AbortSignal.timeout(2000)
     });
     if (!response.ok) throw new Error(`stats request failed: ${response.status}`);
     return response.json();
   }
+  async function getSubscriberForwardingStats(room, subscriberID) {
+    const url = new URL('/admin/operator/subscriber-control', serverURI);
+    url.searchParams.set('room_id', room);
+    url.searchParams.set('subscriber_id', subscriberID);
+    const response = await fetch(url, {
+      headers: { 'Authorization': `Bearer ${ADMIN_KEY}` },
+      signal: AbortSignal.timeout(2000)
+    });
+    if (!response.ok) {
+      throw new Error(`subscriber forwarding stats request failed: ${response.status}`);
+    }
+    return response.json();
+  }
+  const projectServerStats = stats => ({
+    active_rooms: stats.active_rooms,
+    publishers: stats.publishers,
+    subscribers: stats.subscribers,
+    tracks: stats.tracks,
+    subscriptions: stats.subscriptions,
+    rtp_ingress_packets: stats.rtp_ingress_packets,
+    rtp_forwarded_packets: stats.rtp_forwarded_packets,
+    rtp_queue_drops: stats.rtp_queue_drops,
+    rooms: Array.isArray(stats.rooms) ? stats.rooms.map(room => ({
+      room_id: room.room_id,
+      publishers: room.publishers,
+      subscribers: room.subscribers,
+      tracks: room.tracks,
+      subscriptions: room.subscriptions,
+      rtp_ingress_packets: room.rtp_ingress_packets,
+      rtp_forwarded_packets: room.rtp_forwarded_packets,
+      rtp_queue_drops: room.rtp_queue_drops
+    })) : []
+  });
+  const startServerEvidenceSampler = (label, intervalMs = 500) => {
+    let active = true;
+    const samples = [];
+    const task = (async () => {
+      while (active) {
+        const startedAt = Date.now();
+        try {
+          const stats = await getServerStats();
+          const sample = {
+            label,
+            sampleAt: new Date().toISOString(),
+            stats: projectServerStats(stats)
+          };
+          samples.push(sample);
+          recordTelemetry('server', { type: 'stats', ...sample });
+        } catch (error) {
+          recordTelemetry('server', {
+            type: 'stats-error',
+            label,
+            message: scrubDiagnosticText(error && error.message || error)
+          });
+        }
+        const remainingMs = Math.max(0, intervalMs - (Date.now() - startedAt));
+        if (active && remainingMs) await new Promise(resolve => setTimeout(resolve, remainingMs));
+      }
+    })();
+    const stopSampler = () => { active = false; };
+    activeEvidenceSamplerStops.add(stopSampler);
+    return {
+      samples,
+      stop: async () => {
+        stopSampler();
+        await task;
+        activeEvidenceSamplerStops.delete(stopSampler);
+      }
+    };
+  };
   const waitForServerReady = async (timeoutMs = 30000) => {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -185,7 +1498,7 @@ async function main() {
   const serverReady = await waitForServerReady();
   if (!serverReady) throw new Error('serve mode did not become ready on loopback');
   // 3. Launch Chrome with CDP
-  spawnTracked(chromePath, [
+  const chromeProc = spawnTracked(chromePath, [
     '--headless=new',
     '--no-sandbox',
     '--disable-gpu',
@@ -198,6 +1511,18 @@ async function main() {
     `--remote-debugging-port=${CDP_PORT}`,
     'about:blank'
   ]);
+  chromeProc.once('close', (code, signal) => {
+    cdpBrowserDiagnostics.exitCode = code;
+    cdpBrowserDiagnostics.exitSignal = signal;
+    recordTelemetry('browser-process', { type: 'closed', exitCode: code, exitSignal: signal });
+    console.error(`[CDP] Chrome process closed: exitCode=${code ?? 'null'} signal=${signal ?? 'none'}`);
+  });
+  chromeProc.once('error', error => {
+    cdpBrowserDiagnostics.error = error.message;
+    recordTelemetry('browser-process', { type: 'error', message: scrubDiagnosticText(error.message) });
+    console.error(`[CDP] Chrome process error: ${error.message}`);
+  });
+  recordTelemetry('browser-process', { type: 'started', pid: chromeProc.pid });
 
   let cdpReady = false;
   for (let attempt = 0; attempt < 50; attempt++) {
@@ -222,58 +1547,337 @@ async function main() {
   }
 
   // Helper for CDP session over WebSocket
-  function createCDPSession(wsUrl) {
+  function createCDPSession(wsUrl, targetId = 'unknown', label = 'unknown') {
     return new Promise((resolve, reject) => {
       const ws = new WebSocketImpl(wsUrl);
       let idCounter = 1;
       const callbacks = new Map();
+      const pendingCommands = new Map();
+      const protocolEvents = [];
+      const browserEvents = [];
+      const telemetryWaiters = new Set();
+      let session;
+      const recordProtocolEvent = (name, detail = {}) => {
+        const event = { at: new Date().toISOString(), name, detail };
+        protocolEvents.push(event);
+        if (protocolEvents.length > 200) protocolEvents.shift();
+        recordTelemetry('cdp', { type: name, label, targetId, detail });
+      };
+      const receiveBrowserEvent = payload => {
+        const event = {
+          ...payload,
+          label,
+          targetId,
+          receivedAt: new Date().toISOString(),
+          receivedAtMs: Date.now()
+        };
+        browserEvents.push(event);
+        if (browserEvents.length > 20000) browserEvents.shift();
+        recordTelemetry('browser', event);
+        for (const waiter of telemetryWaiters) {
+          let matches = false;
+          try { matches = waiter.predicate(event); }
+          catch (error) {
+            waiter.reject(error);
+            telemetryWaiters.delete(waiter);
+            clearTimeout(waiter.timer);
+            continue;
+          }
+          if (matches) {
+            telemetryWaiters.delete(waiter);
+            clearTimeout(waiter.timer);
+            waiter.resolve(event);
+          }
+        }
+      };
 
       ws.onmessage = (event) => {
-        const msg = JSON.parse(event.data);
+        let msg;
+        try {
+          msg = JSON.parse(event.data);
+        } catch (error) {
+          recordProtocolEvent('protocol-parse-error', { message: scrubDiagnosticText(error.message) });
+          return;
+        }
+        if (msg.method) {
+          if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === telemetryBindingName) {
+            try {
+              receiveBrowserEvent(JSON.parse(msg.params.payload));
+            } catch (error) {
+              recordProtocolEvent('binding-payload-error', { message: scrubDiagnosticText(error.message) });
+            }
+          } else if (msg.method === 'Runtime.exceptionThrown') {
+            const details = msg.params?.exceptionDetails;
+            recordProtocolEvent(msg.method, {
+              text: scrubDiagnosticText(details?.text || ''),
+              description: scrubDiagnosticText(details?.exception?.description || ''),
+              line: details?.lineNumber,
+              url: details?.url ? new URL(details.url, 'http://localhost').pathname : ''
+            });
+            console.error(`[CDP] ${label}/${targetId} Runtime.exceptionThrown`,
+              JSON.stringify(scrubDiagnosticText(details?.text || '')));
+          } else if (msg.method === 'Runtime.consoleAPICalled') {
+            const args = (msg.params?.args || []).slice(0, 20).map(argument => {
+              const value = { type: argument.type };
+              if (typeof argument.value === 'string') {
+                value.text = scrubDiagnosticText(argument.value).slice(0, 300);
+              } else if (typeof argument.description === 'string') {
+                value.description = scrubDiagnosticText(argument.description).slice(0, 300);
+              }
+              return value;
+            });
+            let consoleURL = '';
+            try {
+              consoleURL = msg.params?.stackTrace?.callFrames?.[0]?.url
+                ? new URL(msg.params.stackTrace.callFrames[0].url).pathname
+                : '';
+            } catch {}
+            recordProtocolEvent(msg.method, {
+              type: msg.params?.type,
+              args,
+              url: consoleURL,
+              line: msg.params?.stackTrace?.callFrames?.[0]?.lineNumber
+            });
+          } else if (msg.method === 'Target.detachedFromTarget') {
+            recordProtocolEvent(msg.method, {
+              reason: scrubDiagnosticText(msg.params?.reason || ''),
+              sessionId: msg.params?.sessionId,
+              targetSessionId: msg.params?.targetId
+            });
+            console.error(`[CDP] ${label}/${targetId} Target.detachedFromTarget`,
+              JSON.stringify(scrubDiagnosticText(msg.params?.reason || '')));
+          } else if (msg.method === 'Target.targetCreated' ||
+              msg.method === 'Target.targetInfoChanged' ||
+              msg.method === 'Target.targetDestroyed') {
+            const info = msg.params?.targetInfo;
+            let targetURL = '';
+            try {
+              const parsed = new URL(info?.url || 'about:blank');
+              targetURL = parsed.origin === 'null' ? parsed.href : parsed.origin + parsed.pathname;
+            } catch {}
+            recordProtocolEvent(msg.method, {
+              targetId: info?.targetId || msg.params?.targetId,
+              targetType: info?.type,
+              url: targetURL
+            });
+          } else if (msg.method === 'Inspector.targetCrashed') {
+            recordProtocolEvent(msg.method, msg.params || {});
+            console.error(`[CDP] ${label}/${targetId} Inspector.targetCrashed`);
+          } else if (msg.method === 'Page.frameNavigated') {
+            let frameURL = '';
+            try {
+              const parsed = new URL(msg.params?.frame?.url || 'about:blank');
+              frameURL = parsed.origin === 'null' ? parsed.href : parsed.origin + parsed.pathname;
+            } catch {}
+            recordProtocolEvent(msg.method, { url: frameURL, frameId: msg.params?.frame?.id });
+          } else if (msg.method === 'Page.lifecycleEvent') {
+            recordProtocolEvent(msg.method, { name: msg.params?.name, frameId: msg.params?.frameId });
+          } else {
+            const detail = msg.method.startsWith('Page.')
+              ? { frameId: msg.params?.frameId, name: msg.params?.name }
+              : msg.method.startsWith('Runtime.executionContext')
+                ? { executionContextId: msg.params?.context?.id || msg.params?.executionContextId }
+                : {};
+            recordProtocolEvent(msg.method, detail);
+          }
+        }
         if (msg.id && callbacks.has(msg.id)) {
           const cb = callbacks.get(msg.id);
           callbacks.delete(msg.id);
+          const command = pendingCommands.get(msg.id);
+          recordProtocolEvent('response', {
+            id: msg.id,
+            method: command?.method,
+            response: msg.error ? 'error' : 'success',
+            error: msg.error ? scrubDiagnosticText(msg.error.message) : undefined
+          });
+          pendingCommands.delete(msg.id);
           cb(msg.result, msg.error);
         }
       };
 
-      const send = (method, params = {}) => {
+      const send = (method, params = {}, timeoutMs = 15000) => {
         return new Promise((res, rej) => {
           const id = idCounter++;
+          const startedAt = Date.now();
+          pendingCommands.set(id, { method, startedAt });
+          recordProtocolEvent('request', {
+            id, method, pendingCallbacksBefore: callbacks.size + 1
+          });
           const timeout = setTimeout(() => {
             if (!callbacks.has(id)) return;
+            const pendingCallbacksBeforeTimeout = callbacks.size;
             callbacks.delete(id);
-            const detail = params && params.expression ? ` (${String(params.expression).replace(/\s+/g, ' ').slice(0, 80)})` : '';
-            rej(new Error(`CDP ${method} timed out after 15 seconds${detail}`));
-          }, 15000);
+            pendingCommands.delete(id);
+            const diagnostic = {
+              label,
+              targetId,
+              protocolSessionId: null,
+              connectionId: `${label}:${targetId}`,
+              wsUrl: wsUrl.replace(/ws:\/\/[^/]+/, 'ws://127.0.0.1:<port>'),
+              readyState: ws.readyState,
+              commandId: id,
+              method,
+              responseSeen: false,
+              errorSeen: false,
+              detachObserved: protocolEvents.some(event => event.name === 'Target.detachedFromTarget'),
+              pendingCallbacksBeforeTimeout,
+              pendingCallbacks: callbacks.size,
+              pendingCommands: Array.from(pendingCommands.entries()).map(([pendingId, pending]) => ({
+                id: pendingId,
+                method: pending.method,
+                elapsedMs: Date.now() - pending.startedAt
+              })),
+              protocolEvents: protocolEvents.slice(-20),
+              chrome: cdpBrowserDiagnostics
+            };
+            console.error('[CDP] timeout diagnostics:', JSON.stringify(diagnostic));
+            recordTelemetry('cdp', {
+              type: 'timeout',
+              label,
+              targetId,
+              protocolSessionId: null,
+              connectionId: `${label}:${targetId}`,
+              commandId: id,
+              method,
+              responseSeen: false,
+              errorSeen: false,
+              detachObserved: protocolEvents.some(event => event.name === 'Target.detachedFromTarget'),
+              pendingCallbacksBeforeTimeout,
+              pendingCallbacksAfterTimeout: callbacks.size,
+              pendingCommands: diagnostic.pendingCommands
+            });
+            fetch(`http://127.0.0.1:${CDP_PORT}/json/list`).then(async response => {
+              if (!response.ok) return;
+              const targets = await response.json();
+              const publisherTarget = targets.find(target => target.id === targetId);
+              console.error('[CDP] target snapshot:', JSON.stringify({
+                label,
+                targetId,
+                target: publisherTarget ? {
+                  id: publisherTarget.id,
+                  type: publisherTarget.type,
+                  title: publisherTarget.title,
+                  url: (() => {
+                    try {
+                      const parsed = new URL(publisherTarget.url);
+                      return parsed.origin + parsed.pathname;
+                    } catch { return ''; }
+                  })(),
+                  webSocketDebuggerUrl: publisherTarget.webSocketDebuggerUrl ? '<present>' : '<missing>'
+                } : null
+              }));
+              recordTelemetry('cdp', {
+                type: 'target-snapshot',
+                label,
+                targetId,
+                target: publisherTarget ? {
+                  id: publisherTarget.id,
+                  type: publisherTarget.type,
+                  title: publisherTarget.title,
+                  url: (() => {
+                    try {
+                      const parsed = new URL(publisherTarget.url);
+                      return parsed.origin + parsed.pathname;
+                    } catch { return ''; }
+                  })()
+                } : null
+              });
+            }).catch(error => console.error('[CDP] target snapshot failed:', error.message));
+            try {
+              const ps = execFileSync('ps', ['-axo', 'pid=,rss=,stat=,comm='], { encoding: 'utf8' });
+              const chromeLines = ps.split('\n').filter(line => /Chrome|chrome|Chromium/.test(line)).slice(0, 30);
+              console.error('[CDP] Chromium process snapshot:', JSON.stringify(chromeLines));
+              recordTelemetry('browser-process', { type: 'process-snapshot', processes: chromeLines });
+            } catch (error) {
+              console.error('[CDP] process snapshot failed:', error.message);
+            }
+            rej(new Error(`CDP ${method} timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
           callbacks.set(id, (result, err) => {
             clearTimeout(timeout);
             if (err) rej(err);
             else res(result);
           });
-          ws.send(JSON.stringify({ id, method, params }));
+          try {
+            ws.send(JSON.stringify({ id, method, params }));
+          } catch (error) {
+            callbacks.delete(id);
+            pendingCommands.delete(id);
+            clearTimeout(timeout);
+            rej(error);
+          }
         });
       };
 
-      const evalScript = async (expression) => {
-        try { await send('Page.bringToFront'); } catch {}
-        const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      const evalScript = async (expression, timeoutMs = 15000) => {
+        const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, timeoutMs);
         if (res.exceptionDetails) {
-          throw new Error(JSON.stringify(res.exceptionDetails));
+          throw new Error(scrubDiagnosticText(res.exceptionDetails.text || 'Runtime.evaluate exception'));
         }
         return res.result ? res.result.value : undefined;
       };
 
       ws.onclose = (ev) => {
+        const pending = Array.from(callbacks.keys());
+        recordProtocolEvent('websocketclose', {
+          code: ev.code,
+          reason: scrubDiagnosticText(ev.reason || 'none'),
+          pending,
+          pendingCallbacksBeforeClose: callbacks.size
+        });
+        console.error(`[CDP] ${label}/${targetId} websocket closed`,
+          JSON.stringify({ code: ev.code, reason: scrubDiagnosticText(ev.reason || 'none'), pending }));
         for (const [id, cb] of callbacks.entries()) {
           callbacks.delete(id);
+          pendingCommands.delete(id);
           cb(null, new Error(`CDP websocket closed (code=${ev.code} reason=${ev.reason || 'none'})`));
         }
       };
       ws.onopen = () => {
-        const session = {
+        recordProtocolEvent('websocketopen', { targetId, protocolSessionId: null });
+        session = {
           send,
           evalScript,
+          targetId,
+          label,
+          events: browserEvents,
+          protocolEvents,
+          waitForTelemetry: (predicate, description, timeoutMs = 30000) => {
+            for (const existing of browserEvents) {
+              if (predicate(existing)) return Promise.resolve(existing);
+            }
+            return new Promise((res, rej) => {
+              const waiter = { predicate, resolve: res, reject: rej, timer: null };
+              waiter.timer = setTimeout(() => {
+                telemetryWaiters.delete(waiter);
+                recordTelemetry('observation', {
+                  type: 'timeout',
+                  label,
+                  targetId,
+                  description,
+                  timeoutMs
+                });
+                res(null);
+              }, timeoutMs);
+              telemetryWaiters.add(waiter);
+            });
+          },
+          diagnostics: () => ({
+            label,
+            targetId,
+            protocolSessionId: null,
+            connectionId: `${label}:${targetId}`,
+            readyState: ws.readyState,
+            pendingCallbacks: callbacks.size,
+            pendingCommands: Array.from(pendingCommands.entries()).map(([id, command]) => ({
+              id,
+              method: command.method,
+              elapsedMs: Date.now() - command.startedAt
+            })),
+            protocolEvents: protocolEvents.slice(-50),
+            chrome: cdpBrowserDiagnostics
+          }),
           close: () => {
             sessions.delete(session);
             ws.close();
@@ -282,27 +1886,55 @@ async function main() {
         sessions.add(session);
         resolve(session);
       };
-      ws.onerror = () => reject(new Error('CDP websocket connection failed'));
+      ws.onerror = (event) => {
+        recordProtocolEvent('websocketerror', { type: event?.type || 'error' });
+        console.error(`[CDP] ${label}/${targetId} websocket error`);
+        if (!session) reject(new Error('CDP websocket connection failed'));
+      };
     });
   }
 
-  // Open Tab 1: Streamer 1
-  const t1 = await cdpFetch('/json/new?http://127.0.0.1:' + SERVER_PORT + '/examples/streamer.html', 'PUT');
-  const cdp1 = await createCDPSession(t1.webSocketDebuggerUrl);
+  const cdpVersion = await cdpFetch('/json/version');
+  recordTelemetry('browser-process', {
+    type: 'version',
+    browser: cdpVersion.Browser,
+    protocolVersion: cdpVersion['Protocol-Version'],
+    userAgent: cdpVersion['User-Agent']
+  });
+  const browserCDP = await createCDPSession(cdpVersion.webSocketDebuggerUrl, 'browser', 'browser-control');
+  await browserCDP.send('Target.setDiscoverTargets', { discover: true });
 
-  // Open Tab 2: Viewer
-  const t2 = await cdpFetch('/json/new?http://127.0.0.1:' + SERVER_PORT + '/examples/viewer.html', 'PUT');
-  const cdp2 = await createCDPSession(t2.webSocketDebuggerUrl);
+  const openInstrumentedTarget = async (name, label, urlOverride) => {
+    const target = await cdpFetch('/json/new?about:blank', 'PUT');
+    const cdp = await createCDPSession(target.webSocketDebuggerUrl, target.id, label);
+    await cdp.send('Runtime.enable');
+    await cdp.send('Page.enable');
+    await cdp.send('Inspector.enable');
+    await cdp.send('Page.setLifecycleEventsEnabled', { enabled: true });
+    await cdp.send('Runtime.addBinding', { name: telemetryBindingName });
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: browserTelemetrySource() });
+    const url = urlOverride || `${serverURI}/examples/${name}.html`;
+    await cdp.send('Page.navigate', { url });
+    recordTelemetry('target', { type: 'navigating', label, targetId: target.id, url });
+    const installed = await cdp.waitForTelemetry(
+      event => event.type === 'page.instrumented',
+      'document-start browser telemetry instrumentation',
+      10000
+    );
+    if (!installed) {
+      cdp.close();
+      throw new Error(`browser telemetry instrumentation did not start for ${label}`);
+    }
+    return { target, cdp };
+  };
 
-  // Open Tab 3: Streamer 2
-  const t3 = await cdpFetch('/json/new?http://127.0.0.1:' + SERVER_PORT + '/examples/streamer.html', 'PUT');
-  const cdp3 = await createCDPSession(t3.webSocketDebuggerUrl);
-  const t4 = await cdpFetch('/json/new?http://127.0.0.1:' + SERVER_PORT + '/examples/streamer.html', 'PUT');
-  const cdp4 = await createCDPSession(t4.webSocketDebuggerUrl);
-  const t5 = await cdpFetch('/json/new?http://127.0.0.1:' + SERVER_PORT + '/examples/viewer.html', 'PUT');
-  const cdp5 = await createCDPSession(t5.webSocketDebuggerUrl);
-  const t6 = await cdpFetch('/json/new?http://127.0.0.1:' + SERVER_PORT + '/examples/streamer.html', 'PUT');
-  const cdp6 = await createCDPSession(t6.webSocketDebuggerUrl);
+  // Open all pages from about:blank so the telemetry binding runs before application scripts.
+  const { cdp: cdp1 } = await openInstrumentedTarget('streamer', 'streamer-1');
+  const { cdp: cdp2 } = await openInstrumentedTarget('viewer', 'viewer-1');
+  const { cdp: cdp3 } = await openInstrumentedTarget('streamer', 'streamer-2');
+  const { cdp: cdp4 } = await openInstrumentedTarget('streamer', 'streamer-3');
+  const { cdp: cdp5 } = await openInstrumentedTarget('viewer', 'viewer-2');
+  const { cdp: cdp6 } = await openInstrumentedTarget('streamer', 'streamer-4');
 
   for (const [label, tabCdp] of [['streamer-1', cdp1], ['viewer-1', cdp2], ['streamer-2', cdp3], ['streamer-3', cdp4], ['viewer-2', cdp5], ['streamer-4', cdp6]]) {
     const deadline = Date.now() + 15000;
@@ -334,9 +1966,168 @@ async function main() {
     }
     return check();
   };
-  const openExample = async name => {
-    const target = await cdpFetch(`/json/new?${serverURI}/examples/${name}.html`, 'PUT');
-    const cdp = await createCDPSession(target.webSocketDebuggerUrl);
+  const waitForMediaReadiness = async (cdp, peerExpression, description, timeoutMs = 30000) => {
+    const samples = [];
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const counters = await cdp.evalScript(`(async () => {
+        const pc = ${peerExpression};
+        const stats = await pc.getStats();
+        let audio = null;
+        let video = null;
+        stats.forEach(report => {
+          if (report.type === 'outbound-rtp' && report.kind === 'audio') audio = report;
+          if (report.type === 'outbound-rtp' && report.kind === 'video') video = report;
+        });
+        return {
+          audioPackets: audio?.packetsSent || 0,
+          audioBytes: audio?.bytesSent || 0,
+          videoPackets: video?.packetsSent || 0,
+          videoBytes: video?.bytesSent || 0,
+          videoFramesEncoded: video?.framesEncoded || 0
+        };
+      })()`);
+      samples.push({
+        observedAtMs: Date.now(),
+        ...counters
+      });
+      if (samples.length >= 5) {
+        const recent = samples.slice(-5);
+        const increasing = recent.slice(1).every((sample, index) =>
+          sample.audioPackets > recent[index].audioPackets &&
+          sample.audioBytes > recent[index].audioBytes &&
+          sample.videoPackets > recent[index].videoPackets &&
+          sample.videoBytes > recent[index].videoBytes &&
+          sample.videoFramesEncoded > recent[index].videoFramesEncoded
+        );
+        if (counters.audioPackets >= 100 &&
+            counters.videoFramesEncoded >= 100 &&
+            increasing) {
+          recordTelemetry('media-readiness', {
+            type: 'pass',
+            description,
+            samples: recent
+          });
+          return { pass: true, samples, counters };
+        }
+      }
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    recordTelemetry('media-readiness', {
+      type: 'fail',
+      description,
+      samples
+    });
+    return { pass: false, samples, counters: samples.at(-1) || null };
+  };
+  const normalizedRTPDeltas = (baseline, finalSnapshot) => {
+    const counters = (snapshot, type, kind) =>
+      (snapshot?.stats || []).find(report =>
+        report.type === type && (!kind || report.kind === kind)) || {};
+    const result = {};
+    for (const kind of ['audio', 'video']) {
+      const base = counters(baseline, 'outbound-rtp', kind);
+      const final = counters(finalSnapshot, 'outbound-rtp', kind);
+      result[kind] = {
+        bytesSent: Math.max(0, (final.bytesSent || 0) - (base.bytesSent || 0)),
+        packetsSent: Math.max(0, (final.packetsSent || 0) - (base.packetsSent || 0)),
+        framesSent: Math.max(0, (final.framesSent || 0) - (base.framesSent || 0)),
+        framesEncoded: Math.max(0, (final.framesEncoded || 0) - (base.framesEncoded || 0)),
+        nackCount: Math.max(0, (final.nackCount || 0) - (base.nackCount || 0)),
+        pliCount: Math.max(0, (final.pliCount || 0) - (base.pliCount || 0)),
+        retransmittedPacketsSent: Math.max(0,
+          (final.retransmittedPacketsSent || 0) - (base.retransmittedPacketsSent || 0))
+      };
+    }
+    return result;
+  };
+  const waitForPageUntil = async (cdp, expression, description, timeoutMs = 15000) => {
+    const overallDeadline = Date.now() + timeoutMs;
+    while (Date.now() < overallDeadline) {
+      const remainingMs = Math.max(1000, overallDeadline - Date.now());
+      const probeMs = Math.min(8000, remainingMs);
+      const script = `(async () => {
+        const deadline = Date.now() + ${probeMs};
+        do {
+          let result = (${expression});
+          if (result && typeof result.then === 'function') result = await result;
+          if (result) return true;
+          await new Promise(resolve => setTimeout(resolve, 200));
+        } while (Date.now() < deadline);
+        return false;
+      })()`;
+      try {
+        if (await cdp.evalScript(script)) return true;
+      } catch (error) {
+        console.error(`[browser wait] ${description}: ${error.message}`);
+        return false;
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    console.warn(`Timed out waiting for ${description}`);
+    return false;
+  };
+  const waitForBrowserEvent = (cdp, predicate, description, timeoutMs = 30000) =>
+    cdp.waitForTelemetry(predicate, description, timeoutMs);
+  const heartbeatEvidence = (cdp, sinceMs = 0) => {
+    const heartbeats = cdp.events
+      .filter(event => event.type === 'page.heartbeat' && event.receivedAtMs >= sinceMs)
+      .map(event => event.receivedAtMs);
+    let maxGapMs = 0;
+    for (let index = 1; index < heartbeats.length; index++) {
+      maxGapMs = Math.max(maxGapMs, heartbeats[index] - heartbeats[index - 1]);
+    }
+    return {
+      heartbeatCount: heartbeats.length,
+      maxGapMs,
+      lastHeartbeatAtMs: heartbeats.at(-1) || null,
+      responsive: heartbeats.length >= 2 && maxGapMs < 4000
+    };
+  };
+  const probeCDPWithoutEvaluation = async (cdp, label) => {
+    const outcomes = await Promise.allSettled([
+      browserCDP.send('Browser.getVersion', {}, 5000),
+      browserCDP.send('Target.getTargets', {}, 5000),
+      cdp.send('Page.getFrameTree', {}, 5000)
+    ]);
+    const [versionResult, targetsResult, frameResult] = outcomes;
+    const result = {
+      label,
+      browserVersionResponsive: versionResult.status === 'fulfilled',
+      targetListResponsive: targetsResult.status === 'fulfilled',
+      pageFrameTreeResponsive: frameResult.status === 'fulfilled',
+      targetListed: targetsResult.status === 'fulfilled' &&
+        targetsResult.value.targetInfos.some(target => target.targetId === cdp.targetId),
+      errors: outcomes.map((outcome, index) => outcome.status === 'rejected'
+        ? { command: ['Browser.getVersion', 'Target.getTargets', 'Page.getFrameTree'][index],
+          message: scrubDiagnosticText(outcome.reason && outcome.reason.message || outcome.reason) }
+        : null).filter(Boolean)
+    };
+    recordTelemetry('cdp-independent-probe', { type: 'result', ...result });
+    return result;
+  };
+  const probePageRuntimeOnce = async (cdp, label) => {
+    try {
+      const response = await cdp.send('Runtime.evaluate', {
+        expression: '1 + 1',
+        awaitPromise: false,
+        returnByValue: true
+      }, 3000);
+      const result = {
+        label,
+        responsive: response.result?.value === 2,
+        value: response.result?.value
+      };
+      recordTelemetry('runtime-probe', { type: 'result', ...result });
+      return result;
+    } catch (error) {
+      const result = { label, responsive: false, error: scrubDiagnosticText(error.message || error) };
+      recordTelemetry('runtime-probe', { type: 'result', ...result });
+      return result;
+    }
+  };
+  const openExample = async (name, label = name, urlOverride) => {
+    const { target, cdp } = await openInstrumentedTarget(name, label, urlOverride);
     const ready = await waitUntil(
       async () => cdp.evalScript(`
         document.readyState === 'complete' &&
@@ -365,10 +2156,20 @@ async function main() {
       throw new Error(`create room ${room} failed: ${response.status} ${await response.text()}`);
     }
   };
-  const startPublisher = async (room, publisherID, ttl = '1h') => {
-    const page = await openExample('streamer');
+  const startPublisher = async (room, publisherID, ttl = '1h', syntheticVideo = false) => {
+    const syntheticURL = new URL('/examples/streamer.html', serverURI);
+    syntheticURL.searchParams.set('hamiT02SyntheticVideo', '1');
+    const page = await openExample(
+      'streamer',
+      `publisher:${room}/${publisherID}`,
+      syntheticVideo ? syntheticURL.href : undefined
+    );
     const token = await mintToken(room, 'publish', publisherID, ttl);
     await page.cdp.evalScript(`
+      window.__hamiT02RoleContext = {
+        role: 'publisher',
+        participantID: ${JSON.stringify(publisherID)}
+      };
       $('room').value = ${JSON.stringify(room)};
       $('token').value = ${JSON.stringify(token)};
       $('streamer-id').value = ${JSON.stringify(publisherID)};
@@ -386,33 +2187,394 @@ async function main() {
     }
     return { ...page, room, participantID: publisherID };
   };
-  const startViewer = async (room, viewerID, expectedPublishers, ttl = '1h') => {
-    const page = await openExample('viewer');
+  const startRecoveryPublisher = async (room, publisherID) => {
+    const publisher = await startPublisher(room, publisherID, '1h', true);
+    const mediaReadiness = await waitForMediaReadiness(
+      publisher.cdp,
+      'client.publishPC',
+      `${room}/${publisherID} synthetic publisher RTP readiness`,
+      30000
+    );
+    if (!mediaReadiness.pass) {
+      throw new Error(`${room}/${publisherID} synthetic publisher RTP readiness failed`);
+    }
+    return { ...publisher, mediaReadiness };
+  };
+  const startViewer = async (room, viewerID, expectedPublishers, ttl = '1h', requireMedia = true) => {
+    const page = await openExample('viewer', `viewer:${room}/${viewerID}`);
     const token = await mintToken(room, 'subscribe', viewerID, ttl);
     await page.cdp.evalScript(`
+      window.__hamiT02RoleContext = {
+        role: 'viewer',
+        participantID: ${JSON.stringify(viewerID)}
+      };
       $('room').value = ${JSON.stringify(room)};
       $('token').value = ${JSON.stringify(token)};
       $('viewer-id').value = ${JSON.stringify(viewerID)};
       $('display-name').value = ${JSON.stringify(viewerID)};
       $('btn-watch').click();
     `);
+    const readinessExpression = requireMedia
+      ? `
+          members.size === ${expectedPublishers} &&
+          Array.from(members.values()).every(member =>
+            member.videoEl.readyState >= 2 &&
+            member.videoEl.videoWidth > 0 &&
+            member.videoEl.srcObject instanceof MediaStream &&
+            member.videoEl.srcObject.getAudioTracks().length > 0
+          )
+        `
+      : `
+          members.size === ${expectedPublishers} &&
+          Array.from(members.values()).every(member => {
+            const peer = member.subClients?.[0]?.pc;
+            return peer && ['connected', 'completed'].includes(peer.iceConnectionState) &&
+              peer.getReceivers().some(receiver => receiver.track?.kind === 'audio') &&
+              peer.getReceivers().some(receiver => receiver.track?.kind === 'video');
+          })
+        `;
     const ready = await waitUntil(
-      async () => page.cdp.evalScript(`
-        members.size === ${expectedPublishers} &&
-        Array.from(members.values()).every(member =>
-          member.videoEl.readyState >= 2 &&
-          member.videoEl.videoWidth > 0 &&
-          member.videoEl.srcObject instanceof MediaStream &&
-          member.videoEl.srcObject.getAudioTracks().length > 0
-        )
-      `),
-      `${room}/${viewerID} receiving audio and video from ${expectedPublishers} publisher(s)`,
+      async () => page.cdp.evalScript(readinessExpression),
+      requireMedia
+        ? `${room}/${viewerID} receiving audio and video from ${expectedPublishers} publisher(s)`
+        : `${room}/${viewerID} viewer peer connected with audio/video receivers`,
       45000
     );
     if (!ready) {
-      throw new Error(`${room}/${viewerID} viewer failed: ${await page.cdp.evalScript(`$('status-bar').textContent`)}`);
+      let browserSnapshot = null;
+      let browserSnapshotError = null;
+      let serverSnapshot = null;
+      let serverSnapshotError = null;
+      try {
+        browserSnapshot = await page.cdp.evalScript(`(async () => {
+          const memberSnapshots = [];
+          for (const [publisherID, member] of members) {
+            const subClient = member.subClients?.[0];
+            const reports = [];
+            if (subClient?.pc) {
+              const stats = await subClient.pc.getStats();
+              stats.forEach(report => {
+                if (!['inbound-rtp', 'candidate-pair'].includes(report.type)) return;
+                reports.push({
+                  type: report.type,
+                  kind: report.kind || report.mediaType,
+                  state: report.state,
+                  packetsReceived: report.packetsReceived,
+                  bytesReceived: report.bytesReceived,
+                  framesReceived: report.framesReceived,
+                  framesDecoded: report.framesDecoded,
+                  framesDropped: report.framesDropped
+                });
+              });
+            }
+            memberSnapshots.push({
+              publisherID,
+              status: member.statusEl?.textContent,
+              statusTitle: member.statusEl?.title,
+              video: member.videoEl ? {
+                readyState: member.videoEl.readyState,
+                paused: member.videoEl.paused,
+                currentTime: member.videoEl.currentTime,
+                videoWidth: member.videoEl.videoWidth,
+                videoHeight: member.videoEl.videoHeight,
+                tracks: member.videoEl.srcObject instanceof MediaStream
+                  ? member.videoEl.srcObject.getTracks().map(track => ({
+                    id: track.id,
+                    kind: track.kind,
+                    readyState: track.readyState,
+                    muted: track.muted
+                  }))
+                  : []
+              } : null,
+              peer: subClient?.pc ? {
+                connectionState: subClient.pc.connectionState,
+                iceConnectionState: subClient.pc.iceConnectionState,
+                signalingState: subClient.pc.signalingState
+              } : null,
+              reports
+            });
+          }
+          return memberSnapshots;
+        })()`);
+      } catch (error) {
+        browserSnapshotError = scrubDiagnosticText(error && error.message || error);
+      }
+      try {
+        serverSnapshot = projectServerStats(await getServerStats());
+      } catch (error) {
+        serverSnapshotError = scrubDiagnosticText(error && error.message || error);
+      }
+      const status = await page.cdp.evalScript(`$('status-bar').textContent`);
+      recordTelemetry('viewer-startup-failure', {
+        room,
+        viewerID,
+        status,
+        browserSnapshot,
+        browserSnapshotError,
+        serverSnapshot,
+        serverSnapshotError
+      });
+      throw new Error(`${room}/${viewerID} viewer failed: ${status}; startup evidence: ${
+        JSON.stringify({ browserSnapshot, browserSnapshotError, serverSnapshot, serverSnapshotError })
+      }`);
     }
     return { ...page, room, participantID: viewerID };
+  };
+  const readViewerMediaCounters = async (viewer, publisherID, peerId = null) => viewer.cdp.evalScript(`(async () => {
+    const pc = ${peerId
+      ? `window.__hamiT02PeerConnections.get(${JSON.stringify(peerId)})`
+      : `members.get(${JSON.stringify(publisherID)})?.subClients?.[0]?.pc`};
+    if (!pc) return null;
+    const counters = {
+      audioPacketsReceived: 0,
+      audioBytesReceived: 0,
+      videoPacketsReceived: 0,
+      videoBytesReceived: 0,
+      videoFramesDecoded: 0
+    };
+    const stats = await pc.getStats();
+    stats.forEach(report => {
+      if (report.type !== 'inbound-rtp' || report.isRemote) return;
+      const kind = report.kind || report.mediaType;
+      if (kind === 'audio') {
+        counters.audioPacketsReceived += report.packetsReceived || 0;
+        counters.audioBytesReceived += report.bytesReceived || 0;
+      } else if (kind === 'video') {
+        counters.videoPacketsReceived += report.packetsReceived || 0;
+        counters.videoBytesReceived += report.bytesReceived || 0;
+        counters.videoFramesDecoded += report.framesDecoded || 0;
+      }
+    });
+    return counters;
+  })()`);
+  const readPublisherMediaCounters = async publisher => publisher.cdp.evalScript(`(async () => {
+    const stats = await client.publishPC.getStats();
+    const counters = {
+      audioPacketsSent: 0,
+      audioBytesSent: 0,
+      videoPacketsSent: 0,
+      videoBytesSent: 0,
+      videoFramesEncoded: 0
+    };
+    stats.forEach(report => {
+      if (report.type !== 'outbound-rtp' || report.isRemote) return;
+      const kind = report.kind || report.mediaType;
+      if (kind === 'audio') {
+        counters.audioPacketsSent += report.packetsSent || 0;
+        counters.audioBytesSent += report.bytesSent || 0;
+      } else if (kind === 'video') {
+        counters.videoPacketsSent += report.packetsSent || 0;
+        counters.videoBytesSent += report.bytesSent || 0;
+        counters.videoFramesEncoded += report.framesEncoded || 0;
+      }
+    });
+    return counters;
+  })()`);
+  const verifyRecoveryBaseline = async ({ label, publisher, viewer, publisherID, serverEvidence }) => {
+    const initialStats = await getServerStats();
+    const viewerIdentity = await viewer.cdp.evalScript(`(() => {
+      const client = members.get(${JSON.stringify(publisherID)})?.subClients?.[0];
+      return client ? {
+        viewerID: client.viewerID,
+        subscriberID: client.subscriberID,
+        trackKinds: client._subscriptionTracks.map(track => track.kind).sort()
+      } : null;
+    })()`);
+    if (!viewerIdentity?.subscriberID) {
+      throw new Error(`${label} viewer subscriber identity unavailable`);
+    }
+    const publisherMediaBefore = await readPublisherMediaCounters(publisher);
+    const syntheticFrameCountBefore = await publisher.cdp.evalScript(
+      'window.__hamiT02SyntheticMedia?.frameCount ?? 0'
+    );
+    const videoForwardingBefore = await getSubscriberForwardingStats(
+      viewer.room,
+      viewerIdentity.subscriberID
+    );
+    const viewerMediaBefore = await readViewerMediaCounters(viewer, publisherID);
+    const initialViewerFrameCount = viewer.cdp.events
+      .filter(event => event.type === 'video.frame')
+      .reduce((maximum, event) => Math.max(maximum, event.frameCount || 0), 0);
+    const decodedFrameEvent = await waitForBrowserEvent(viewer.cdp, event =>
+      event.type === 'video.frame' && event.frameCount >= 30,
+    `${label} baseline decoded video frames`, 20000);
+    let viewerMediaAfter = null;
+    const audioPacketsIncreasing = await waitUntil(async () => {
+      viewerMediaAfter = await readViewerMediaCounters(viewer, publisherID);
+      return viewerMediaBefore && viewerMediaAfter &&
+        viewerMediaAfter.audioPacketsReceived > viewerMediaBefore.audioPacketsReceived;
+    }, `${label} baseline audio packet progress`, 10000);
+    const serverCountersIncreasing = await waitUntil(() => {
+      const samples = serverEvidence.samples;
+      if (samples.length < 2) return false;
+      const first = samples[0].stats;
+      const latest = samples.at(-1).stats;
+      return latest.rtp_ingress_packets > first.rtp_ingress_packets &&
+        latest.rtp_forwarded_packets > first.rtp_forwarded_packets;
+    }, `${label} baseline server RTP ingress and forwarding`, 10000);
+    const videoForwardingAfter = await getSubscriberForwardingStats(
+      viewer.room,
+      viewerIdentity.subscriberID
+    );
+    const publisherMediaAfter = await readPublisherMediaCounters(publisher);
+    const syntheticFrameCountAfter = await publisher.cdp.evalScript(
+      'window.__hamiT02SyntheticMedia?.frameCount ?? 0'
+    );
+    const publisherIdentity = await publisher.cdp.evalScript(`({
+      state: client.getState(),
+      publisherID: client.publisherID,
+      trackKinds: client._localStream.getTracks().map(track => track.kind).sort(),
+      trackIDsByKind: Object.fromEntries(
+        client._localStream.getTracks().map(track => [track.kind, track.id])
+      )
+    })`);
+    const serverSamples = serverEvidence.samples.slice();
+    const endpointCountsCorrect = initialStats.publishers === 1 &&
+      initialStats.subscribers === 1 && initialStats.tracks === 2 &&
+      initialStats.subscriptions === 2 && serverSamples.length >= 2 &&
+      serverSamples.every(sample => sample.stats.publishers === 1 &&
+        sample.stats.subscribers === 1 && sample.stats.tracks === 2 &&
+        sample.stats.subscriptions === 2);
+    const syntheticMediaStarted = publisher.cdp.events.some(event =>
+      event.type === 'synthetic-media.started' &&
+      event.videoWidth === 1280 && event.videoHeight === 720 &&
+      event.audioTrackCount === 1
+    );
+    const decodedMediaReady = Boolean(decodedFrameEvent && viewerMediaBefore &&
+      viewerMediaAfter &&
+      viewerMediaAfter.audioPacketsReceived > viewerMediaBefore.audioPacketsReceived &&
+      viewerMediaAfter.videoPacketsReceived > viewerMediaBefore.videoPacketsReceived &&
+      viewerMediaAfter.videoFramesDecoded > viewerMediaBefore.videoFramesDecoded);
+    const videoForwardingIncreasing = videoForwardingBefore.track_id ===
+        publisherIdentity.trackIDsByKind.video &&
+      videoForwardingAfter.track_id === videoForwardingBefore.track_id &&
+      videoForwardingAfter.source_packets_read > videoForwardingBefore.source_packets_read &&
+      videoForwardingAfter.write_succeeded > videoForwardingBefore.write_succeeded;
+    const publisherVideoProgress = publisherMediaAfter.videoPacketsSent >
+        publisherMediaBefore.videoPacketsSent &&
+      publisherMediaAfter.videoBytesSent > publisherMediaBefore.videoBytesSent &&
+      publisherMediaAfter.videoFramesEncoded > publisherMediaBefore.videoFramesEncoded;
+    const syntheticSourceProgress = syntheticFrameCountAfter > syntheticFrameCountBefore;
+    const identitiesStable = publisherIdentity.publisherID === publisherID &&
+      publisherIdentity.state === 'live' &&
+      JSON.stringify(publisherIdentity.trackKinds) === JSON.stringify(['audio', 'video']) &&
+      Boolean(viewerIdentity?.viewerID && viewerIdentity?.subscriberID);
+    const baseline = {
+      label,
+      pass: syntheticMediaStarted && endpointCountsCorrect &&
+        serverCountersIncreasing && audioPacketsIncreasing &&
+        videoForwardingIncreasing && publisherVideoProgress &&
+        syntheticSourceProgress && decodedMediaReady && identitiesStable,
+      impairmentApplied: false,
+      syntheticMediaStarted,
+      publisherMediaReadiness: publisher.mediaReadiness || null,
+      endpointCountsCorrect,
+      serverCountersIncreasing,
+      audioPacketsIncreasing,
+      videoForwardingIncreasing,
+      publisherVideoProgress,
+      syntheticSourceProgress,
+      decodedMediaReady,
+      identitiesStable,
+      initialStats: projectServerStats(initialStats),
+      serverSamples,
+      videoForwardingBefore,
+      videoForwardingAfter,
+      publisherMediaBefore,
+      publisherMediaAfter,
+      syntheticFrameCountBefore,
+      syntheticFrameCountAfter,
+      initialViewerFrameCount,
+      decodedFrameEvent,
+      viewerMediaBefore,
+      viewerMediaAfter,
+      publisherIdentity,
+      viewerIdentity
+    };
+    recordTelemetry('recovery-baseline', baseline);
+    return baseline;
+  };
+  const openDirectPublisher = async (participantID, token, syntheticVideo = false) => {
+    const syntheticURL = new URL('/examples/streamer.html', serverURI);
+    syntheticURL.searchParams.set('hamiT02SyntheticVideo', '1');
+    const page = await openExample(
+      'streamer',
+      `direct-publisher:${participantID}`,
+      syntheticVideo ? syntheticURL.href : undefined
+    );
+    await page.cdp.evalScript(`(() => {
+      window.__hamiT02RoleContext = {
+        role: 'direct-webrtc-publisher',
+        participantID: ${JSON.stringify(participantID)}
+      };
+      window.__hamiT02StartDirectPublisher = async configuration => {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }
+        });
+        window.__hamiT02DirectStream = stream;
+        $('preview').srcObject = stream;
+        await $('preview').play().catch(() => {});
+        const peer = new RTCPeerConnection({ iceServers: [] });
+        window.__hamiT02DirectPeer = peer;
+        for (const track of stream.getTracks()) {
+          const transceiver = peer.addTransceiver(track, { direction: 'sendonly' });
+          if (track.kind === 'video' && transceiver.setCodecPreferences &&
+              RTCRtpSender.getCapabilities) {
+            const capabilities = RTCRtpSender.getCapabilities('video');
+            const h264 = capabilities?.codecs?.filter(codec =>
+              codec.mimeType === 'video/H264' &&
+              codec.sdpFmtpLine?.includes('profile-level-id=42001f')
+            ) || [];
+            if (h264.length) transceiver.setCodecPreferences(h264);
+          }
+        }
+        const offer = await peer.createOffer();
+        await peer.setLocalDescription(offer);
+        await new Promise((resolve, reject) => {
+          if (peer.iceGatheringState === 'complete') return resolve();
+          const timeout = setTimeout(() => reject(new Error('ICE gathering timed out')), 8000);
+          peer.addEventListener('icegatheringstatechange', () => {
+            if (peer.iceGatheringState !== 'complete') return;
+            clearTimeout(timeout);
+            resolve();
+          });
+        });
+        const response = await fetch(configuration.serverURL + '/publisher', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            room_id: configuration.room,
+            publisher_id: configuration.participantID,
+            offer: peer.localDescription.sdp,
+            token: configuration.token,
+            display_name: configuration.participantID
+          })
+        });
+        if (!response.ok) throw new Error('publisher signaling failed: ' + response.status);
+        const answer = await response.json();
+        if (!answer.answer) throw new Error('publisher answer is missing');
+        await peer.setRemoteDescription({ type: 'answer', sdp: answer.answer });
+        const peerId = Array.from(window.__hamiT02PeerConnections.entries())
+          .find(([, candidate]) => candidate === peer)?.[0] || null;
+        return {
+          peerId,
+          connectionState: peer.connectionState,
+          iceConnectionState: peer.iceConnectionState,
+          signalingState: peer.signalingState,
+          trackIDs: stream.getTracks().map(track => track.id)
+        };
+      };
+      return true;
+    })()`);
+    const directRoom = externalServerURI ? 'default' : 'demo';
+    const connection = await page.cdp.evalScript(`window.__hamiT02StartDirectPublisher(${JSON.stringify({
+      serverURL: serverURI,
+      room: directRoom,
+      participantID,
+      token
+    })})`);
+    return { ...page, participantID, room: externalServerURI ? 'default' : 'demo', connection };
   };
   const leavePage = async page => {
     await page.cdp.evalScript(`$('btn-leave').click()`);
@@ -656,17 +2818,275 @@ async function main() {
     return phase;
   };
 
+  if (nativeCloseProbe) {
+    if (!['hami-healthy', 'hami-failed-terminal', 'direct-healthy', 'direct-failed-terminal'].includes(nativeCloseCase)) {
+      throw new Error(`unsupported HAMI_E2E_NATIVE_CLOSE_CASE=${nativeCloseCase}`);
+    }
+    console.log(`--- Testing native RTCPeerConnection.close() reproduction: ${nativeCloseCase} ---`);
+
+    let publisher = null;
+    let directPublisher = null;
+    let peerId = null;
+    let closeStartedAt = null;
+    let closeAction = null;
+    let selectedCandidate = null;
+    let impairmentControlURL = process.env.HAMI_E2E_UDP_IMPAIRMENT_CONTROL_URL || '';
+    let peerFaultStartedAt = null;
+    let peerStateBeforeClose = null;
+    let baselineSnapshot = null;
+    let failureSnapshot = null;
+    let closeSnapshot = null;
+    let impairmentToFailureMs = null;
+    let failureToCloseMs = null;
+    let failedEvent = null;
+    let mediaReadiness = null;
+    const serverEvidence = startServerEvidenceSampler(`native-close-${nativeCloseCase}`);
+
+    if (nativeCloseCase === 'hami-healthy' || nativeCloseCase === 'hami-failed-terminal') {
+      const participantID = `t02-native-${nativeCloseCase}`;
+      publisher = await startPublisher(
+        externalServerURI ? 'default' : 'demo',
+        participantID,
+        '1h',
+        true
+      );
+      await publisher.cdp.evalScript(`(() => {
+        client.autoReconnect = false;
+        window.__hamiT02RoleContext = {
+          role: 'publisher',
+          participantID: client.publisherID
+        };
+        return true;
+      })()`);
+      peerId = publisher.cdp.events.filter(event => event.type === 'pc.created').at(-1)?.peerId;
+      peerStateBeforeClose = await publisher.cdp.evalScript(`({
+        connectionState: client.publishPC.connectionState,
+        iceConnectionState: client.publishPC.iceConnectionState,
+        signalingState: client.publishPC.signalingState
+      })`);
+    } else {
+      const participantID = `t02-native-${nativeCloseCase}`;
+      const token = await mintToken(externalServerURI ? 'default' : 'demo', 'publish', participantID);
+      directPublisher = await openDirectPublisher(participantID, token, true);
+      const directConnected = await waitUntil(async () => {
+        const state = await directPublisher.cdp.evalScript(`({
+          connectionState: window.__hamiT02DirectPeer.connectionState,
+          iceConnectionState: window.__hamiT02DirectPeer.iceConnectionState
+        })`);
+        return ['connected', 'completed'].includes(state.iceConnectionState);
+      }, 'direct publisher ICE connection', 15000);
+      if (!directConnected) throw new Error('direct publisher ICE connection did not stabilize');
+      peerId = directPublisher.connection.peerId;
+      peerStateBeforeClose = await directPublisher.cdp.evalScript(`({
+        connectionState: window.__hamiT02DirectPeer.connectionState,
+        iceConnectionState: window.__hamiT02DirectPeer.iceConnectionState,
+        signalingState: window.__hamiT02DirectPeer.signalingState
+      })`);
+    }
+
+    if (nativeCloseCase.endsWith('failed-terminal')) {
+      if (!impairmentControlURL) {
+        throw new Error('HAMI_E2E_UDP_IMPAIRMENT_CONTROL_URL is required for failed-terminal native close');
+      }
+      const setImpairment = async (ufrag, enabled) => {
+        const response = await fetch(impairmentControlURL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(ufrag ? { ice_ufrag: ufrag, enabled } : { enabled })
+        });
+        const body = await response.json();
+        if (!response.ok) throw new Error(`UDP impairment control failed: HTTP ${response.status}`);
+        return body;
+      };
+
+      const page = publisher?.cdp || directPublisher?.cdp;
+      const peerExpression = publisher
+        ? `client.publishPC`
+        : `window.__hamiT02DirectPeer`;
+      const peerUfrag = await getPeerRemoteAnswerUfrag(page, peerExpression, peerId);
+      const selectedFound = await waitUntil(async () => {
+        selectedCandidate = await page.evalScript(`(async () => {
+          const pc = ${peerExpression};
+          const stats = await pc.getStats();
+          let pair = null;
+          stats.forEach(report => {
+            if (report.type === 'candidate-pair' &&
+                report.state === 'succeeded' &&
+                (report.nominated || report.selected)) pair = report;
+          });
+          if (!pair) return null;
+          const local = stats.get(pair.localCandidateId);
+          return local && local.address && local.port
+            ? { address: local.address, port: local.port }
+            : null;
+        })()`);
+        return selectedCandidate !== null;
+      }, 'selected ICE candidate for native close failed-peer case', 15000);
+      if (!selectedFound || !selectedCandidate) throw new Error('selected ICE candidate unavailable');
+
+      mediaReadiness = await waitForMediaReadiness(
+        page,
+        peerExpression,
+        `native-close-${nativeCloseCase}-media-readiness`,
+        30000
+      );
+      if (!mediaReadiness.pass) {
+        throw new Error(`media readiness gate failed: ${JSON.stringify(mediaReadiness.counters)}`);
+      }
+      baselineSnapshot = await page.evalScript(
+        `window.__hamiT02CapturePeerSnapshot(${JSON.stringify(peerId)}, 'baseline')`
+      );
+      if (!baselineSnapshot.negotiatedCodecs ||
+          !baselineSnapshot.transceivers ||
+          baselineSnapshot.transceiverCount !== 2 ||
+          baselineSnapshot.senderCount !== 2) {
+        throw new Error('baseline codec/transceiver equivalence properties unavailable');
+      }
+
+      peerFaultStartedAt = Date.now();
+      await setImpairment(peerUfrag, true);
+      failedEvent = await waitForBrowserEvent(
+        page,
+        event => event.type === 'pc.state' &&
+          event.peerId === peerId &&
+          ['disconnected', 'failed'].includes(event.iceConnectionState) &&
+          event.receivedAtMs >= peerFaultStartedAt,
+        'failed publisher/native-close peer ICE interruption',
+        60000
+      );
+      if (failedEvent) {
+        impairmentToFailureMs = failedEvent.receivedAtMs - peerFaultStartedAt;
+      }
+      peerStateBeforeClose = await page.evalScript(`(() => {
+        const pc = ${peerExpression};
+        return {
+          connectionState: pc.connectionState,
+          iceConnectionState: pc.iceConnectionState,
+          signalingState: pc.signalingState
+        };
+      })()`);
+      failureSnapshot = await page.evalScript(
+        `window.__hamiT02CapturePeerSnapshot(${JSON.stringify(peerId)}, 'failure')`
+      );
+      if (!Number.isInteger(nativeCloseFaultDelayMS) ||
+          nativeCloseFaultDelayMS < 0 ||
+          nativeCloseFaultDelayMS > 30000) {
+        throw new Error('HAMI_E2E_NATIVE_CLOSE_FAULT_DELAY_MS must be an integer from 0 through 30000');
+      }
+      await new Promise(resolve => setTimeout(resolve, nativeCloseFaultDelayMS));
+      if (!failedEvent) throw new Error('peer did not enter disconnected or failed state');
+      closeSnapshot = await page.evalScript(
+        `window.__hamiT02CapturePeerSnapshot(${JSON.stringify(peerId)}, 'immediate-before-close')`
+      );
+    }
+
+    const closePage = publisher?.cdp || directPublisher?.cdp;
+    closeStartedAt = Date.now();
+    if (nativeCloseCase.endsWith('failed-terminal') && failedEvent) {
+      failureToCloseMs = closeStartedAt - failedEvent.receivedAtMs;
+    }
+    closeAction = await Promise.allSettled([
+      closePage.evalScript(`window.__hamiT02DirectNativeClose(${JSON.stringify(peerId)})`, 5000)
+    ]);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    const heartbeat = heartbeatEvidence(closePage, closeStartedAt);
+    const pageRuntime = await probePageRuntimeOnce(closePage, `native-close-${nativeCloseCase}`);
+    const independentCDP = await probeCDPWithoutEvaluation(closePage, `native-close-${nativeCloseCase}`);
+    const closeEvent = closePage.events.find(event =>
+      event.type === 'pc.close.completed' &&
+      event.peerId === peerId &&
+      event.receivedAtMs >= closeStartedAt
+    ) || null;
+    const closeStartedEvent = closePage.events.find(event =>
+      event.type === 'pc.close.started' &&
+      event.peerId === peerId &&
+      event.receivedAtMs >= closeStartedAt
+    ) || null;
+    const closeErrorEvent = closePage.events.find(event =>
+      event.type === 'pc.close.error' &&
+      event.peerId === peerId &&
+      event.receivedAtMs >= closeStartedAt
+    ) || null;
+    const peerClosed = await closePage.evalScript(publisher
+      ? `client.publishPC.connectionState === 'closed'`
+      : `window.__hamiT02DirectPeer.connectionState === 'closed'`);
+
+    if (nativeCloseCase.endsWith('failed-terminal') && impairmentControlURL) {
+      try {
+        await fetch(impairmentControlURL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: false })
+        });
+      } catch {}
+    }
+
+    if (publisher) {
+      await publisher.cdp.evalScript(`client.autoReconnect = false`);
+      await publisher.cdp.evalScript(`client.leave()`);
+    } else if (directPublisher) {
+      await directPublisher.cdp.evalScript(`(() => {
+        const pc = window.__hamiT02DirectPeer;
+        if (pc && pc.connectionState !== 'closed') Reflect.apply(
+          Object.getOwnPropertyDescriptor(RTCPeerConnection.prototype, 'close').value,
+          pc,
+          []
+        );
+        window.__hamiT02DirectStream?.getTracks().forEach(track => track.stop());
+        return true;
+      })()`);
+    }
+    await serverEvidence.stop();
+
+    testResults.NativeCloseProbe = {
+      pass: Boolean(closeStartedEvent && closeEvent && !closeErrorEvent &&
+        heartbeat.heartbeatCount >= 1 && pageRuntime.responsive &&
+        independentCDP.pageFrameTreeResponsive && peerClosed),
+      case: nativeCloseCase,
+      peerId,
+      peerStateBeforeClose,
+      closeStartedEvent,
+      closeCompletedEvent: closeEvent,
+      closeErrorEvent,
+      nativeCloseReturned: closeAction.every(action => action.status === 'fulfilled'),
+      peerClosed,
+      heartbeat,
+      pageRuntime,
+      independentCDP,
+      selectedCandidate,
+      peerFaultStartedAt,
+      impairmentToFailureMs,
+      failureToCloseMs,
+      baselineSnapshot,
+      failureSnapshot,
+      closeSnapshot,
+      normalizedRTPDeltas: {
+        failure: normalizedRTPDeltas(baselineSnapshot, failureSnapshot),
+        close: normalizedRTPDeltas(baselineSnapshot, closeSnapshot)
+      },
+      mediaReadiness,
+      serverEvidenceSamples: serverEvidence.samples
+    };
+    await saveResults();
+    console.log(`Native close probe result (${nativeCloseCase}):`,
+      testResults.NativeCloseProbe.pass ? 'PASS' : 'FAIL');
+    console.log(JSON.stringify(testResults.NativeCloseProbe, null, 2));
+    console.log('Saved browser results to:', resultsPath);
+    console.log('Saved browser telemetry to:', telemetryPath);
+    cleanup();
+    process.exitCode = testResults.NativeCloseProbe.pass ? 0 : 1;
+    return;
+  }
+
   if (serverRestartOnly) {
     if (externalServerURI) {
       throw new Error('HAMI_E2E_SERVER_URL must not be set for the server restart scenario');
     }
     console.log('--- Testing T02: browser recovery after server process restart ---');
-    const publisher = await startPublisher('demo', 't02-server-restart-publisher');
-    const viewer = await startViewer('demo', 't02-server-restart-viewer', 1);
+    const publisher = await startRecoveryPublisher('demo', 't02-server-restart-publisher');
+    const viewer = await startViewer('demo', 't02-server-restart-viewer', 1, '1h', false);
     await publisher.cdp.evalScript(`(() => {
       client.autoReconnect = true;
-      window.__t02ServerRestartPageToken = crypto.randomUUID();
-      window.__t02ServerRestartPublisherPC = client.publishPC;
       return true;
     })()`);
     await viewer.cdp.evalScript(`(() => {
@@ -675,10 +3095,25 @@ async function main() {
       client.autoReconnect = true;
       subClient.autoReconnect = true;
       window.__t02ServerRestartViewerClient = subClient;
-      window.__t02ServerRestartViewerPC = subClient.pc;
-      window.__t02ServerRestartPageToken = crypto.randomUUID();
       return true;
     })()`);
+    const serverEvidence = startServerEvidenceSampler('server-restart');
+    const recoveryBaseline = await verifyRecoveryBaseline({
+      label: 'server-restart',
+      publisher,
+      viewer,
+      publisherID: 't02-server-restart-publisher',
+      serverEvidence
+    });
+    if (!recoveryBaseline.pass) {
+      await serverEvidence.stop();
+      testResults.T02ServerRestart = {
+        pass: false,
+        recoveryBaseline,
+        impairmentApplied: false
+      };
+      throw new Error('server-restart recovery baseline gate failed before restart');
+    }
     const initialPublisherIdentity = await publisher.cdp.evalScript(`({
       publisherID: client.publisherID,
       tokenSubject: window.inspectHamiToken(client.token)?.sub,
@@ -689,122 +3124,173 @@ async function main() {
       subscriberID: window.__t02ServerRestartViewerClient.subscriberID,
       tokenSubject: window.inspectHamiToken(window.__t02ServerRestartViewerClient.token)?.sub
     })`);
-    const initialViewerFrames = await viewer.cdp.evalScript(`(async () => {
-      const stats = await window.__t02ServerRestartViewerClient.pc.getStats();
-      let framesDecoded = 0;
-      stats.forEach(report => {
-        if (report.type === 'inbound-rtp' && report.kind === 'video') {
-          framesDecoded = report.framesDecoded || 0;
-        }
-      });
-      return framesDecoded;
-    })()`);
-    const publisherPageToken = await publisher.cdp.evalScript(`window.__t02ServerRestartPageToken`);
-    const viewerPageToken = await viewer.cdp.evalScript(`window.__t02ServerRestartPageToken`);
-
+    const publisherPeerBefore = publisher.cdp.events.filter(event => event.type === 'pc.created').at(-1)?.peerId;
+    const viewerPeerBefore = viewer.cdp.events.filter(event => event.type === 'pc.created').at(-1)?.peerId;
+    const initialViewerFrames = viewer.cdp.events
+      .filter(event => event.type === 'video.frame')
+      .reduce((maximum, event) => Math.max(maximum, event.frameCount || 0), 0);
+    const publisherNavigationCount = publisher.cdp.protocolEvents
+      .filter(event => event.name === 'Page.frameNavigated').length;
+    const viewerNavigationCount = viewer.cdp.protocolEvents
+      .filter(event => event.name === 'Page.frameNavigated').length;
+    const initialViewerMedia = await readViewerMediaCounters(viewer, 't02-server-restart-publisher');
+    const faultStartedAt = Date.now();
     await stopServeProcess();
     startServeProcess();
     if (!await waitForServerReady()) {
       throw new Error('restarted serve mode did not become ready on loopback');
     }
-
-    const publisherRejoined = await waitUntil(
-      async () => publisher.cdp.evalScript(`(
-        client.publishPC &&
-        client.publishPC !== window.__t02ServerRestartPublisherPC &&
-        ['connected', 'completed'].includes(client.publishPC.iceConnectionState)
-      )`),
-      'publisher to rejoin after server process restart',
-      45000
-    );
-    const viewerReattached = publisherRejoined && await waitUntil(
-      async () => viewer.cdp.evalScript(`(() => {
-        const subClient = members.get('t02-server-restart-publisher')?.subClients?.[0];
-        return subClient?.pc &&
-          subClient.pc !== window.__t02ServerRestartViewerPC &&
-          ['connected', 'completed'].includes(subClient.pc.iceConnectionState);
-      })()`),
-      'viewer to reattach after server process restart',
-      45000
-    );
-    const viewerMediaRecovered = viewerReattached && await waitUntil(
-      async () => viewer.cdp.evalScript(`(async () => {
-        const subClient = members.get('t02-server-restart-publisher')?.subClients?.[0];
-        const video = members.get('t02-server-restart-publisher')?.videoEl;
-        if (!subClient?.pc || !video) return false;
-        const stats = await subClient.pc.getStats();
-        let framesDecoded = 0;
-        stats.forEach(report => {
-          if (report.type === 'inbound-rtp' && report.kind === 'video') {
-            framesDecoded = report.framesDecoded || 0;
-          }
-        });
-        return framesDecoded > ${initialViewerFrames} &&
-          video.readyState >= 2 &&
-          video.videoWidth > 0;
-      })()`),
-      'viewer media to recover after server process restart',
-      30000
-    );
-    const endpointsStable = viewerMediaRecovered && await waitUntil(async () => {
-      const stats = await getServerStats();
-      return stats.publishers === 1 && stats.subscribers === 1;
-    }, 'one publisher and viewer endpoint after server restart', 15000);
+    const independentCDP = {
+      publisher: await probeCDPWithoutEvaluation(publisher.cdp, 'server-restart-publisher'),
+      viewer: await probeCDPWithoutEvaluation(viewer.cdp, 'server-restart-viewer')
+    };
+    const publisherPeerCreated = publisherPeerBefore
+      ? await waitForBrowserEvent(publisher.cdp, event =>
+        event.type === 'pc.created' && event.peerId !== publisherPeerBefore &&
+        event.receivedAtMs >= faultStartedAt, 'replacement publisher PeerConnection', 45000)
+      : null;
+    const publisherConnectedEvent = publisherPeerCreated
+      ? await waitForBrowserEvent(publisher.cdp, event =>
+        event.type === 'pc.state' && event.peerId === publisherPeerCreated.peerId &&
+        ['connected', 'completed'].includes(event.iceConnectionState),
+      'replacement publisher ICE connection', 30000)
+      : null;
+    const viewerPeerCreated = viewerPeerBefore
+      ? await waitForBrowserEvent(viewer.cdp, event =>
+        event.type === 'pc.created' && event.peerId !== viewerPeerBefore &&
+        event.receivedAtMs >= faultStartedAt, 'replacement viewer PeerConnection', 45000)
+      : null;
+    const viewerConnectedEvent = viewerPeerCreated
+      ? await waitForBrowserEvent(viewer.cdp, event =>
+        event.type === 'pc.state' && event.peerId === viewerPeerCreated.peerId &&
+        ['connected', 'completed'].includes(event.iceConnectionState),
+      'replacement viewer ICE connection', 30000)
+      : null;
+    const publisherRejoined = Boolean(publisherPeerCreated && publisherConnectedEvent);
+    const viewerReattached = Boolean(viewerPeerCreated && viewerConnectedEvent);
+    const viewerMediaAtReattach = viewerConnectedEvent
+      ? await readViewerMediaCounters(viewer, 't02-server-restart-publisher', viewerConnectedEvent.peerId)
+      : null;
+    const viewerMediaEvent = await waitForBrowserEvent(viewer.cdp, event =>
+      event.type === 'video.frame' && event.frameCount > initialViewerFrames + 15 &&
+      event.receivedAtMs >= faultStartedAt,
+    'viewer decoded-frame progress after server restart', 30000);
+    const viewerMediaRecovered = Boolean(viewerMediaEvent);
+    const viewerMediaAfterRecovery = viewerMediaRecovered
+      ? await readViewerMediaCounters(viewer, 't02-server-restart-publisher', viewerConnectedEvent.peerId)
+      : null;
+    const audioPacketsResumed = Boolean(viewerMediaAtReattach && viewerMediaAfterRecovery &&
+      viewerMediaAfterRecovery.audioPacketsReceived > viewerMediaAtReattach.audioPacketsReceived);
+    const publisherReplacementTracks = publisher.cdp.events.filter(event =>
+      event.type === 'pc.local-track' && event.peerId === publisherPeerCreated?.peerId
+    ).map(event => event.trackId).sort();
     const publisherIdentityPreserved = publisherRejoined &&
-      await publisher.cdp.evalScript(`({
-        publisherID: client.publisherID,
-        tokenSubject: window.inspectHamiToken(client.token)?.sub,
-        trackIDs: client._localStream.getTracks().map(track => track.id)
-      })`).then(identity =>
-        identity.publisherID === initialPublisherIdentity.publisherID &&
-        identity.tokenSubject === initialPublisherIdentity.tokenSubject &&
-        JSON.stringify(identity.trackIDs) === JSON.stringify(initialPublisherIdentity.trackIDs)
-      );
-    const viewerIdentityPreserved = viewerReattached &&
-      await viewer.cdp.evalScript(`(() => {
-        const subClient = members.get('t02-server-restart-publisher')?.subClients?.[0];
-        window.__t02ServerRestartViewerClient = subClient;
-        return {
-          viewerID: subClient?.viewerID,
-          subscriberID: subClient?.subscriberID,
-          tokenSubject: window.inspectHamiToken(subClient?.token)?.sub
-        };
-      })()`).then(identity =>
-        identity.viewerID === initialViewerIdentity.viewerID &&
-        identity.subscriberID === initialViewerIdentity.subscriberID &&
-        identity.tokenSubject === initialViewerIdentity.tokenSubject
-      );
-    const pagesNotReloaded = await publisher.cdp.evalScript(
-      `window.__t02ServerRestartPageToken === ${JSON.stringify(publisherPageToken)}`
-    ) && await viewer.cdp.evalScript(
-      `window.__t02ServerRestartPageToken === ${JSON.stringify(viewerPageToken)}`
+      initialPublisherIdentity.publisherID === 't02-server-restart-publisher' &&
+      JSON.stringify(publisherReplacementTracks) === JSON.stringify([...initialPublisherIdentity.trackIDs].sort());
+    const viewerRequestsAfterFault = viewer.cdp.events.filter(event =>
+      event.type === 'signaling.request' && event.path === '/viewer' &&
+      event.receivedAtMs >= faultStartedAt
     );
+    const viewerIdentityPreserved = viewerReattached &&
+      viewerRequestsAfterFault.some(event =>
+        event.body.viewer_id === initialViewerIdentity.viewerID &&
+        (event.body.subscriber_id === initialViewerIdentity.subscriberID ||
+          event.body.viewer_id === initialViewerIdentity.subscriberID)
+      );
+    const publisherRequestsAfterFault = publisher.cdp.events.filter(event =>
+      event.type === 'signaling.request' && event.path === '/publisher' &&
+      event.receivedAtMs >= faultStartedAt
+    );
+    const serverAfterFault = serverEvidence.samples.filter(sample =>
+      Date.parse(sample.sampleAt) >= faultStartedAt
+    );
+    const endpointsStable = serverAfterFault.some(sample =>
+      sample.stats.publishers === 1 && sample.stats.subscribers === 1 &&
+      sample.stats.tracks === 2 && sample.stats.subscriptions === 2
+    );
+    const packetFlowResumed = serverAfterFault.length >= 2 &&
+      serverAfterFault.at(-1).stats.rtp_ingress_packets >
+        serverAfterFault[0].stats.rtp_ingress_packets &&
+      serverAfterFault.at(-1).stats.rtp_forwarded_packets >
+        serverAfterFault[0].stats.rtp_forwarded_packets;
+    const publisherHeartbeat = heartbeatEvidence(publisher.cdp, faultStartedAt);
+    const viewerHeartbeat = heartbeatEvidence(viewer.cdp, faultStartedAt);
+    const runtimeProbe = {
+      publisher: await probePageRuntimeOnce(publisher.cdp, 'server-restart-publisher-after-recovery-window'),
+      viewer: await probePageRuntimeOnce(viewer.cdp, 'server-restart-viewer-after-recovery-window')
+    };
+    const pagesNotReloaded =
+      publisher.cdp.protocolEvents.filter(event => event.name === 'Page.frameNavigated').length === publisherNavigationCount &&
+      viewer.cdp.protocolEvents.filter(event => event.name === 'Page.frameNavigated').length === viewerNavigationCount;
 
-    await viewer.cdp.evalScript(`window.__t02ServerRestartViewerClient.leave()`);
-    await publisher.cdp.evalScript(`client.leave()`);
-    await viewer.cdp.evalScript(`client.leave()`);
+    const cleanupActions = await Promise.allSettled([
+      viewer.cdp.evalScript(`window.__t02ServerRestartViewerClient.leave()`),
+      publisher.cdp.evalScript(`client.leave()`),
+      viewer.cdp.evalScript(`client.leave()`)
+    ]);
+    cleanupActions.forEach((action, index) => recordTelemetry('page-action', {
+      type: 'cleanup',
+      page: ['viewer-subscription', 'publisher', 'viewer'][index],
+      status: action.status,
+      error: action.status === 'rejected' ? scrubDiagnosticText(action.reason?.message || action.reason) : undefined
+    }));
+    await serverEvidence.stop();
     const cleanedEndpoints = await waitUntil(async () => {
       const stats = await getServerStats();
       return stats.publishers === 0 && stats.subscribers === 0;
     }, 'publisher and viewer cleanup after server restart', 15000);
+    const serverLogHasOnTrack = serverLogEvents.some(message => /OnTrack/i.test(message));
 
     testResults.T02ServerRestart = {
-      pass: publisherRejoined && viewerReattached && viewerMediaRecovered &&
-        endpointsStable && publisherIdentityPreserved && viewerIdentityPreserved &&
-        pagesNotReloaded && cleanedEndpoints,
+      pass: recoveryBaseline.pass && publisherRejoined && viewerReattached &&
+        viewerMediaRecovered && audioPacketsResumed &&
+        endpointsStable && packetFlowResumed && publisherIdentityPreserved &&
+        viewerIdentityPreserved && pagesNotReloaded && cleanedEndpoints &&
+        cleanupActions.every(action => action.status === 'fulfilled'),
       publisherRejoined,
       viewerReattached,
       viewerMediaRecovered,
+      audioPacketsResumed,
+      recoveryBaseline,
+      initialViewerMedia,
+      viewerMediaAtReattach,
+      viewerMediaAfterRecovery,
       endpointsStable,
+      packetFlowResumed,
       publisherIdentityPreserved,
       viewerIdentityPreserved,
       pagesNotReloaded,
-      cleanedEndpoints
+      cleanedEndpoints,
+      publisherPeerBefore,
+      publisherPeerCreated: publisherPeerCreated?.peerId || null,
+      publisherConnectedEvent,
+      viewerPeerBefore,
+      viewerPeerCreated: viewerPeerCreated?.peerId || null,
+      viewerConnectedEvent,
+      initialViewerFrameCount: initialViewerFrames,
+      recoveredViewerFrame: viewerMediaEvent,
+      publisherSignalsAfterFault: publisherRequestsAfterFault.map(event => ({
+        path: event.path, body: event.body
+      })),
+      viewerSignalsAfterFault: viewerRequestsAfterFault.map(event => ({
+        path: event.path, body: event.body
+      })),
+      serverEvidenceSamples: serverAfterFault,
+      serverOnTrackLogObserved: Boolean(serverLogHasOnTrack),
+      publisherHeartbeat,
+      viewerHeartbeat,
+      runtimeProbe,
+      independentCDP,
+      cleanupActions: cleanupActions.map(action => ({
+        status: action.status,
+        error: action.status === 'rejected' ? scrubDiagnosticText(action.reason?.message || action.reason) : undefined
+      }))
     };
-    fs.writeFileSync(resultsPath, JSON.stringify(testResults, null, 2));
+    await saveResults();
     console.log('T02 server restart result:', testResults.T02ServerRestart.pass ? 'PASS' : 'FAIL');
     console.log(JSON.stringify(testResults.T02ServerRestart, null, 2));
     console.log('Saved browser results to:', resultsPath);
+    console.log('Saved browser telemetry to:', telemetryPath);
     cleanup();
     process.exitCode = testResults.T02ServerRestart.pass ? 0 : 1;
     return;
@@ -815,20 +3301,20 @@ async function main() {
     if (!impairmentControlURL) {
       throw new Error('HAMI_E2E_UDP_IMPAIRMENT_CONTROL_URL is required for the network impairment scenario');
     }
-    const setUDPImpairment = async enabled => {
+    const setUDPImpairment = async (ufrag, enabled) => {
       const response = await fetch(impairmentControlURL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled })
+        body: JSON.stringify(ufrag ? { ice_ufrag: ufrag, enabled } : { enabled })
       });
       const body = await response.json();
-      if (!response.ok) throw new Error(`UDP impairment control failed: HTTP ${response.status} ${JSON.stringify(body)}`);
+      if (!response.ok) throw new Error(`UDP impairment control failed: HTTP ${response.status}`);
       return body;
     };
 
     console.log('--- Testing T02: real browser UDP interruption and recovery ---');
-    const publisher = await startPublisher('default', 't02-udp-publisher');
-    const viewer = await startViewer('default', 't02-udp-viewer', 1);
+    const publisher = await startRecoveryPublisher('default', 't02-udp-publisher');
+    const viewer = await startViewer('default', 't02-udp-viewer', 1, '1h', false);
     await publisher.cdp.evalScript(`client.autoReconnect = true`);
     await viewer.cdp.evalScript(`(() => {
       const subClient = members.get('t02-udp-publisher')?.subClients?.[0];
@@ -838,7 +3324,24 @@ async function main() {
       return true;
     })()`);
 
-    const initialStats = await getServerStats();
+    const serverEvidence = startServerEvidenceSampler('udp-impairment');
+    const recoveryBaseline = await verifyRecoveryBaseline({
+      label: 'udp-impairment',
+      publisher,
+      viewer,
+      publisherID: 't02-udp-publisher',
+      serverEvidence
+    });
+    if (!recoveryBaseline.pass) {
+      await serverEvidence.stop();
+      testResults.T02UDPImpairment = {
+        pass: false,
+        recoveryBaseline,
+        impairmentApplied: false
+      };
+      throw new Error('UDP recovery baseline gate failed before impairment');
+    }
+    const initialStats = recoveryBaseline.initialStats;
     const initialPublisherIdentity = await publisher.cdp.evalScript(`({
       publisherID: client.publisherID,
       tokenSubject: window.inspectHamiToken(client.token)?.sub,
@@ -867,219 +3370,244 @@ async function main() {
       true
     )`);
 
-    let selectedCandidate = null;
-    const selectedCandidateFound = await waitUntil(async () => {
-      selectedCandidate = await publisher.cdp.evalScript(`(async () => {
+    const baselineCandidatePairs = await publisher.cdp.evalScript(`(async () => {
         const stats = await client.publishPC.getStats();
-        let selectedPair = null;
+        const candidates = new Map([...stats.values()]
+          .filter(report => report.type === 'local-candidate' || report.type === 'remote-candidate')
+          .map(report => [report.id, report]));
+        const pairs = [];
         stats.forEach(report => {
-          if (report.type === 'candidate-pair' &&
-              report.state === 'succeeded' &&
-              (report.nominated || report.selected)) selectedPair = report;
+          if (report.type === 'candidate-pair') {
+            pairs.push({
+              state: report.state,
+              nominated: Boolean(report.nominated),
+              selected: Boolean(report.selected),
+              localCandidateType: candidates.get(report.localCandidateId)?.candidateType,
+              remoteCandidateType: candidates.get(report.remoteCandidateId)?.candidateType
+            });
+          }
         });
-        if (!selectedPair) return null;
-        const local = stats.get(selectedPair.localCandidateId);
-        if (!local || !local.address || !local.port) return null;
-        return { address: local.address, port: local.port };
+        return pairs;
       })()`);
-      return selectedCandidate !== null;
-    }, 'publisher selected ICE candidate', 15000);
-    if (!selectedCandidateFound || !selectedCandidate) {
-      throw new Error('publisher selected ICE candidate was unavailable');
-    }
 
-    const targetResponse = await fetch(impairmentControlURL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ address: `${selectedCandidate.address}:${selectedCandidate.port}`, enabled: true })
-    });
-    const targetBody = await targetResponse.json();
-    if (!targetResponse.ok) {
-      throw new Error(`UDP impairment target failed: HTTP ${targetResponse.status} ${JSON.stringify(targetBody)}`);
-    }
-
-    const disconnectedObserved = await waitUntil(
-      async () => publisher.cdp.evalScript(`window.__t02PublisherICEStates.some(state =>
-        state === 'disconnected' || state === 'failed'
-      )`),
-      'publisher ICE to enter disconnected or failed',
-      15000
+    const publisherPeerBefore = publisher.cdp.events.filter(event => event.type === 'pc.created').at(-1)?.peerId;
+    const viewerPeerBefore = viewer.cdp.events.filter(event => event.type === 'pc.created').at(-1)?.peerId;
+    const publisherUfrag = await getPeerRemoteAnswerUfrag(
+      publisher.cdp, 'client.publishPC', publisherPeerBefore
     );
-    const viewerStayedConnected = await viewer.cdp.evalScript(`(
-      window.__t02UDPViewerClient.pc &&
-      ['connected', 'completed'].includes(window.__t02UDPViewerClient.pc.iceConnectionState) &&
-      !window.__t02ViewerICEStates.some(state => state === 'disconnected' || state === 'failed')
-    )`);
+    if (!baselineCandidatePairs.some(pair =>
+      pair.state === 'succeeded' && (pair.nominated || pair.selected)
+    )) {
+      throw new Error('publisher baseline ICE candidate pair was not nominated and succeeded');
+    }
+    const initialViewerFrames = viewer.cdp.events
+      .filter(event => event.type === 'video.frame')
+      .reduce((maximum, event) => Math.max(maximum, event.frameCount || 0), 0);
+    const firstFaultStartedAt = Date.now();
+    const publisherAgentBefore = await setUDPImpairment(publisherUfrag, true);
+    const publisherAgentID = publisherAgentBefore.agentId;
+
+    const independentCDPBeforeRestore = {
+      publisher: await probeCDPWithoutEvaluation(publisher.cdp, 'udp-first-impairment'),
+      viewer: await probeCDPWithoutEvaluation(viewer.cdp, 'udp-first-impairment')
+    };
+    const disconnectedEvent = publisherPeerBefore
+      ? await waitForBrowserEvent(publisher.cdp, event =>
+        event.type === 'pc.state' && event.peerId === publisherPeerBefore &&
+        ['disconnected', 'failed'].includes(event.iceConnectionState) &&
+        event.receivedAtMs >= firstFaultStartedAt,
+      'publisher ICE interruption', 15000)
+      : null;
+    const disconnectedObserved = Boolean(disconnectedEvent);
+    const firstViewerDisconnection = viewer.cdp.events.find(event =>
+      event.type === 'pc.state' && event.peerId === viewerPeerBefore &&
+      ['disconnected', 'failed'].includes(event.iceConnectionState) &&
+      event.receivedAtMs >= firstFaultStartedAt
+    );
+    const viewerStayedConnected = Boolean(viewerPeerBefore) && !firstViewerDisconnection &&
+      viewer.cdp.events.some(event =>
+        event.type === 'pc.state' && event.peerId === viewerPeerBefore &&
+        ['connected', 'completed'].includes(event.iceConnectionState)
+      );
     await new Promise(resolve => setTimeout(resolve, 8000));
-    const impairmentSnapshotBeforeRestore = await setUDPImpairment(false);
+    const impairmentSnapshotBeforeRestore = await setUDPImpairment(null, false);
+    const firstPublisherImpairmentCounters = impairmentSnapshotBeforeRestore.agents?.find(
+      agent => agent.agentId === publisherAgentID
+    ) || null;
 
-    const firstICERecovered = disconnectedObserved && await waitUntil(
-      async () => publisher.cdp.evalScript(`client.publishPC &&
-        ['connected', 'completed'].includes(client.publishPC.iceConnectionState)
-      `),
-      'publisher ICE to recover',
-      30000
-    );
+    const firstICERecoveredEvent = disconnectedObserved
+      ? await waitForBrowserEvent(publisher.cdp, event =>
+        event.type === 'pc.state' && event.peerId === publisherPeerBefore &&
+        ['connected', 'completed'].includes(event.iceConnectionState) &&
+        event.receivedAtMs > (disconnectedEvent?.receivedAtMs || firstFaultStartedAt),
+      'publisher ICE recovery after first interruption', 30000)
+      : null;
+    const firstICERecovered = Boolean(firstICERecoveredEvent);
     const reconnectDropStartedAt = Date.now();
-    await setUDPImpairment(true);
-    const publisherRejoined = firstICERecovered && await waitUntil(
-      async () => publisher.cdp.evalScript(`client.publishPC &&
-        client.publishPC !== window.__t02PublisherPCBeforeImpairment
-      `),
-      'publisher HamiClient to replace the interrupted PeerConnection',
-      30000
-    );
+    await setUDPImpairment(publisherUfrag, true);
+    const replacementFaultStartedAt = Date.now();
+    const publisherReplacementEvent = firstICERecovered && publisherPeerBefore
+      ? await waitForBrowserEvent(publisher.cdp, event =>
+        event.type === 'pc.created' && event.peerId !== publisherPeerBefore &&
+        event.receivedAtMs >= replacementFaultStartedAt,
+      'publisher PeerConnection replacement', 30000)
+      : null;
+    const publisherRejoined = Boolean(publisherReplacementEvent);
     const reconnectDropElapsedMS = Date.now() - reconnectDropStartedAt;
     if (reconnectDropElapsedMS < 18000) {
       await new Promise(resolve => setTimeout(resolve, 18000 - reconnectDropElapsedMS));
     }
-    const reconnectImpairmentSnapshot = await setUDPImpairment(false);
-    const publisherReconnected = publisherRejoined && await waitUntil(
-      async () => publisher.cdp.evalScript(`client.publishPC &&
-        ['connected', 'completed'].includes(client.publishPC.iceConnectionState)
-      `),
-      'replacement publisher PeerConnection to connect',
-      30000
-    );
-    const viewerReattached = publisherReconnected && await waitUntil(
-      async () => viewer.cdp.evalScript(`(async () => {
-        const subClient = members.get('t02-udp-publisher')?.subClients?.[0];
-        if (!subClient || subClient === window.__t02UDPViewerClient ||
-            !subClient.pc || !['connected', 'completed'].includes(subClient.pc.iceConnectionState)) {
-          return false;
-        }
-        subClient.autoReconnect = true;
-        window.__t02UDPViewerClient = subClient;
-        window.__t02ViewerICEStates = [subClient.pc.iceConnectionState];
-        subClient.pc.addEventListener('iceconnectionstatechange', () =>
-          window.__t02ViewerICEStates.push(subClient.pc.iceConnectionState)
-        );
-        const stats = await subClient.pc.getStats();
-        window.__t02ViewerMediaStartFrames = 0;
-        stats.forEach(report => {
-          if (report.type === 'inbound-rtp' && report.kind === 'video') {
-            window.__t02ViewerMediaStartFrames = report.framesDecoded || 0;
-          }
-        });
-        return true;
-      })()`),
-      'viewer to reattach to the recovered publisher',
-      30000
-    );
-    const publisherSamePeerConnection = await publisher.cdp.evalScript(`
-      client.publishPC === window.__t02PublisherPCBeforeImpairment
-    `);
-    const publisherMediaRecovered = viewerReattached && await waitUntil(
-      async () => viewer.cdp.evalScript(`(async () => {
-        const subClient = window.__t02UDPViewerClient;
-        if (!subClient?.pc) return false;
-        const stats = await subClient.pc.getStats();
-        let framesDecoded = 0;
-        stats.forEach(report => {
-          if (report.type === 'inbound-rtp' && report.kind === 'video') {
-            framesDecoded = report.framesDecoded || 0;
-          }
-        });
-        return framesDecoded > window.__t02ViewerMediaStartFrames;
-      })()`),
-      'viewer decoded frames to advance after UDP restore',
-      30000
-    );
-    const viewerMediaDiagnostics = viewerReattached
-      ? await viewer.cdp.evalScript(`(async () => {
-        const member = members.get('t02-udp-publisher');
-        const subClient = window.__t02UDPViewerClient;
-        const video = member?.videoEl;
-        const stream = video?.srcObject;
-        const inbound = [];
-        if (subClient?.pc) {
-          const stats = await subClient.pc.getStats();
-          stats.forEach(report => {
-            if (report.type === 'inbound-rtp') {
-              inbound.push({
-                kind: report.kind,
-                bytesReceived: report.bytesReceived,
-                packetsReceived: report.packetsReceived,
-                framesDecoded: report.framesDecoded
-              });
-            }
-          });
-        }
-        return {
-          currentTime: video?.currentTime,
-          readyState: video?.readyState,
-          paused: video?.paused,
-          ended: video?.ended,
-          videoWidth: video?.videoWidth,
-          videoHeight: video?.videoHeight,
-          streamTracks: stream ? stream.getTracks().map(track => ({
-            kind: track.kind,
-            readyState: track.readyState,
-            enabled: track.enabled,
-            muted: track.muted
-          })) : [],
-          inbound,
-          peerState: subClient?.pc?.iceConnectionState,
-          clientState: subClient?.getState()
-        };
-      })()`)
+    const reconnectImpairmentSnapshot = await setUDPImpairment(null, false);
+    const reconnectPublisherImpairmentCounters = reconnectImpairmentSnapshot.agents?.find(
+      agent => agent.agentId === publisherAgentID
+    ) || null;
+    const publisherConnectedEvent = publisherReplacementEvent
+      ? await waitForBrowserEvent(publisher.cdp, event =>
+        event.type === 'pc.state' && event.peerId === publisherReplacementEvent.peerId &&
+        ['connected', 'completed'].includes(event.iceConnectionState),
+      'replacement publisher ICE connection', 30000)
       : null;
-    const recoveredStats = await getServerStats();
-    const publisherIdentityPreserved = publisherRejoined &&
-      await publisher.cdp.evalScript(`({
-        publisherID: client.publisherID,
-        tokenSubject: window.inspectHamiToken(client.token)?.sub,
-        trackIDs: client._localStream.getTracks().map(track => track.id)
-      })`).then(identity =>
-        identity.publisherID === initialPublisherIdentity.publisherID &&
-        identity.tokenSubject === initialPublisherIdentity.tokenSubject &&
-        JSON.stringify(identity.trackIDs) === JSON.stringify(initialPublisherIdentity.trackIDs)
-      );
-    const viewerIdentityPreserved = viewerReattached &&
-      await viewer.cdp.evalScript(`({
-        viewerID: window.__t02UDPViewerClient.viewerID,
-        subscriberID: window.__t02UDPViewerClient.subscriberID,
-        tokenSubject: window.inspectHamiToken(window.__t02UDPViewerClient.token)?.sub
-      })`).then(identity =>
-        identity.viewerID === initialViewerIdentity.viewerID &&
-        identity.subscriberID === initialViewerIdentity.subscriberID &&
-        identity.tokenSubject === initialViewerIdentity.tokenSubject
-      );
-    const publisherICEStates = await publisher.cdp.evalScript(`window.__t02PublisherICEStates`);
-    const viewerICEStates = await viewer.cdp.evalScript(`window.__t02ViewerICEStates`);
-    const recoveryObserved = publisherICEStates.some(state =>
-      state === 'connected' || state === 'completed'
-    ) && publisherICEStates.some(state =>
-      state === 'disconnected' || state === 'failed'
+    const publisherReconnected = Boolean(publisherConnectedEvent);
+    const viewerReplacementEvent = publisherReconnected && viewerPeerBefore
+      ? await waitForBrowserEvent(viewer.cdp, event =>
+        event.type === 'pc.created' && event.peerId !== viewerPeerBefore &&
+        event.receivedAtMs >= replacementFaultStartedAt,
+      'viewer PeerConnection replacement', 30000)
+      : null;
+    const viewerConnectedEvent = viewerReplacementEvent
+      ? await waitForBrowserEvent(viewer.cdp, event =>
+        event.type === 'pc.state' && event.peerId === viewerReplacementEvent.peerId &&
+        ['connected', 'completed'].includes(event.iceConnectionState),
+      'replacement viewer ICE connection', 30000)
+      : null;
+    const viewerReattached = Boolean(viewerReplacementEvent && viewerConnectedEvent);
+    const viewerMediaAtReattach = viewerConnectedEvent
+      ? await readViewerMediaCounters(viewer, 't02-udp-publisher', viewerConnectedEvent.peerId)
+      : null;
+    const viewerMediaEvent = await waitForBrowserEvent(viewer.cdp, event =>
+      event.type === 'video.frame' && event.frameCount > initialViewerFrames + 15 &&
+      event.receivedAtMs >= replacementFaultStartedAt,
+    'viewer decoded-frame progress after UDP recovery', 30000);
+    const viewerMediaAfterRecovery = viewerMediaEvent
+      ? await readViewerMediaCounters(viewer, 't02-udp-publisher', viewerConnectedEvent.peerId)
+      : null;
+    const audioPacketsResumed = Boolean(viewerMediaAtReattach && viewerMediaAfterRecovery &&
+      viewerMediaAfterRecovery.audioPacketsReceived > viewerMediaAtReattach.audioPacketsReceived);
+    const publisherMediaRecovered = Boolean(viewerReattached && viewerMediaEvent && audioPacketsResumed);
+    const publisherSamePeerConnection = !publisherReplacementEvent;
+    const publisherReplacementTracks = publisher.cdp.events.filter(event =>
+      event.type === 'pc.local-track' && event.peerId === publisherReplacementEvent?.peerId
+    ).map(event => event.trackId).sort();
+    const publisherIdentityPreserved = publisherReconnected &&
+      initialPublisherIdentity.publisherID === 't02-udp-publisher' &&
+      JSON.stringify(publisherReplacementTracks) === JSON.stringify([...initialPublisherIdentity.trackIDs].sort());
+    const viewerRequestsAfterFault = viewer.cdp.events.filter(event =>
+      event.type === 'signaling.request' && event.path === '/viewer' &&
+      event.receivedAtMs >= replacementFaultStartedAt
     );
-
-    await viewer.cdp.evalScript(`window.__t02UDPViewerClient.leave()`);
+    const viewerIdentityPreserved = viewerReattached &&
+      viewerRequestsAfterFault.some(event =>
+        event.body.viewer_id === initialViewerIdentity.viewerID &&
+        (event.body.subscriber_id === initialViewerIdentity.subscriberID ||
+          event.body.viewer_id === initialViewerIdentity.subscriberID)
+      );
+    const recoveredStats = await getServerStats();
+    const recoverySamples = serverEvidence.samples.filter(sample =>
+      Date.parse(sample.sampleAt) >= replacementFaultStartedAt
+    );
+    const packetFlowResumed = recoverySamples.length >= 2 &&
+      recoverySamples.at(-1).stats.rtp_ingress_packets > recoverySamples[0].stats.rtp_ingress_packets &&
+      recoverySamples.at(-1).stats.rtp_forwarded_packets > recoverySamples[0].stats.rtp_forwarded_packets;
+    const recoveryObserved = disconnectedObserved && firstICERecovered &&
+      publisherReconnected && viewerReattached && packetFlowResumed;
+    const endpointsStable = recoveredStats.publishers === 1 &&
+      recoveredStats.subscribers === 1 && recoveredStats.tracks === 2 &&
+      recoveredStats.subscriptions === 2;
+    const independentCDPAfterRecovery = {
+      publisher: await probeCDPWithoutEvaluation(publisher.cdp, 'udp-recovered'),
+      viewer: await probeCDPWithoutEvaluation(viewer.cdp, 'udp-recovered')
+    };
+    const publisherHeartbeat = heartbeatEvidence(publisher.cdp, firstFaultStartedAt);
+    const viewerHeartbeat = heartbeatEvidence(viewer.cdp, firstFaultStartedAt);
+    const runtimeProbe = {
+      publisher: await probePageRuntimeOnce(publisher.cdp, 'udp-publisher-after-recovery-window'),
+      viewer: await probePageRuntimeOnce(viewer.cdp, 'udp-viewer-after-recovery-window')
+    };
+    const viewerCleanupClient = await viewer.cdp.evalScript(`(() => {
+      const currentClient = members.get('t02-udp-publisher')?.subClients?.find(subClient => subClient?.pc);
+      if (!currentClient) return null;
+      currentClient.autoReconnect = false;
+      window.__t02UDPViewerClient = currentClient;
+      return {
+        viewerID: currentClient.viewerID,
+        subscriberID: currentClient.subscriberID,
+        state: currentClient.getState()
+      };
+    })()`);
+    const viewerCleanupClientSelected =
+      viewerCleanupClient?.viewerID === initialViewerIdentity.viewerID &&
+      viewerCleanupClient?.subscriberID === initialViewerIdentity.subscriberID;
+    const cleanupActions = [];
+    const viewerCleanupActions = await Promise.allSettled([
+      viewerCleanupClientSelected
+        ? viewer.cdp.evalScript(`window.__t02UDPViewerClient.leave()`)
+        : Promise.reject(new Error('current viewer subscription client was not selected for cleanup'))
+    ]);
+    cleanupActions.push(...viewerCleanupActions);
+    viewerCleanupActions.forEach(action => recordTelemetry('page-action', {
+      type: 'cleanup',
+      page: 'viewer',
+      status: action.status,
+      error: action.status === 'rejected' ? scrubDiagnosticText(action.reason?.message || action.reason) : undefined
+    }));
     const viewerLeaveDrained = await waitUntil(async () => {
       const stats = await getServerStats();
       return stats.publishers === 1 && stats.subscribers === 0;
     }, 'viewer endpoint cleanup after UDP recovery');
-    await publisher.cdp.evalScript(`client.leave()`);
+    const publisherCleanupActions = await Promise.allSettled([
+      publisher.cdp.evalScript(`client.leave()`)
+    ]);
+    cleanupActions.push(...publisherCleanupActions);
+    publisherCleanupActions.forEach(action => recordTelemetry('page-action', {
+      type: 'cleanup',
+      page: 'publisher',
+      status: action.status,
+      error: action.status === 'rejected' ? scrubDiagnosticText(action.reason?.message || action.reason) : undefined
+    }));
     const publisherLeaveDrained = await waitUntil(async () => {
       const stats = await getServerStats();
       return stats.publishers === 0 && stats.subscribers === 0;
     }, 'publisher endpoint cleanup after UDP recovery');
+    await serverEvidence.stop();
 
     testResults.T02UDPImpairment = {
-      pass: initialStats.publishers === 1 && initialStats.subscribers === 1 &&
+      pass: recoveryBaseline.pass && initialStats.publishers === 1 &&
+        initialStats.subscribers === 1 && initialStats.tracks === 2 &&
+        initialStats.subscriptions === 2 &&
         disconnectedObserved && viewerStayedConnected && firstICERecovered &&
-      publisherRejoined && publisherReconnected && viewerReattached && !publisherSamePeerConnection &&
+        publisherRejoined && publisherReconnected && viewerReattached && !publisherSamePeerConnection &&
         publisherMediaRecovered && publisherIdentityPreserved && viewerIdentityPreserved &&
+        packetFlowResumed &&
+        endpointsStable &&
         recoveredStats.publishers === 1 && recoveredStats.subscribers === 1 &&
-        impairmentSnapshotBeforeRestore.DroppedReads > 0 &&
-        impairmentSnapshotBeforeRestore.DroppedWrites > 0 &&
-        reconnectImpairmentSnapshot.DroppedReads > 0 &&
-        reconnectImpairmentSnapshot.DroppedWrites > 0 &&
-        recoveryObserved && viewerLeaveDrained && publisherLeaveDrained,
-      selectedCandidate,
+        firstPublisherImpairmentCounters?.droppedReads > 0 &&
+        firstPublisherImpairmentCounters?.droppedWrites > 0 &&
+        reconnectPublisherImpairmentCounters?.droppedReads > 0 &&
+        reconnectPublisherImpairmentCounters?.droppedWrites > 0 &&
+        recoveryObserved && viewerLeaveDrained && publisherLeaveDrained &&
+        viewerCleanupClientSelected &&
+        cleanupActions.every(action => action.status === 'fulfilled'),
+      publisherAgentBefore,
+      publisherAgentID,
+      publisherBaselineCandidatePairs: baselineCandidatePairs,
       firstImpairmentDurationMS: 8000,
       reconnectImpairmentDurationMS: 18000,
-      publisherICEStates,
-      viewerICEStates,
+      firstPublisherICEInterruption: disconnectedEvent,
+      firstPublisherICERecovery: firstICERecoveredEvent,
+      publisherReplacement: publisherReplacementEvent,
+      publisherConnected: publisherConnectedEvent,
+      viewerReplacement: viewerReplacementEvent,
+      viewerConnected: viewerConnectedEvent,
       publisherRejoined,
       publisherReconnected,
       viewerReattached,
@@ -1088,8 +3616,17 @@ async function main() {
       viewerIdentityPreserved,
       impairmentSnapshots: {
         first: impairmentSnapshotBeforeRestore,
-        reconnect: reconnectImpairmentSnapshot
+        reconnect: reconnectImpairmentSnapshot,
+        firstPublisherCounters: firstPublisherImpairmentCounters,
+        reconnectPublisherCounters: reconnectPublisherImpairmentCounters
       },
+      recoveryServerSamples: recoverySamples,
+      recoveryBaseline,
+      initialViewerMedia: recoveryBaseline.viewerMediaAfter,
+      viewerMediaAtReattach,
+      viewerMediaAfterRecovery,
+      audioPacketsResumed,
+      endpointsStable,
       initialEndpoints: {
         publishers: initialStats.publishers,
         subscribers: initialStats.subscribers
@@ -1100,14 +3637,29 @@ async function main() {
       },
       viewerStayedConnected,
       publisherMediaRecovered,
-      viewerMediaDiagnostics,
+      initialViewerFrameCount: initialViewerFrames,
+      recoveredViewerFrame: viewerMediaEvent,
+      packetFlowResumed,
+      recoveryObserved,
+      publisherHeartbeat,
+      viewerHeartbeat,
+      runtimeProbe,
+      independentCDPBeforeRestore,
+      independentCDPAfterRecovery,
+      cleanupActions: cleanupActions.map(action => ({
+        status: action.status,
+        error: action.status === 'rejected' ? scrubDiagnosticText(action.reason?.message || action.reason) : undefined
+      })),
+      viewerCleanupClient,
+      viewerCleanupClientSelected,
       viewerLeaveDrained,
       publisherLeaveDrained
     };
-    fs.writeFileSync(resultsPath, JSON.stringify(testResults, null, 2));
+    await saveResults();
     console.log('T02 UDP impairment result:', testResults.T02UDPImpairment.pass ? 'PASS' : 'FAIL');
     console.log(JSON.stringify(testResults.T02UDPImpairment, null, 2));
     console.log('Saved browser results to:', resultsPath);
+    console.log('Saved browser telemetry to:', telemetryPath);
     cleanup();
     process.exitCode = testResults.T02UDPImpairment.pass ? 0 : 1;
     return;
@@ -1241,10 +3793,11 @@ async function main() {
       refreshedEndpoints,
       cleanedEndpoints
     };
-    fs.writeFileSync(resultsPath, JSON.stringify(testResults, null, 2));
+    await saveResults();
     console.log('T02 token refresh result:', testResults.T02TokenRefresh.pass ? 'PASS' : 'FAIL');
     console.log(JSON.stringify(testResults.T02TokenRefresh, null, 2));
     console.log('Saved browser results to:', resultsPath);
+    console.log('Saved browser telemetry to:', telemetryPath);
     cleanup();
     process.exitCode = testResults.T02TokenRefresh.pass ? 0 : 1;
     return;
@@ -1255,39 +3808,243 @@ async function main() {
     if (!impairmentControlURL) {
       throw new Error('HAMI_E2E_UDP_IMPAIRMENT_CONTROL_URL is required for the terminal failure scenario');
     }
-    const setUDPImpairment = async (address, enabled) => {
+    const impairmentMode = process.env.HAMI_E2E_UDP_IMPAIRMENT_MODE || 'all-udp';
+    const aggregateFailureDeferralEnabled = process.env.HAMI_E2E_DEFER_AGGREGATE_FAILURE === '1';
+    let recoveryInterceptionInstalled = false;
+    let transportObservationStartedAtMs = null;
+    let transportObservationStopPromise = null;
+    const stopTransportObservation = () => {
+      if (transportObservationStopPromise) return transportObservationStopPromise;
+      transportObservationStopPromise = (async () => {
+        const actions = await Promise.allSettled([
+          publisher.cdp.evalScript(`window.__hamiT02StopTransportSampling()`),
+          ...(viewer ? [viewer.cdp.evalScript(`window.__hamiT02StopTransportSampling()`)] : [])
+        ]);
+        const result = {
+          stopped: actions.every(action =>
+            action.status === 'fulfilled' && action.value?.stopped === true),
+          actions: actions.map(action => ({
+            status: action.status,
+            value: action.status === 'fulfilled' ? action.value : undefined,
+            error: action.status === 'rejected'
+              ? scrubDiagnosticText(action.reason?.message || action.reason)
+              : undefined
+          }))
+        };
+        recordTelemetry('transport-observation', { type: 'stopped', result });
+        return result;
+      })();
+      return transportObservationStopPromise;
+    };
+    const setUDPImpairment = async (ufrag, enabled) => {
       const response = await fetch(impairmentControlURL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(address ? { address, enabled } : { enabled })
+        body: JSON.stringify(ufrag ? { ice_ufrag: ufrag, enabled, mode: impairmentMode } : { enabled })
       });
       const body = await response.json();
-      if (!response.ok) throw new Error(`UDP impairment control failed: HTTP ${response.status} ${JSON.stringify(body)}`);
+      if (!response.ok) throw new Error(`UDP impairment control failed: HTTP ${response.status}`);
       return body;
+    };
+    const transportEvidenceTypes = new Set([
+      'pc.state', 'pc.ice-state', 'pc.aggregate-state',
+      'pc.ice-transport-state', 'pc.dtls-transport-state',
+      'pc.transport-association', 'pc.transport-observer-start',
+      'pc.transport-observer-stop', 'pc.transport-observer-error',
+      'pc.transport-stats-snapshot', 'pc.transport-stats-error',
+      'pc.stats-snapshot', 'pc.stats-error',
+      'pc.resource-snapshot', 'pc.resource-snapshot-error'
+    ]);
+    const peerTransportEvidence = page => {
+      const peerIDs = new Set(page.cdp.events
+        .filter(event => event.type === 'pc.created' && event.peerId)
+        .map(event => event.peerId));
+      const events = page.cdp.events.filter(event =>
+        peerIDs.has(event.peerId) &&
+        transportEvidenceTypes.has(event.type) &&
+        event.receivedAtMs >= transportObservationStartedAtMs
+      );
+      return events.map(event => ({
+        type: event.type,
+        peerId: event.peerId,
+        receivedAt: event.receivedAt,
+        receivedAtMs: event.receivedAtMs,
+        monotonicTimeMs: event.monotonicTimeMs ?? event.pageTimeMs ?? null,
+        observerSequence: event.observerSequence ?? null,
+        eventName: event.eventName,
+        stateMachine: event.stateMachine,
+        state: event.state,
+        phase: event.phase,
+        observationSequence: event.observationSequence,
+        transportId: event.transportId,
+        transportKind: event.transportKind,
+        connectionState: event.connectionState,
+        iceConnectionState: event.iceConnectionState,
+        iceState: event.iceState,
+        dtlsState: event.dtlsState,
+        associations: event.associations,
+        sampleSequence: event.sampleSequence,
+        samplingIntervalMs: event.samplingIntervalMs,
+        observerTransports: event.observerTransports,
+        reports: event.reports || event.stats || [],
+        error: event.detail || event.message
+      }));
+    };
+    const transportEvidenceSummary = (
+      publisherEvents,
+      viewerEvents,
+      stopResult,
+      faultStartedAt,
+      initialPeerIDs,
+      initialStartResults
+    ) => {
+      const summarizePage = (events, initialPeerId, initialStartResult) => {
+        const starts = events.filter(event => event.type === 'pc.transport-observer-start');
+        const snapshots = events.filter(event => event.type === 'pc.transport-stats-snapshot');
+        const stateEvents = events.filter(event =>
+          ['pc.ice-transport-state', 'pc.dtls-transport-state'].includes(event.type));
+        const candidatePairReportCount = snapshots.reduce((count, event) =>
+          count + (Array.isArray(event.reports)
+            ? event.reports.filter(report => report.type === 'candidate-pair').length
+            : 0), 0);
+        const monotonicTimes = events.map(event => event.monotonicTimeMs)
+          .filter(Number.isFinite);
+        const timeOrdered = monotonicTimes.every((time, index) =>
+          index === 0 || time >= monotonicTimes[index - 1]);
+        const errors = events.filter(event =>
+          event.type === 'pc.transport-stats-error' ||
+          event.type === 'pc.transport-observer-error' ||
+          event.type === 'pc.stats-error' ||
+          event.type === 'pc.resource-snapshot-error');
+        const attributable = events.every(event => event.peerId &&
+          (!event.type.includes('transport-state') || event.transportId) &&
+          (event.type !== 'pc.transport-stats-snapshot' ||
+            Number.isInteger(event.sampleSequence)));
+        const startsBeforeFault = starts.some(event => event.peerId === initialPeerId) &&
+          initialStartResult?.peerId === initialPeerId &&
+          initialStartResult.started === true &&
+          Number.isFinite(initialStartResult.startedAtWallTimeMs) &&
+          initialStartResult.startedAtWallTimeMs < faultStartedAt;
+        return {
+          peerIDs: Array.from(new Set(events.map(event => event.peerId).filter(Boolean))),
+          startCount: starts.length,
+          startsBeforeFault,
+          snapshotCount: snapshots.length,
+          candidatePairReportCount,
+          iceTransportStateCount: stateEvents.filter(event =>
+            event.type === 'pc.ice-transport-state').length,
+          dtlsTransportStateCount: stateEvents.filter(event =>
+            event.type === 'pc.dtls-transport-state').length,
+          errors,
+          timeOrdered,
+          attributable,
+          pass: startsBeforeFault && snapshots.length > 0 &&
+            stateEvents.some(event => event.type === 'pc.ice-transport-state') &&
+            stateEvents.some(event => event.type === 'pc.dtls-transport-state') &&
+            timeOrdered && attributable && errors.length === 0
+        };
+      };
+      const publisher = summarizePage(
+        publisherEvents, initialPeerIDs.publisher, initialStartResults[0]);
+      const viewer = summarizePage(
+        viewerEvents, initialPeerIDs.viewer, initialStartResults[1]);
+      return {
+        samplingIntervalMs: 250,
+        startsBeforeImpairment: Boolean(transportObservationStartedAtMs &&
+          transportObservationStartedAtMs < faultStartedAt),
+        publisher,
+        viewer,
+        stopped: stopResult?.stopped === true,
+        pass: publisher.pass && viewer.pass && stopResult?.stopped === true &&
+          Boolean(transportObservationStartedAtMs &&
+            transportObservationStartedAtMs < faultStartedAt)
+      };
     };
 
     console.log('--- Testing T02: real browser terminal ICE failure and recovery ---');
-    const publisher = await startPublisher('default', 't02-terminal-publisher');
-    const viewer = await startViewer('default', 't02-terminal-viewer', 1);
+    const publisher = await startRecoveryPublisher('default', 't02-terminal-publisher');
+    let viewer = null;
+    let serverEvidence = null;
+    activeScenarioCleanup = async () => {
+      const impairmentDisable = await Promise.allSettled([setUDPImpairment(null, false)]);
+      const transportObservationStop = await stopTransportObservation();
+      const leaveActions = await Promise.allSettled([
+        publisher.cdp.evalScript(`(async () => { await client.leave(); return true; })()`, 5000),
+        ...(viewer ? [viewer.cdp.evalScript(`(async () => {
+          await window.__t02TerminalViewerClient.leave();
+          return true;
+        })()`, 5000)] : [])
+      ]);
+      const recoveryInterceptionRestore = recoveryInterceptionInstalled
+        ? await Promise.allSettled([publisher.cdp.evalScript(`(() => {
+          if (typeof window.__hamiT02RestoreRecoveryInterception !== 'function') return false;
+          window.__hamiT02RestoreRecoveryInterception();
+          return true;
+        })()`)])
+        : [{ status: 'fulfilled', value: true }];
+      const evidenceStop = serverEvidence
+        ? await Promise.allSettled([serverEvidence.stop()])
+        : [{ status: 'fulfilled', value: null }];
+      const finalAgentState = await Promise.allSettled([setUDPImpairment(null, false)]);
+      const finalSnapshot = finalAgentState[0].status === 'fulfilled'
+        ? finalAgentState[0].value
+        : null;
+      const finalServerState = await Promise.allSettled([getServerStats()]);
+      const finalStats = finalServerState[0].status === 'fulfilled'
+        ? finalServerState[0].value
+        : null;
+      return {
+        impairmentDisable: impairmentDisable.map(action => ({
+          status: action.status,
+          error: action.status === 'rejected' ? scrubDiagnosticText(action.reason?.message || action.reason) : undefined
+        })),
+        leaveActions: leaveActions.map(action => ({
+          status: action.status,
+          error: action.status === 'rejected' ? scrubDiagnosticText(action.reason?.message || action.reason) : undefined
+        })),
+        recoveryInterceptionRestore: recoveryInterceptionRestore.map(action => ({
+          status: action.status,
+          restored: action.status === 'fulfilled' && action.value === true,
+          error: action.status === 'rejected' ? scrubDiagnosticText(action.reason?.message || action.reason) : undefined
+        })),
+        transportObservationStop,
+        serverEvidenceStopped: evidenceStop.every(action => action.status === 'fulfilled'),
+        finalSnapshot,
+        finalStats,
+        allAgentsRemoved: Boolean(finalSnapshot && finalSnapshot.activeAgents === 0 &&
+          finalSnapshot.agents.every(agent => !agent.registered && !agent.enabled)),
+        allEndpointsRemoved: Boolean(finalStats && finalStats.publishers === 0 &&
+          finalStats.subscribers === 0 && finalStats.tracks === 0 &&
+          finalStats.subscriptions === 0)
+      };
+    };
+    viewer = await startViewer('default', 't02-terminal-viewer', 1, '1h', false);
     await publisher.cdp.evalScript(`client.autoReconnect = true`);
     await viewer.cdp.evalScript(`(() => {
       const subClient = members.get('t02-terminal-publisher')?.subClients?.[0];
       if (!subClient) return false;
       subClient.autoReconnect = true;
       window.__t02TerminalViewerClient = subClient;
-      window.__t02TerminalSignalingCounts = { publisher: 0, viewer: 0, leave: 0 };
-      const originalFetch = window.fetch.bind(window);
-      window.fetch = (url, options = {}) => {
-        const path = new URL(url, window.location.href).pathname;
-        if (options.method === 'POST' && path === '/publisher') window.__t02TerminalSignalingCounts.publisher++;
-        if (options.method === 'POST' && path === '/viewer') window.__t02TerminalSignalingCounts.viewer++;
-        if (options.method === 'POST' && (path === '/publisher/leave' || path === '/viewer/leave')) window.__t02TerminalSignalingCounts.leave++;
-        return originalFetch(url, options);
-      };
       return true;
     })()`);
 
-    const initialStats = await getServerStats();
+    serverEvidence = startServerEvidenceSampler('terminal-ice-failure');
+    const recoveryBaseline = await verifyRecoveryBaseline({
+      label: 'terminal-ice-failure',
+      publisher,
+      viewer,
+      publisherID: 't02-terminal-publisher',
+      serverEvidence
+    });
+    if (!recoveryBaseline.pass) {
+      testResults.T02TerminalFailure = {
+        pass: false,
+        recoveryBaseline,
+        impairmentApplied: false
+      };
+      throw new Error('terminal ICE recovery baseline gate failed before impairment');
+    }
+    const initialStats = recoveryBaseline.initialStats;
     const initialPublisherIdentity = await publisher.cdp.evalScript(`({
       publisherID: client.publisherID,
       subscriberRole: window.inspectHamiToken(client.token)?.roles,
@@ -1300,170 +4057,976 @@ async function main() {
       tokenSubject: window.inspectHamiToken(window.__t02TerminalViewerClient.token)?.sub,
       trackIDs: window.__t02TerminalViewerClient._subscriptionTracks.map(track => track.trackID)
     })`);
-    await publisher.cdp.evalScript(`(
-      window.__t02TerminalPublisherPCBefore = client.publishPC,
-      window.__t02TerminalPublisherICEStates = [],
-      client.publishPC.addEventListener('iceconnectionstatechange', () =>
-        window.__t02TerminalPublisherICEStates.push(client.publishPC.iceConnectionState)
-      ),
-      true
-    )`);
-    await viewer.cdp.evalScript(`(
-      window.__t02TerminalViewerPCBefore = window.__t02TerminalViewerClient.pc,
-      window.__t02TerminalViewerICEStates = [],
-      window.__t02TerminalViewerClient.pc.addEventListener('iceconnectionstatechange', () =>
-        window.__t02TerminalViewerICEStates.push(window.__t02TerminalViewerClient.pc.iceConnectionState)
-      ),
-      true
-    )`);
-
-    let selectedCandidate = null;
-    const selectedFound = await waitUntil(async () => {
-      selectedCandidate = await publisher.cdp.evalScript(`(async () => {
+    const publisherPeerBefore = publisher.cdp.events.filter(event => event.type === 'pc.created').at(-1)?.peerId;
+    const viewerPeerBefore = viewer.cdp.events.filter(event => event.type === 'pc.created').at(-1)?.peerId;
+    const publisherUfragBefore = await getPeerRemoteAnswerUfrag(
+      publisher.cdp, 'client.publishPC', publisherPeerBefore
+    );
+    const viewerUfragBefore = await getPeerRemoteAnswerUfrag(
+      viewer.cdp, 'window.__t02TerminalViewerClient.pc', viewerPeerBefore
+    );
+    if (publisherUfragBefore === viewerUfragBefore) {
+      throw new Error('publisher and viewer remote answers used the same server ICE ufrag');
+    }
+    const publisherAgentBefore = await setUDPImpairment(publisherUfragBefore, false);
+    const viewerAgentBefore = await setUDPImpairment(viewerUfragBefore, false);
+    if (!publisherAgentBefore.registered || !viewerAgentBefore.registered ||
+        publisherAgentBefore.agentId === viewerAgentBefore.agentId) {
+      throw new Error('publisher and viewer ICE agents were not separately registered');
+    }
+    const initialViewerFrames = viewer.cdp.events
+      .filter(event => event.type === 'video.frame')
+      .reduce((maximum, event) => Math.max(maximum, event.frameCount || 0), 0);
+    const baselineCandidatePairs = await Promise.all([
+      publisher.cdp.evalScript(`(async () => {
         const stats = await client.publishPC.getStats();
-        let pair = null;
-        stats.forEach(report => {
-          if (report.type === 'candidate-pair' &&
-              report.state === 'succeeded' &&
-              (report.nominated || report.selected)) pair = report;
-        });
-        if (!pair) return null;
-        const candidate = stats.get(pair.localCandidateId);
-        return candidate && candidate.address && candidate.port
-          ? { address: candidate.address, port: candidate.port }
+        return window.__hamiT02SummarizePeerStats(stats)
+          .filter(report => report.type === 'candidate-pair');
+      })()`),
+      viewer.cdp.evalScript(`(async () => {
+        const stats = await window.__t02TerminalViewerClient.pc.getStats();
+        return window.__hamiT02SummarizePeerStats(stats)
+          .filter(report => report.type === 'candidate-pair');
+      })()`)
+    ]);
+    const baselineCandidatePairsPassed = baselineCandidatePairs.every(pairs =>
+      pairs.some(pair => pair.state === 'succeeded' && (pair.nominated || pair.selected))
+    );
+    recordTelemetry('ice-agent-registration', {
+      type: 'baseline',
+      publisherPeerID: publisherPeerBefore,
+      viewerPeerID: viewerPeerBefore,
+      publisherAgentID: publisherAgentBefore.agentId,
+      viewerAgentID: viewerAgentBefore.agentId,
+      distinctAgents: publisherAgentBefore.agentId !== viewerAgentBefore.agentId,
+      baselineCandidatePairsPassed,
+      baselineCandidatePairs
+    });
+    if (!baselineCandidatePairsPassed) {
+      throw new Error(
+        `publisher and viewer baseline candidate pairs were not both nominated and succeeded: ${JSON.stringify(baselineCandidatePairs)}`
+      );
+    }
+    const disconnectedGraceExtensionMS = 120000;
+    const iceFailureObservationTimeoutMS = 90000;
+    const recoveryInstrumentationResponse = await publisher.cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+      const hamiClient = client;
+      const peer = hamiClient.publishPC;
+      if (!peer || typeof window.__hamiT02GetPeerStateObservation !== 'function' ||
+          typeof hamiClient._setTimer !== 'function' ||
+          typeof hamiClient._handleMediaPeerState !== 'function' ||
+          typeof hamiClient._beginMediaReconnect !== 'function') {
+        throw new Error('test ICE-failure instrumentation could not find active HamiClient publisher');
+      }
+      const emit = (type, detail) => {
+        try {
+          window.__hamiT02Telemetry(JSON.stringify({
+            type,
+            pageTimeMs: performance.now(),
+            wallTimeMs: Date.now(),
+            ...detail
+          }));
+        } catch {}
+      };
+      const peerID = Array.from(window.__hamiT02PeerConnections.entries())
+        .find(([, candidate]) => candidate === peer)?.[0] || null;
+      const recoveryInterception = {
+        enabled: ${aggregateFailureDeferralEnabled},
+        insideAggregateFailureHandler: false,
+        aggregateFailureRecoveryDeferred: false,
+        genuineICEFailureRecoveryAllowed: false,
+        activeStateHandler: null,
+        disconnectedGraceObservation: null,
+        restored: false
+      };
+      const originalSetTimer = hamiClient._setTimer;
+      hamiClient._setTimer = function (callback, delayMS) {
+        const isDisconnectGrace = delayMS === 16000;
+        const effectiveDelayMS = isDisconnectGrace
+          ? ${disconnectedGraceExtensionMS}
+          : delayMS;
+        if (isDisconnectGrace) {
+          emit('hami.disconnected-grace-scheduled', {
+            peerID,
+            requestedDelayMS: delayMS,
+            effectiveDelayMS,
+            peerStateObservationSequence:
+              recoveryInterception.activeStateHandler?.observation?.sequence || null,
+            peerStateObservationSource:
+              recoveryInterception.activeStateHandler?.observation?.stateMachine || null
+          });
+        }
+        return Reflect.apply(originalSetTimer, this, [callback, effectiveDelayMS]);
+      };
+      const originalHandleState = hamiClient._handleMediaPeerState;
+      let wrappedHandleState;
+      let wrappedBeginReconnect;
+      const restoreRecoveryInterception = () => {
+        if (wrappedHandleState && hamiClient._handleMediaPeerState === wrappedHandleState) {
+          hamiClient._handleMediaPeerState = originalHandleState;
+        }
+        if (wrappedBeginReconnect && hamiClient._beginMediaReconnect === wrappedBeginReconnect) {
+          hamiClient._beginMediaReconnect = originalBeginReconnect;
+        }
+        recoveryInterception.restored = true;
+        return recoveryInterception;
+      };
+      wrappedHandleState = function (kind, currentPeer, state) {
+        const observation = window.__hamiT02GetPeerStateObservation(currentPeer);
+        const stateHandler = { kind, peer: currentPeer, state, observation };
+        if (kind === 'publisher' && currentPeer === peer) {
+          emit('hami.media-peer-state', {
+            kind,
+            peerID,
+            state,
+            peerICEState: currentPeer.iceConnectionState,
+            peerConnectionState: currentPeer.connectionState,
+            peerStateObservationSequence: observation?.sequence || null,
+            peerStateObservationSource: observation?.stateMachine || null,
+            peerStateObservationState: observation?.state || null,
+            peerStateObservationWallTimeMs: observation?.wallTimeMs || null
+          });
+        }
+        if (kind === 'publisher' && currentPeer === peer &&
+            state === 'disconnected' &&
+            observation?.stateMachine === 'iceConnectionState') {
+          recoveryInterception.disconnectedGraceObservation = stateHandler;
+        } else if (kind === 'publisher' && currentPeer === peer &&
+            observation?.stateMachine === 'iceConnectionState' &&
+            ['new', 'checking', 'connected', 'completed'].includes(state)) {
+          recoveryInterception.disconnectedGraceObservation = null;
+        }
+        const deferAggregateFailure = recoveryInterception.enabled &&
+          kind === 'publisher' && currentPeer === peer && state === 'failed' &&
+          currentPeer.connectionState === 'failed' &&
+          currentPeer.iceConnectionState !== 'failed';
+        const previousDeferralState = recoveryInterception.insideAggregateFailureHandler;
+        const previousStateHandler = recoveryInterception.activeStateHandler;
+        recoveryInterception.insideAggregateFailureHandler = deferAggregateFailure;
+        recoveryInterception.activeStateHandler = stateHandler;
+        try {
+          return Reflect.apply(originalHandleState, this, arguments);
+        } finally {
+          recoveryInterception.insideAggregateFailureHandler = previousDeferralState;
+          recoveryInterception.activeStateHandler = previousStateHandler;
+        }
+      };
+      hamiClient._handleMediaPeerState = wrappedHandleState;
+      const originalBeginReconnect = hamiClient._beginMediaReconnect;
+      wrappedBeginReconnect = function (kind, currentPeer) {
+        const activeStateHandler = recoveryInterception.activeStateHandler;
+        const delayedDisconnect = recoveryInterception.disconnectedGraceObservation;
+        const triggerObservation = activeStateHandler?.peer === currentPeer
+          ? activeStateHandler.observation
+          : delayedDisconnect?.peer === currentPeer
+            ? delayedDisconnect.observation
+            : null;
+        let triggerPath = 'unattributed';
+        if (activeStateHandler?.peer === currentPeer && activeStateHandler.state === 'failed') {
+          triggerPath = activeStateHandler.observation?.stateMachine === 'iceConnectionState'
+            ? 'ice-failed'
+            : activeStateHandler.observation?.stateMachine === 'connectionState'
+              ? 'aggregate-connection-failed'
+              : 'failed-state-unattributed';
+        } else if (activeStateHandler?.peer === currentPeer && activeStateHandler.state === 'closed') {
+          triggerPath = activeStateHandler.observation?.stateMachine === 'iceConnectionState'
+            ? 'ice-closed'
+            : activeStateHandler.observation?.stateMachine === 'connectionState'
+              ? 'aggregate-closed'
+              : 'closed-state-unattributed';
+        } else if (delayedDisconnect?.peer === currentPeer) {
+          triggerPath = 'ice-disconnected-grace';
+        }
+        if (kind === 'publisher' && currentPeer === peer) {
+          if (recoveryInterception.insideAggregateFailureHandler &&
+              currentPeer.connectionState === 'failed' &&
+              currentPeer.iceConnectionState !== 'failed') {
+            recoveryInterception.aggregateFailureRecoveryDeferred = true;
+            emit('hami.aggregate-failure-recovery-deferred', {
+              kind,
+              peerID,
+              peerICEState: currentPeer.iceConnectionState,
+              peerConnectionState: currentPeer.connectionState
+            });
+            return;
+          }
+          if (recoveryInterception.enabled && currentPeer.iceConnectionState === 'failed') {
+            recoveryInterception.genuineICEFailureRecoveryAllowed = true;
+            emit('hami.ice-failure-recovery-allowed', {
+              kind,
+              peerID,
+              peerICEState: currentPeer.iceConnectionState,
+              peerConnectionState: currentPeer.connectionState
+            });
+          }
+        }
+        const restoreForICEFailure = recoveryInterception.enabled &&
+          kind === 'publisher' && currentPeer === peer &&
+          currentPeer.iceConnectionState === 'failed';
+        if (restoreForICEFailure) {
+          restoreRecoveryInterception();
+        }
+        const promiseField = kind === 'publisher'
+          ? '_publisherReconnectPromise'
+          : '_viewerReconnectPromise';
+        const wasRecovering = Boolean(hamiClient[promiseField]);
+        const result = Reflect.apply(originalBeginReconnect, this, arguments);
+        if (kind === 'publisher' && currentPeer === peer &&
+            !wasRecovering && hamiClient[promiseField]) {
+          emit('hami.media-reconnect-begin', {
+            kind,
+            peerID,
+            peerICEState: currentPeer.iceConnectionState,
+            peerConnectionState: currentPeer.connectionState,
+            triggerPath,
+            peerStateObservationSequence: triggerObservation?.sequence || null,
+            peerStateObservationSource: triggerObservation?.stateMachine || null,
+            peerStateObservationState: triggerObservation?.state || null,
+            peerStateObservationWallTimeMs: triggerObservation?.wallTimeMs || null
+          });
+        }
+        return result;
+      };
+      hamiClient._beginMediaReconnect = wrappedBeginReconnect;
+      window.__hamiT02RecoveryInterception = recoveryInterception;
+      window.__hamiT02RestoreRecoveryInterception = restoreRecoveryInterception;
+      return {
+        installed: true,
+        peerID,
+        aggregateFailureDeferralEnabled: recoveryInterception.enabled,
+        disconnectedGraceExtensionMS: ${disconnectedGraceExtensionMS},
+        originalDisconnectedGraceMS: 16000
+      };
+    })()`,
+      awaitPromise: true,
+      returnByValue: true
+    });
+    if (recoveryInstrumentationResponse.exceptionDetails) {
+      const details = recoveryInstrumentationResponse.exceptionDetails;
+      const description = details.exception?.description || details.exception?.value || '';
+      throw new Error(scrubDiagnosticText(
+        [details.text, description, `at ${details.lineNumber}:${details.columnNumber}`]
+          .filter(Boolean)
+          .join(' ')
+      ));
+    }
+    const recoveryInstrumentation = recoveryInstrumentationResponse.result?.value;
+    if (!recoveryInstrumentation?.installed || recoveryInstrumentation.peerID !== publisherPeerBefore) {
+      throw new Error('test ICE-failure instrumentation was not attached to the original publisher');
+    }
+    recoveryInterceptionInstalled = recoveryInstrumentation.aggregateFailureDeferralEnabled === true;
+
+    transportObservationStartedAtMs = Date.now();
+    const transportSamplingStarts = await Promise.all([
+      publisher.cdp.evalScript(`window.__hamiT02StartTransportSampling(
+        client.publishPC, 'terminal-publisher'
+      )`),
+      viewer.cdp.evalScript(`window.__hamiT02StartTransportSampling(
+        window.__t02TerminalViewerClient.pc, 'terminal-viewer'
+      )`)
+    ]);
+    const transportSamplingStarted = transportSamplingStarts.every((start, index) =>
+      start?.started === true &&
+      start.peerId === [publisherPeerBefore, viewerPeerBefore][index] &&
+      start.iceTransportCount > 0 &&
+      start.dtlsTransportCount > 0 &&
+      start.listenersAttached >= start.iceTransportCount + start.dtlsTransportCount
+    );
+    recordTelemetry('transport-observation', {
+      type: 'started',
+      startedAtMs: transportObservationStartedAtMs,
+      samplingIntervalMs: 250,
+      mode: impairmentMode,
+      aggregateFailureDeferralEnabled,
+      publisher: transportSamplingStarts[0],
+      viewer: transportSamplingStarts[1],
+      transportSamplingStarted
+    });
+    if (!transportSamplingStarted) {
+      throw new Error('transport observers did not attach to each initial publisher/viewer transport');
+    }
+
+    const faultStartedAt = Date.now();
+    const firstImpairmentSnapshot = await setUDPImpairment(publisherUfragBefore, true);
+    recordTelemetry('udp-impairment', {
+      type: 'enabled',
+      scenario: 'terminal-ice-failure',
+      faultStartedAt,
+      agentID: publisherAgentBefore.agentId,
+      snapshot: firstImpairmentSnapshot
+    });
+    const independentCDP = {
+      publisher: await probeCDPWithoutEvaluation(publisher.cdp, 'terminal-failure-before-restore'),
+      viewer: await probeCDPWithoutEvaluation(viewer.cdp, 'terminal-failure-before-restore')
+    };
+    const observeBrowserEvent = async (predicate, description, timeoutMS) => {
+      try {
+        return { event: await waitForBrowserEvent(publisher.cdp, predicate, description, timeoutMS), error: null };
+      } catch (error) {
+        const detail = scrubDiagnosticText(error && error.message || error);
+        recordTelemetry('browser-observation', { type: 'timeout', description, detail });
+        return { event: null, error: detail };
+      }
+    };
+    const disconnectedObservation = await observeBrowserEvent(event =>
+      event.type === 'pc.ice-state' && event.peerId === publisherPeerBefore &&
+      event.state === 'disconnected' && event.receivedAtMs >= faultStartedAt,
+    'publisher real ICE disconnected state before terminal failure',
+    30000);
+    const publisherDisconnectedEvent = disconnectedObservation.event;
+    const viewerStateAtPublisherDisconnected = publisherDisconnectedEvent
+      ? await viewer.cdp.evalScript(
+        `window.__hamiT02CapturePeerSnapshot(${JSON.stringify(viewerPeerBefore)}, 'publisher-ice-disconnected-viewer-state')`
+      )
+      : null;
+    const disconnectGraceObservation = publisherDisconnectedEvent
+      ? await observeBrowserEvent(event =>
+        event.type === 'hami.disconnected-grace-scheduled' &&
+        event.peerID === publisherPeerBefore &&
+        event.receivedAtMs >= publisherDisconnectedEvent.receivedAtMs,
+      'test-extended HamiClient disconnected-grace timer',
+      5000)
+      : { event: null, error: 'publisher ICE disconnected was not observed' };
+    const iceFailureObservationDeadline = faultStartedAt + iceFailureObservationTimeoutMS;
+    const failedObservation = await observeBrowserEvent(event =>
+      event.peerId === publisherPeerBefore &&
+      ((event.type === 'pc.ice-state' && event.state === 'failed') ||
+        (!aggregateFailureDeferralEnabled &&
+          event.type === 'pc.aggregate-state' && event.state === 'failed')) &&
+      event.receivedAtMs >= faultStartedAt,
+    aggregateFailureDeferralEnabled
+      ? 'publisher genuine ICE failed state with aggregate recovery deferred'
+      : 'publisher real browser ICE or aggregate terminal failed state',
+    aggregateFailureDeferralEnabled
+      ? Math.max(1, iceFailureObservationDeadline - Date.now())
+      : iceFailureObservationTimeoutMS);
+    const terminalFailureStateEvent = failedObservation.event;
+    let publisherFailedEvent = terminalFailureStateEvent?.type === 'pc.ice-state' &&
+      terminalFailureStateEvent.state === 'failed'
+      ? terminalFailureStateEvent
+      : null;
+    const hamiFailedHandlerObservation = publisherFailedEvent
+      ? await observeBrowserEvent(event =>
+        event.type === 'hami.media-peer-state' &&
+        event.kind === 'publisher' &&
+        event.peerID === publisherPeerBefore &&
+        event.state === 'failed' &&
+        event.peerStateObservationSource === 'iceConnectionState' &&
+        (event.peerICEState === 'failed' || event.peerConnectionState === 'failed') &&
+        event.receivedAtMs >= publisherFailedEvent.receivedAtMs,
+      'HamiClient handler receives the real publisher terminal failed state',
+      5000)
+      : { event: null, error: 'the browser did not report ICE failed' };
+    const publisherRecoveryBeginObservation = publisherFailedEvent
+      ? await observeBrowserEvent(event =>
+        event.type === 'hami.media-reconnect-begin' &&
+        event.kind === 'publisher' &&
+        event.peerID === publisherPeerBefore &&
+        event.triggerPath === 'ice-failed' &&
+        (event.peerICEState === 'failed' || event.peerConnectionState === 'failed') &&
+        event.receivedAtMs >= publisherFailedEvent.receivedAtMs,
+      'HamiClient starts publisher recovery from terminal failed',
+      5000)
+      : { event: null, error: 'recovery was not triggered by a real ICE failed state' };
+    let publisherConnectionFailedEvent = publisherPeerBefore
+      ? publisher.cdp.events.find(event =>
+        event.type === 'pc.aggregate-state' && event.peerId === publisherPeerBefore &&
+        event.state === 'failed' && event.receivedAtMs >= faultStartedAt
+      ) || null
+      : null;
+    const aggregateRecoveryBeginObservation = !publisherFailedEvent && !aggregateFailureDeferralEnabled
+      ? await observeBrowserEvent(event =>
+        event.type === 'hami.media-reconnect-begin' &&
+        event.kind === 'publisher' &&
+        event.peerID === publisherPeerBefore &&
+        event.triggerPath === 'aggregate-connection-failed' &&
+        event.peerConnectionState === 'failed' &&
+        event.peerICEState !== 'failed' &&
+        event.receivedAtMs >= (terminalFailureStateEvent?.receivedAtMs || faultStartedAt),
+      'aggregate connection failure HamiClient recovery path',
+      5000)
+      : { event: null, error: null };
+    publisherConnectionFailedEvent = publisherConnectionFailedEvent || publisher.cdp.events.find(event =>
+      event.type === 'pc.aggregate-state' && event.peerId === publisherPeerBefore &&
+      event.state === 'failed' && event.receivedAtMs >= faultStartedAt
+    ) || null;
+    publisherFailedEvent = publisherFailedEvent || publisher.cdp.events.find(event =>
+      event.type === 'pc.ice-state' && event.peerId === publisherPeerBefore &&
+      event.state === 'failed' && event.receivedAtMs >= faultStartedAt
+    ) || null;
+    const publisherFailed = Boolean(publisherFailedEvent);
+    const publisherDisconnected = Boolean(publisherDisconnectedEvent);
+    const publisherRecoveryBeginEvents = publisher.cdp.events.filter(event =>
+      event.type === 'hami.media-reconnect-begin' &&
+      event.kind === 'publisher' &&
+      event.peerID === publisherPeerBefore &&
+      event.receivedAtMs >= faultStartedAt
+    );
+    const hamiAggregateFailureHandlerEvent = publisher.cdp.events.find(event =>
+      event.type === 'hami.media-peer-state' &&
+      event.kind === 'publisher' &&
+      event.peerID === publisherPeerBefore &&
+      event.state === 'failed' &&
+      event.peerConnectionState === 'failed' &&
+      event.peerICEState !== 'failed' &&
+      event.peerStateObservationSource === 'connectionState' &&
+      event.receivedAtMs >= faultStartedAt
+    ) || null;
+    const aggregateFailureRecoveryDeferredEvent = publisher.cdp.events.find(event =>
+      event.type === 'hami.aggregate-failure-recovery-deferred' &&
+      event.kind === 'publisher' &&
+      event.peerID === publisherPeerBefore &&
+      event.receivedAtMs >= faultStartedAt
+    ) || null;
+    const aggregateFailureRecoveryDeferred = Boolean(aggregateFailureRecoveryDeferredEvent);
+    const hamiFailedHandlerEvent = hamiFailedHandlerObservation.event ||
+      publisher.cdp.events.find(event =>
+        event.type === 'hami.media-peer-state' &&
+        event.kind === 'publisher' &&
+        event.peerID === publisherPeerBefore &&
+        event.state === 'failed' &&
+        event.peerICEState === 'failed' &&
+        event.peerStateObservationSource === 'iceConnectionState' &&
+        event.receivedAtMs >= publisherFailedEvent?.receivedAtMs
+      ) || null;
+    const publisherRecoveryBeginEvent = publisherRecoveryBeginObservation.event ||
+      publisherRecoveryBeginEvents.find(event =>
+        event.triggerPath === 'ice-failed' &&
+        event.receivedAtMs >= publisherFailedEvent?.receivedAtMs
+      ) || null;
+    const publisherRecoverySignalsBeforeFailed = publisherFailedEvent
+      ? publisher.cdp.events.some(event =>
+      event.type === 'signaling.request' &&
+      ['/publisher/leave', '/publisher'].includes(event.path) &&
+      event.receivedAtMs >= faultStartedAt &&
+      event.receivedAtMs < publisherFailedEvent.receivedAtMs
+      )
+      : null;
+    const publisherRecoveryStartedBeforeFailed = publisherFailedEvent
+      ? publisherRecoverySignalsBeforeFailed ||
+        publisherRecoveryBeginEvents.some(event =>
+          event.receivedAtMs < publisherFailedEvent.receivedAtMs
+        )
+      : null;
+    const disconnectedGraceRecoveryBeginEvent = publisherRecoveryBeginEvents.find(event =>
+      event.triggerPath === 'ice-disconnected-grace'
+    ) || null;
+    const aggregateRecoveryBeginEvent = publisherRecoveryBeginEvents.find(event =>
+      event.triggerPath === 'aggregate-connection-failed'
+    ) || aggregateRecoveryBeginObservation.event;
+    let publisherICEFailedEvent = publisherFailedEvent;
+    const aggregateFailureObserved = Boolean(publisherConnectionFailedEvent);
+    const aggregateFailureObservedBeforeICEFailed = Boolean(
+      publisherConnectionFailedEvent &&
+      publisherFailedEvent &&
+      publisherConnectionFailedEvent.receivedAtMs < publisherFailedEvent.receivedAtMs
+    );
+    let genuineICEFailed = Boolean(publisherICEFailedEvent);
+    const recoveryTriggerCandidates = [
+      { event: publisherRecoveryBeginEvent, cause: 'ice-failed' },
+      { event: aggregateRecoveryBeginEvent, cause: 'aggregate-connection-failed' },
+      { event: disconnectedGraceRecoveryBeginEvent, cause: 'ice-disconnected-grace' }
+    ].filter(candidate => candidate.event)
+      .sort((left, right) => left.event.receivedAtMs - right.event.receivedAtMs);
+    const publisherRecoveryTriggerEvent = recoveryTriggerCandidates[0]?.event || null;
+    const publisherRecoveryTriggered = Boolean(publisherRecoveryTriggerEvent);
+    const publisherRecoveryTrigger = recoveryTriggerCandidates[0]?.cause || 'not-observed';
+    const expectedObservationSource = publisherRecoveryTrigger === 'ice-failed'
+      ? 'iceConnectionState'
+      : publisherRecoveryTrigger === 'aggregate-connection-failed'
+        ? 'connectionState'
+        : publisherRecoveryTrigger === 'ice-disconnected-grace'
+          ? 'iceConnectionState'
           : null;
+    const publisherRecoveryPathCorrelationPass = Boolean(
+      publisherRecoveryTriggerEvent &&
+      publisherRecoveryTriggerEvent.triggerPath === publisherRecoveryTrigger &&
+      publisherRecoveryTriggerEvent.peerStateObservationSource === expectedObservationSource &&
+      Number.isInteger(publisherRecoveryTriggerEvent.peerStateObservationSequence) &&
+      publisherRecoveryTriggerEvent.peerStateObservationSequence > 0
+    );
+    const disconnectedGraceTimer = disconnectGraceObservation.event;
+    const disconnectedGraceDeferred = Boolean(
+      disconnectedGraceTimer &&
+      disconnectedGraceTimer.requestedDelayMS === 16000 &&
+      disconnectedGraceTimer.effectiveDelayMS === disconnectedGraceExtensionMS &&
+      publisherFailedEvent &&
+      disconnectedGraceTimer.receivedAtMs < publisherFailedEvent.receivedAtMs
+    );
+    if ((!publisherFailedEvent && aggregateFailureDeferralEnabled) ||
+        (!publisherFailedEvent && !aggregateFailureObserved)) {
+      const impairmentRestoredAt = Date.now();
+      const firstImpairmentRestoredSnapshot = await setUDPImpairment(null, false);
+      const restoredPublisherAgent = firstImpairmentRestoredSnapshot.agents?.find(
+        agent => agent.agentId === publisherAgentBefore.agentId
+      ) || null;
+      const restoredViewerAgent = firstImpairmentRestoredSnapshot.agents?.find(
+        agent => agent.agentId === viewerAgentBefore.agentId
+      ) || null;
+      const publisherImpairmentCounters = {
+        droppedReads: restoredPublisherAgent?.droppedReads || 0,
+        droppedWrites: restoredPublisherAgent?.droppedWrites || 0
+      };
+      const viewerImpairmentCounters = {
+        droppedReads: restoredViewerAgent?.droppedReads || 0,
+        droppedWrites: restoredViewerAgent?.droppedWrites || 0
+      };
+      const publisherFailureSnapshot = await Promise.allSettled([publisher.cdp.evalScript(
+        `window.__hamiT02CapturePeerSnapshot(${JSON.stringify(publisherPeerBefore)}, 'strict-ice-failure-gate-stop')`
+      )]);
+      const viewerFailureSnapshot = await Promise.allSettled([viewer.cdp.evalScript(
+        `window.__hamiT02CapturePeerSnapshot(${JSON.stringify(viewerPeerBefore)}, 'publisher-only-impairment-gate-stop')`
+      )]);
+      const publisherTransportEvidence = peerTransportEvidence(publisher);
+      const viewerTransportEvidence = peerTransportEvidence(viewer);
+      const viewerICEStatesDuringBlackhole = viewer.cdp.events.filter(event =>
+        event.type === 'pc.state' && event.peerId === viewerPeerBefore &&
+        event.receivedAtMs >= faultStartedAt && event.receivedAtMs <= impairmentRestoredAt
+      );
+      const terminalSamples = serverEvidence.samples.filter(sample =>
+        Date.parse(sample.sampleAt) >= faultStartedAt
+      );
+      recordTelemetry('udp-impairment', {
+        type: 'restored-after-ice-failure-gate',
+        scenario: 'terminal-ice-failure',
+        restoredAt: impairmentRestoredAt,
+        aggregateFailureRecoveryDeferred,
+        publisherAgentID: publisherAgentBefore.agentId,
+        viewerAgentID: viewerAgentBefore.agentId,
+        publisherImpairmentCounters,
+        viewerImpairmentCounters,
+        terminalFailureStateEvent,
+        publisherConnectionFailedEvent,
+        hamiAggregateRecoveryBeginEvent: aggregateRecoveryBeginEvent,
+        snapshot: firstImpairmentRestoredSnapshot
+      });
+      const automaticCleanup = await runActiveScenarioCleanup();
+      recordTelemetry('scenario-cleanup', { type: 'stopped-without-ice-failed', result: automaticCleanup });
+      const automaticCleanupPassed = Boolean(automaticCleanup &&
+        automaticCleanup.allAgentsRemoved && automaticCleanup.allEndpointsRemoved &&
+        automaticCleanup.serverEvidenceStopped &&
+        automaticCleanup.transportObservationStop?.stopped === true &&
+        automaticCleanup.leaveActions.every(action => action.status === 'fulfilled') &&
+        automaticCleanup.recoveryInterceptionRestore.every(action =>
+          action.status === 'fulfilled' && action.restored
+        ) &&
+        automaticCleanup.impairmentDisable.every(action => action.status === 'fulfilled'));
+      const transportObservation = transportEvidenceSummary(
+        publisherTransportEvidence,
+        viewerTransportEvidence,
+        automaticCleanup?.transportObservationStop,
+        faultStartedAt,
+        { publisher: publisherPeerBefore, viewer: viewerPeerBefore },
+        transportSamplingStarts
+      );
+      testResults.T02TerminalFailure = {
+        pass: false,
+        aggregateFailureRecoveryPass: false,
+        genuineICEFailed,
+        genuineICEFailureRecoveryPass: false,
+        aggregateFailureDeferralEnabled,
+        aggregateFailureObserved,
+        aggregateFailureRecoveryDeferred,
+        aggregateFailureRecoveryDeferredEvent,
+        hamiAggregateFailureHandlerEvent,
+        reason: aggregateFailureDeferralEnabled && aggregateFailureObserved
+          ? 'Chromium did not emit genuine iceConnectionState=failed after aggregate connectionState=failed within the bounded observation'
+          : failedObservation.error || 'browser ICE or aggregate connection did not reach failed',
+        recoveryBaseline,
+        initialStats: projectServerStats(initialStats),
+        transportSamplingStarts,
+        transportObservation,
+        publisherRecoveryCorrelation: {
+          trigger: publisherRecoveryTrigger,
+          triggerEvent: publisherRecoveryTriggerEvent || null,
+          aggregateStateEvent: publisherConnectionFailedEvent || null,
+          nativeICEStateEvent: publisherICEFailedEvent || null,
+          hamiRecoveryHandlerEvent: publisherFailedEvent
+            ? hamiFailedHandlerEvent
+            : hamiAggregateFailureHandlerEvent,
+          recoveryBeginEvent: publisherRecoveryTriggerEvent || null,
+          recoveryRequest: null,
+          recoveryStarted: Boolean(publisherRecoveryTriggerEvent),
+          aggregateRecoveryDeferred: aggregateFailureRecoveryDeferred,
+          pathMatchesObservedTrigger: publisherRecoveryPathCorrelationPass
+        },
+        publisherPeerBefore,
+        viewerPeerBefore,
+        publisherAgentBefore,
+        viewerAgentBefore,
+        baselineCandidatePairs,
+        terminalFailureStateEvent,
+        publisherConnectionFailedEvent,
+        publisherDisconnectedEvent,
+        hamiAggregateRecoveryBeginEvent: aggregateRecoveryBeginEvent,
+        hamiAggregateRecoveryBeginError: aggregateRecoveryBeginObservation.error,
+        publisherRecoveryBeginEvents,
+        publisherRecoveryStartedBeforeFailed,
+        publisherRecoveryTrigger,
+        firstImpairmentSnapshot,
+        firstImpairmentRestoredSnapshot,
+        impairmentRestoredAt,
+        publisherImpairmentCounters,
+        viewerImpairmentCounters,
+        publisherFailureSnapshot: publisherFailureSnapshot[0].status === 'fulfilled'
+          ? publisherFailureSnapshot[0].value
+          : { error: scrubDiagnosticText(publisherFailureSnapshot[0].reason?.message || publisherFailureSnapshot[0].reason) },
+        viewerFailureSnapshot: viewerFailureSnapshot[0].status === 'fulfilled'
+          ? viewerFailureSnapshot[0].value
+          : { error: scrubDiagnosticText(viewerFailureSnapshot[0].reason?.message || viewerFailureSnapshot[0].reason) },
+        publisherTransportEvidence,
+        viewerTransportEvidence,
+        viewerICEStatesDuringBlackhole,
+        serverEvidenceSamples: terminalSamples,
+        automaticCleanup,
+        automaticCleanupPassed
+      };
+      await saveResults();
+      console.log('T02 aggregate-failure recovery:', aggregateFailureDeferralEnabled
+        ? 'DEFERRED for isolated genuine ICE-failure experiment'
+        : 'FAIL: no aggregate connection failure was observed');
+      console.log('T02 aggregate-failure recovery pass:', false);
+      console.log('T02 genuine ICE failed:', genuineICEFailed);
+      console.log('T02 genuine ICE failure recovery:', false);
+      console.log(JSON.stringify(testResults.T02TerminalFailure, null, 2));
+      console.log('Saved browser results to:', resultsPath);
+      console.log('Saved browser telemetry to:', telemetryPath);
+      cleanup();
+      process.exitCode = 1;
+      return;
+    }
+    const viewerStateAtAggregateFailure = await viewer.cdp.evalScript(
+      `window.__hamiT02CapturePeerSnapshot(${JSON.stringify(viewerPeerBefore)}, 'publisher-only-impairment-active')`
+    );
+    recordTelemetry('udp-impairment', {
+      type: 'viewer-state-at-publisher-aggregate-failure',
+      scenario: 'terminal-ice-failure',
+      faultStartedAt,
+      viewerPeerID: viewerPeerBefore,
+      connectionState: viewerStateAtAggregateFailure.connectionState,
+      iceConnectionState: viewerStateAtAggregateFailure.iceConnectionState,
+      stats: viewerStateAtAggregateFailure.stats
+    });
+    const publisherLeaveObservation = publisherRecoveryTriggered
+      ? await observeBrowserEvent(event =>
+        event.type === 'signaling.request' && event.path === '/publisher/leave' &&
+        event.receivedAtMs >= (publisherRecoveryTriggerEvent?.receivedAtMs || faultStartedAt),
+      'publisher recovery releases the old server endpoint',
+      30000)
+      : { event: null, error: 'no HamiClient recovery was initiated' };
+    const publisherRecoveryObservation = publisherLeaveObservation.event
+      ? await observeBrowserEvent(event =>
+        event.type === 'signaling.request' && event.path === '/publisher' &&
+        event.receivedAtMs > publisherLeaveObservation.event.receivedAtMs,
+      'publisher production recovery signaling request',
+      30000)
+      : { event: null, error: publisherLeaveObservation.error };
+    const publisherLeaveRequest = publisherLeaveObservation.event;
+    const publisherRecoveryRequest = publisherRecoveryObservation.event;
+
+    const publisherReplacementEvent = publisherRecoveryTriggered && publisherPeerBefore
+      ? await waitForBrowserEvent(publisher.cdp, event =>
+        event.type === 'pc.created' && event.peerId !== publisherPeerBefore &&
+        event.receivedAtMs >= faultStartedAt,
+      'publisher PeerConnection replacement after terminal failure', 30000)
+      : null;
+    const publisherConnectedEvent = publisherReplacementEvent
+      ? await waitForBrowserEvent(publisher.cdp, event =>
+        event.type === 'pc.state' && event.peerId === publisherReplacementEvent.peerId &&
+        ['connected', 'completed'].includes(event.iceConnectionState),
+      'replacement publisher ICE connection', 30000)
+      : null;
+    const publisherRejoined = Boolean(publisherReplacementEvent && publisherConnectedEvent);
+    const replacementPublisherUfrag = publisherConnectedEvent
+      ? await getPeerRemoteAnswerUfrag(
+        publisher.cdp, 'client.publishPC', publisherConnectedEvent.peerId
+      )
+      : null;
+    const replacementPublisherAgent = replacementPublisherUfrag
+      ? await setUDPImpairment(replacementPublisherUfrag, false)
+      : null;
+    const publisherAgentRotated = Boolean(replacementPublisherAgent &&
+      replacementPublisherAgent.registered &&
+      !replacementPublisherAgent.enabled &&
+      replacementPublisherUfrag !== publisherUfragBefore &&
+      replacementPublisherAgent.agentId !== publisherAgentBefore.agentId &&
+      replacementPublisherAgent.droppedReads === 0 &&
+      replacementPublisherAgent.droppedWrites === 0);
+    const impairmentRestoredAt = Date.now();
+    const firstImpairmentRestoredSnapshot = await setUDPImpairment(null, false);
+    const restoredPublisherAgent = firstImpairmentRestoredSnapshot.agents?.find(
+      agent => agent.agentId === publisherAgentBefore.agentId
+    ) || null;
+    const restoredViewerAgent = firstImpairmentRestoredSnapshot.agents?.find(
+      agent => agent.agentId === viewerAgentBefore.agentId
+    ) || null;
+    const publisherImpairmentCounters = {
+      mode: restoredPublisherAgent?.mode || null,
+      droppedReads: restoredPublisherAgent?.droppedReads || 0,
+      droppedWrites: restoredPublisherAgent?.droppedWrites || 0,
+      droppedBindingRequestsRead: restoredPublisherAgent?.droppedBindingRequestsRead || 0,
+      droppedBindingResponsesRead: restoredPublisherAgent?.droppedBindingResponsesRead || 0,
+      droppedBindingRequestsWritten: restoredPublisherAgent?.droppedBindingRequestsWritten || 0,
+      droppedBindingResponsesWritten: restoredPublisherAgent?.droppedBindingResponsesWritten || 0,
+      forwardedNonBindingReads: restoredPublisherAgent?.forwardedNonBindingReads || 0,
+      forwardedNonBindingWrites: restoredPublisherAgent?.forwardedNonBindingWrites || 0,
+      forwardedBindingIndicationsRead: restoredPublisherAgent?.forwardedBindingIndicationsRead || 0,
+      forwardedBindingIndicationsWritten: restoredPublisherAgent?.forwardedBindingIndicationsWritten || 0,
+      forwardedMalformedReads: restoredPublisherAgent?.forwardedMalformedReads || 0,
+      forwardedMalformedWrites: restoredPublisherAgent?.forwardedMalformedWrites || 0
+    };
+    const viewerImpairmentCounters = {
+      mode: restoredViewerAgent?.mode || null,
+      droppedReads: restoredViewerAgent?.droppedReads || 0,
+      droppedWrites: restoredViewerAgent?.droppedWrites || 0,
+      droppedBindingRequestsRead: restoredViewerAgent?.droppedBindingRequestsRead || 0,
+      droppedBindingResponsesRead: restoredViewerAgent?.droppedBindingResponsesRead || 0,
+      droppedBindingRequestsWritten: restoredViewerAgent?.droppedBindingRequestsWritten || 0,
+      droppedBindingResponsesWritten: restoredViewerAgent?.droppedBindingResponsesWritten || 0,
+      forwardedNonBindingReads: restoredViewerAgent?.forwardedNonBindingReads || 0,
+      forwardedNonBindingWrites: restoredViewerAgent?.forwardedNonBindingWrites || 0,
+      forwardedBindingIndicationsRead: restoredViewerAgent?.forwardedBindingIndicationsRead || 0,
+      forwardedBindingIndicationsWritten: restoredViewerAgent?.forwardedBindingIndicationsWritten || 0,
+      forwardedMalformedReads: restoredViewerAgent?.forwardedMalformedReads || 0,
+      forwardedMalformedWrites: restoredViewerAgent?.forwardedMalformedWrites || 0
+    };
+    const publisherImpairmentModeObserved = publisherImpairmentCounters.mode === impairmentMode &&
+      (impairmentMode === 'all-udp'
+        ? publisherImpairmentCounters.droppedReads > 0 &&
+          publisherImpairmentCounters.droppedWrites > 0
+        : impairmentMode === 'stun-binding-only' &&
+          publisherImpairmentCounters.droppedReads + publisherImpairmentCounters.droppedWrites > 0 &&
+          publisherImpairmentCounters.droppedReads ===
+            publisherImpairmentCounters.droppedBindingRequestsRead +
+            publisherImpairmentCounters.droppedBindingResponsesRead &&
+          publisherImpairmentCounters.droppedWrites ===
+            publisherImpairmentCounters.droppedBindingRequestsWritten +
+            publisherImpairmentCounters.droppedBindingResponsesWritten);
+    const publisherOnlyImpairmentObserved = publisherImpairmentModeObserved &&
+      viewerImpairmentCounters.droppedReads === 0 &&
+      viewerImpairmentCounters.droppedWrites === 0;
+    const viewerProtectionWindowEndAt = publisherLeaveRequest?.receivedAtMs ||
+      publisherConnectedEvent?.receivedAtMs || impairmentRestoredAt;
+    const viewerICEStatesDuringBlackhole = viewer.cdp.events.filter(event =>
+      event.type === 'pc.state' && event.peerId === viewerPeerBefore &&
+      event.receivedAtMs >= faultStartedAt && event.receivedAtMs <= viewerProtectionWindowEndAt
+    );
+    const viewerStayedConnectedDuringPublisherBlackhole = Boolean(
+      viewerStateAtPublisherDisconnected &&
+      viewerStateAtPublisherDisconnected.iceConnectionState === 'connected' &&
+      viewerStateAtPublisherDisconnected.connectionState === 'connected' &&
+      !viewerICEStatesDuringBlackhole.some(event =>
+        ['disconnected', 'failed', 'closed'].includes(event.iceConnectionState) ||
+        ['disconnected', 'failed', 'closed'].includes(event.connectionState)
+      ) && viewerImpairmentCounters.droppedReads === 0 &&
+      viewerImpairmentCounters.droppedWrites === 0
+    );
+    recordTelemetry('udp-impairment', {
+      type: 'restored-after-publisher-recovery',
+      scenario: 'terminal-ice-failure',
+      restoredAt: impairmentRestoredAt,
+      publisherAgentID: publisherAgentBefore.agentId,
+      viewerAgentID: viewerAgentBefore.agentId,
+      publisherImpairmentCounters,
+      viewerImpairmentCounters,
+      snapshot: firstImpairmentRestoredSnapshot
+    });
+    const publisherStable = publisherConnectedEvent && await waitUntil(() => {
+      const samples = serverEvidence.samples.filter(sample =>
+        Date.parse(sample.sampleAt) >= publisherConnectedEvent.receivedAtMs
+      );
+      return samples.length >= 2 &&
+        samples.slice(-2).every(sample => sample.stats.publishers === 1 &&
+          sample.stats.subscribers === 1 && sample.stats.tracks === 2 &&
+          sample.stats.subscriptions === 2);
+    }, 'exactly one publisher and viewer endpoint after publisher recovery', 15000);
+    const viewerReplacementEvent = publisherRejoined && publisherStable && viewerPeerBefore
+      ? await waitForBrowserEvent(viewer.cdp, event =>
+        event.type === 'pc.created' && event.peerId !== viewerPeerBefore &&
+        event.receivedAtMs >= faultStartedAt,
+      'viewer PeerConnection replacement', 30000)
+      : null;
+    const viewerConnectedEvent = viewerReplacementEvent
+      ? await waitForBrowserEvent(viewer.cdp, event =>
+        event.type === 'pc.state' && event.peerId === viewerReplacementEvent.peerId &&
+        ['connected', 'completed'].includes(event.iceConnectionState),
+      'replacement viewer ICE connection', 30000)
+      : null;
+    const viewerRejoined = Boolean(viewerReplacementEvent && viewerConnectedEvent);
+    if (viewerConnectedEvent) {
+      await viewer.cdp.evalScript(`(() => {
+        const subClient = members.get('t02-terminal-publisher')?.subClients?.[0];
+        if (subClient) window.__t02TerminalViewerClient = subClient;
+        return Boolean(window.__t02TerminalViewerClient?.pc);
       })()`);
-      return selectedCandidate !== null;
-    }, 'publisher selected ICE candidate for terminal failure', 15000);
-    if (!selectedFound || !selectedCandidate) throw new Error('publisher selected ICE candidate was unavailable');
-
-    await setUDPImpairment(`${selectedCandidate.address}:${selectedCandidate.port}`, true);
-    const publisherFailed = await waitUntil(
-      async () => publisher.cdp.evalScript(`window.__t02TerminalPublisherICEStates.includes('failed')`),
-      'publisher browser ICE state to become failed',
-      60000
-    );
-    const publisherDisconnected = await publisher.cdp.evalScript(`window.__t02TerminalPublisherICEStates.includes('disconnected')`);
-    await setUDPImpairment(null, false);
-
-    const publisherRejoined = publisherFailed && await waitUntil(
-      async () => publisher.cdp.evalScript(`(
-        client.publishPC &&
-        client.publishPC !== window.__t02TerminalPublisherPCBefore &&
-        ['connected', 'completed'].includes(client.publishPC.iceConnectionState)
-      )`),
-      'publisher to rejoin after real terminal ICE failure',
-      30000
-    );
-    const publisherStable = publisherRejoined && await waitUntil(async () => {
-      const stats = await getServerStats();
-      return stats.publishers === 1 && stats.subscribers === 1;
-    }, 'terminal publisher rejoin endpoint/admission counts', 15000);
-
-    const viewerRejoined = publisherStable && await waitUntil(
-      async () => viewer.cdp.evalScript(`(
-        window.__t02TerminalViewerClient.pc &&
-        window.__t02TerminalViewerClient.pc !== window.__t02TerminalViewerPCBefore &&
-        ['connected', 'completed'].includes(window.__t02TerminalViewerClient.pc.iceConnectionState)
-      )`),
-      'viewer to rejoin after real terminal ICE failure',
-      30000
-    );
-    const viewerCurrentTime = await viewer.cdp.evalScript(`members.get('t02-terminal-publisher')?.videoEl.currentTime ?? -1`);
-    const viewerMediaRecovered = viewerRejoined && await waitUntil(
-      async () => viewer.cdp.evalScript(`members.get('t02-terminal-publisher')?.videoEl.currentTime > ${viewerCurrentTime}`),
-      'decoded viewer media to advance after terminal rejoin',
-      15000
-    );
-    const viewerStable = viewerMediaRecovered && await waitUntil(async () => {
-      const stats = await getServerStats();
-      return stats.publishers === 1 && stats.subscribers === 1;
-    }, 'terminal viewer rejoin endpoint/admission counts', 15000);
-
-    const publisherIdentityPreserved = publisherRejoined &&
-      await publisher.cdp.evalScript(`({
+    }
+    const replacementViewerUfrag = viewerConnectedEvent
+      ? await getPeerRemoteAnswerUfrag(
+        viewer.cdp, 'window.__t02TerminalViewerClient.pc', viewerConnectedEvent.peerId
+      )
+      : null;
+    const replacementViewerAgent = replacementViewerUfrag
+      ? await setUDPImpairment(replacementViewerUfrag, false)
+      : null;
+    const viewerAgentRotated = Boolean(replacementViewerAgent &&
+      replacementViewerAgent.registered &&
+      !replacementViewerAgent.enabled &&
+      replacementViewerUfrag !== viewerUfragBefore &&
+      replacementViewerAgent.agentId !== viewerAgentBefore.agentId &&
+      replacementViewerAgent.droppedReads === 0 &&
+      replacementViewerAgent.droppedWrites === 0);
+    const rotatedAgentStateSnapshot = await setUDPImpairment(null, false);
+    const originalPublisherAgentAfterRotation = rotatedAgentStateSnapshot.agents?.find(
+      agent => agent.agentId === publisherAgentBefore.agentId
+    ) || null;
+    const originalViewerAgentAfterRotation = rotatedAgentStateSnapshot.agents?.find(
+      agent => agent.agentId === viewerAgentBefore.agentId
+    ) || null;
+    const publisherOldAgentRemoved = Boolean(originalPublisherAgentAfterRotation &&
+      !originalPublisherAgentAfterRotation.registered &&
+      !originalPublisherAgentAfterRotation.enabled);
+    const viewerOldAgentRemoved = Boolean(originalViewerAgentAfterRotation &&
+      !originalViewerAgentAfterRotation.registered &&
+      !originalViewerAgentAfterRotation.enabled);
+    const viewerMediaAtReattach = viewerConnectedEvent
+      ? await readViewerMediaCounters(viewer, 't02-terminal-publisher', viewerConnectedEvent.peerId)
+      : null;
+    const publisherMediaAtReattach = publisherConnectedEvent
+      ? await readPublisherMediaCounters(publisher)
+      : null;
+    const viewerMediaEvent = viewerConnectedEvent
+      ? await waitForBrowserEvent(viewer.cdp, event =>
+        event.type === 'video.frame' && event.frameCount > initialViewerFrames + 15 &&
+        event.receivedAtMs >= viewerConnectedEvent.receivedAtMs,
+      'decoded viewer frames after terminal rejoin', 30000)
+      : null;
+    const viewerMediaAfterRecovery = viewerMediaEvent
+      ? await readViewerMediaCounters(viewer, 't02-terminal-publisher', viewerConnectedEvent.peerId)
+      : null;
+    const publisherMediaAfterRecovery = viewerMediaEvent
+      ? await readPublisherMediaCounters(publisher)
+      : null;
+    const publisherMediaResumed = Boolean(publisherMediaAtReattach &&
+      publisherMediaAfterRecovery &&
+      publisherMediaAfterRecovery.audioPacketsSent > publisherMediaAtReattach.audioPacketsSent &&
+      publisherMediaAfterRecovery.videoPacketsSent > publisherMediaAtReattach.videoPacketsSent &&
+      publisherMediaAfterRecovery.videoFramesEncoded > publisherMediaAtReattach.videoFramesEncoded);
+    const audioPacketsResumed = Boolean(viewerMediaAtReattach && viewerMediaAfterRecovery &&
+      viewerMediaAfterRecovery.audioPacketsReceived > viewerMediaAtReattach.audioPacketsReceived);
+    const viewerVideoPacketsResumed = Boolean(viewerMediaAtReattach && viewerMediaAfterRecovery &&
+      viewerMediaAfterRecovery.videoPacketsReceived > viewerMediaAtReattach.videoPacketsReceived);
+    const viewerMediaRecovered = Boolean(viewerRejoined && viewerMediaEvent &&
+      audioPacketsResumed && viewerVideoPacketsResumed);
+    const recoveredPublisherIdentity = publisherRejoined
+      ? await publisher.cdp.evalScript(`(() => ({
         publisherID: client.publisherID,
         tokenSubject: window.inspectHamiToken(client.token)?.sub,
-        trackIDs: client._localStream.getTracks().map(track => track.id)
-      })`).then(identity =>
-        identity.publisherID === initialPublisherIdentity.publisherID &&
-        identity.tokenSubject === initialPublisherIdentity.tokenSubject &&
-        JSON.stringify(identity.trackIDs) === JSON.stringify(initialPublisherIdentity.trackIDs)
-      );
-    const viewerIdentityPreserved = viewerRejoined &&
-      await viewer.cdp.evalScript(`({
+        trackIDs: client._localStream.getTracks().map(track => track.id),
+        iceConnectionState: client.publishPC.iceConnectionState,
+        connectionState: client.publishPC.connectionState
+      }))()`)
+      : null;
+    const recoveredViewerIdentity = viewerRejoined
+      ? await viewer.cdp.evalScript(`(() => ({
         viewerID: window.__t02TerminalViewerClient.viewerID,
         subscriberID: window.__t02TerminalViewerClient.subscriberID,
         tokenSubject: window.inspectHamiToken(window.__t02TerminalViewerClient.token)?.sub,
-        trackIDs: window.__t02TerminalViewerClient._subscriptionTracks.map(track => track.trackID)
-      })`).then(identity =>
-        identity.viewerID === initialViewerIdentity.viewerID &&
-        identity.subscriberID === initialViewerIdentity.subscriberID &&
-        identity.tokenSubject === initialViewerIdentity.tokenSubject &&
-        JSON.stringify(identity.trackIDs) === JSON.stringify(initialViewerIdentity.trackIDs)
+        trackIDs: window.__t02TerminalViewerClient._subscriptionTracks.map(track => track.trackID),
+        iceConnectionState: window.__t02TerminalViewerClient.pc.iceConnectionState,
+        connectionState: window.__t02TerminalViewerClient.pc.connectionState
+      }))()`)
+      : null;
+    const viewerStable = viewerMediaRecovered && await waitUntil(() => {
+      const samples = serverEvidence.samples.filter(sample =>
+        Date.parse(sample.sampleAt) >= viewerMediaEvent.receivedAtMs
       );
-
-    await publisher.cdp.evalScript(`(
-      window.__t02TerminalFailedCountBeforeLeave =
-        window.__t02TerminalPublisherICEStates.filter(state => state === 'failed').length,
-      true
-    )`);
-    let leaveSelectedCandidate = null;
-    const leaveSelectedFound = await waitUntil(async () => {
-      leaveSelectedCandidate = await publisher.cdp.evalScript(`(async () => {
-        const stats = await client.publishPC.getStats();
-        let pair = null;
-        stats.forEach(report => {
-          if (report.type === 'candidate-pair' &&
-              report.state === 'succeeded' &&
-              (report.nominated || report.selected)) pair = report;
-        });
-        if (!pair) return null;
-        const candidate = stats.get(pair.localCandidateId);
-        return candidate && candidate.address && candidate.port
-          ? { address: candidate.address, port: candidate.port }
-          : null;
-      })()`);
-      return leaveSelectedCandidate !== null;
-    }, 'replacement publisher selected candidate before explicit leave', 15000);
-    if (!leaveSelectedFound || !leaveSelectedCandidate) {
-      throw new Error('replacement publisher selected ICE candidate was unavailable');
-    }
-    await setUDPImpairment(`${leaveSelectedCandidate.address}:${leaveSelectedCandidate.port}`, true);
-    const leavePublisherFailed = await waitUntil(
-      async () => publisher.cdp.evalScript(`(
-        window.__t02TerminalPublisherICEStates.filter(state => state === 'failed').length >
-          window.__t02TerminalFailedCountBeforeLeave &&
-        client.publishPC !== window.__t02TerminalPublisherPCBefore
-      )`),
-      'replacement publisher ICE state to become failed before leave',
-      60000
+      return samples.length >= 2 &&
+        samples.slice(-2).every(sample => sample.stats.publishers === 1 &&
+          sample.stats.subscribers === 1 && sample.stats.tracks === 2 &&
+          sample.stats.subscriptions === 2);
+    }, 'exactly one publisher and viewer endpoint after viewer recovery', 15000);
+    const packetFlowResumed = viewerMediaEvent
+      ? await waitUntil(() => {
+        const samples = serverEvidence.samples.filter(sample =>
+          Date.parse(sample.sampleAt) >= viewerMediaEvent.receivedAtMs &&
+          sample.stats.publishers === 1 && sample.stats.subscribers === 1 &&
+          sample.stats.tracks === 2 && sample.stats.subscriptions === 2
+        );
+        return samples.length >= 2 &&
+          samples.at(-1).stats.rtp_ingress_packets > samples[0].stats.rtp_ingress_packets &&
+          samples.at(-1).stats.rtp_forwarded_packets > samples[0].stats.rtp_forwarded_packets;
+      }, 'server ingress and forwarding resume after terminal rejoin', 10000)
+      : false;
+    const publisherReplacementTracks = publisher.cdp.events.filter(event =>
+      event.type === 'pc.local-track' && event.peerId === publisherReplacementEvent?.peerId
+    ).map(event => event.trackId).sort();
+    const publisherTrackEventsPreserved = publisherRejoined &&
+      initialPublisherIdentity.publisherID === 't02-terminal-publisher' &&
+      initialPublisherIdentity.tokenSubject === initialPublisherIdentity.publisherID &&
+      JSON.stringify(publisherReplacementTracks) === JSON.stringify([...initialPublisherIdentity.trackIDs].sort());
+    const viewerRequestsAfterFault = viewer.cdp.events.filter(event =>
+      event.type === 'signaling.request' && event.path === '/viewer' &&
+      event.receivedAtMs >= faultStartedAt
     );
-    await publisher.cdp.evalScript(`(
-      window.__t02TerminalPublisherPCBeforeLeave = client.publishPC,
-      window.__t02TerminalPublisherCountBeforeLeave =
-        window.__t02TerminalPublisherSignalingCounts.publisher,
-      true
-    )`);
-    await publisher.cdp.evalScript(`(async () => {
-      await client.leave();
-      return true;
-    })()`);
-    await setUDPImpairment(null, false);
+    const viewerRequestIdentityPreserved = viewerRejoined &&
+      viewerRequestsAfterFault.some(event =>
+        event.body.viewer_id === initialViewerIdentity.viewerID &&
+        (event.body.subscriber_id === initialViewerIdentity.subscriberID ||
+          event.body.viewer_id === initialViewerIdentity.subscriberID) &&
+        JSON.stringify((event.body.keys || []).map(key => key.track_id).sort()) ===
+          JSON.stringify([...initialViewerIdentity.trackIDs].sort())
+      );
+    const publisherIdentityPreserved = publisherTrackEventsPreserved &&
+      recoveredPublisherIdentity?.publisherID === initialPublisherIdentity.publisherID &&
+      recoveredPublisherIdentity?.tokenSubject === initialPublisherIdentity.tokenSubject &&
+      JSON.stringify([...recoveredPublisherIdentity.trackIDs].sort()) ===
+        JSON.stringify([...initialPublisherIdentity.trackIDs].sort());
+    const viewerIdentityPreserved = viewerRequestIdentityPreserved &&
+      recoveredViewerIdentity?.viewerID === initialViewerIdentity.viewerID &&
+      recoveredViewerIdentity?.subscriberID === initialViewerIdentity.subscriberID &&
+      recoveredViewerIdentity?.tokenSubject === initialViewerIdentity.tokenSubject &&
+      JSON.stringify([...recoveredViewerIdentity.trackIDs].sort()) ===
+        JSON.stringify([...initialViewerIdentity.trackIDs].sort());
+
+    const publishRequestCountBeforeLeave = publisher.cdp.events.filter(event =>
+      event.type === 'signaling.request' && event.path === '/publisher'
+    ).length;
+    const viewerRequestCountBeforeLeave = viewer.cdp.events.filter(event =>
+      event.type === 'signaling.request' && event.path === '/viewer'
+    ).length;
+    const leaveAction = await Promise.allSettled([
+      publisher.cdp.evalScript(`(async () => {
+        await client.leave();
+        return true;
+      })()`, 5000),
+      viewer.cdp.evalScript(`(async () => {
+        await window.__t02TerminalViewerClient.leave();
+        return true;
+      })()`, 5000)
+    ]);
+    leaveAction.forEach((action, index) => recordTelemetry('page-action', {
+      type: 'explicit-leave',
+      page: ['publisher', 'viewer-subscription'][index],
+      status: action.status,
+      error: action.status === 'rejected' ? scrubDiagnosticText(action.reason?.message || action.reason) : undefined
+    }));
     const publisherLeaveDrained = await waitUntil(async () => {
       const stats = await getServerStats();
       return stats.publishers === 0 && stats.subscribers === 0;
     }, 'explicit terminal publisher leave cleanup', 15000);
-    const publisherLeaveStayedClosed = publisherLeaveDrained && await remainsTrue(async () => {
-      const state = await publisher.cdp.evalScript(`(
-        client.getState() === 'left' &&
-        client.publishPC === null &&
-        window.__t02TerminalPublisherSignalingCounts.publisher ===
-          window.__t02TerminalPublisherCountBeforeLeave
-      )`);
-      const stats = await getServerStats();
-      return state && stats.publishers === 0 && stats.subscribers === 0;
-    }, 2000);
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    const publisherRequestCountAfterLeave = publisher.cdp.events.filter(event =>
+      event.type === 'signaling.request' && event.path === '/publisher'
+    ).length;
+    const viewerRequestCountAfterLeave = viewer.cdp.events.filter(event =>
+      event.type === 'signaling.request' && event.path === '/viewer'
+    ).length;
+    const publisherRequestsAfterLeave = publisherRequestCountAfterLeave - publishRequestCountBeforeLeave;
+    const viewerRequestsAfterLeave = viewerRequestCountAfterLeave - viewerRequestCountBeforeLeave;
+    const publisherLeaveStayedClosed = publisherLeaveDrained &&
+      leaveAction.every(action => action.status === 'fulfilled') &&
+      publisherRequestsAfterLeave === 0 && viewerRequestsAfterLeave === 0;
 
     const ghostCheck = await waitUntil(async () => {
       const stats = await getServerStats();
@@ -1471,18 +5034,182 @@ async function main() {
         stats.subscribers === 0 &&
         (stats.peers === undefined || stats.peers === 0);
     }, 'ghost membership and endpoint cleanup', 15000);
+    const terminalSamples = serverEvidence.samples.filter(sample =>
+      Date.parse(sample.sampleAt) >= faultStartedAt
+    );
+    const independentCDPAfterRecovery = {
+      publisher: await probeCDPWithoutEvaluation(publisher.cdp, 'terminal-failure-recovered'),
+      viewer: await probeCDPWithoutEvaluation(viewer.cdp, 'terminal-failure-recovered')
+    };
+    const runtimeProbe = {
+      publisher: await probePageRuntimeOnce(publisher.cdp, 'terminal-publisher-after-recovery-window'),
+      viewer: await probePageRuntimeOnce(viewer.cdp, 'terminal-viewer-after-recovery-window')
+    };
+    const publisherHeartbeat = heartbeatEvidence(publisher.cdp, faultStartedAt);
+    const viewerHeartbeat = heartbeatEvidence(viewer.cdp, faultStartedAt);
+    const publisherTransportEvidence = peerTransportEvidence(publisher);
+    const viewerTransportEvidence = peerTransportEvidence(viewer);
+    const automaticCleanup = await runActiveScenarioCleanup();
+    recordTelemetry('scenario-cleanup', { type: 'completed', result: automaticCleanup });
+    const automaticCleanupPassed = Boolean(automaticCleanup &&
+      automaticCleanup.allAgentsRemoved && automaticCleanup.allEndpointsRemoved &&
+      automaticCleanup.serverEvidenceStopped &&
+      automaticCleanup.transportObservationStop?.stopped === true &&
+      automaticCleanup.leaveActions.every(action => action.status === 'fulfilled') &&
+      automaticCleanup.recoveryInterceptionRestore.every(action =>
+        action.status === 'fulfilled' && action.restored
+      ) &&
+      automaticCleanup.impairmentDisable.every(action => action.status === 'fulfilled'));
+    const transportObservation = transportEvidenceSummary(
+      publisherTransportEvidence,
+      viewerTransportEvidence,
+      automaticCleanup?.transportObservationStop,
+      faultStartedAt,
+      { publisher: publisherPeerBefore, viewer: viewerPeerBefore },
+      transportSamplingStarts
+    );
 
-    testResults.T02TerminalFailure = {
-      pass: initialStats.publishers === 1 && initialStats.subscribers === 1 &&
-        publisherFailed && publisherDisconnected && publisherRejoined && publisherStable &&
+    publisherICEFailedEvent = publisherICEFailedEvent || publisher.cdp.events.find(event =>
+      event.type === 'pc.ice-state' && event.peerId === publisherPeerBefore &&
+      event.state === 'failed' && event.receivedAtMs >= faultStartedAt
+    ) || null;
+    genuineICEFailed = Boolean(publisherICEFailedEvent);
+    const recoveryAssertionsPass = recoveryBaseline.pass && initialStats.publishers === 1 &&
+        initialStats.subscribers === 1 && initialStats.tracks === 2 &&
+        initialStats.subscriptions === 2 &&
+        publisherDisconnected &&
+        publisherRecoveryTriggered && Boolean(publisherLeaveRequest) &&
+        Boolean(publisherRecoveryRequest) &&
+        publisherRejoined && publisherStable &&
         viewerRejoined && viewerStable && viewerMediaRecovered &&
-        publisherIdentityPreserved && viewerIdentityPreserved &&
-        leavePublisherFailed && publisherLeaveStayedClosed && ghostCheck,
+        audioPacketsResumed && viewerVideoPacketsResumed && publisherMediaResumed &&
+        publisherIdentityPreserved && viewerIdentityPreserved && packetFlowResumed &&
+        publisherRecoveryPathCorrelationPass &&
+        publisherOnlyImpairmentObserved && viewerStayedConnectedDuringPublisherBlackhole &&
+        publisherAgentRotated && viewerAgentRotated &&
+        publisherOldAgentRemoved && viewerOldAgentRemoved &&
+        publisherLeaveStayedClosed && ghostCheck &&
+        leaveAction.every(action => action.status === 'fulfilled') &&
+        automaticCleanupPassed;
+    const genuineICEFailureRecoveryPass = genuineICEFailed &&
+      Boolean(hamiFailedHandlerEvent) && Boolean(publisherRecoveryBeginEvent) &&
+      publisherRecoveryPathCorrelationPass &&
+      disconnectedGraceDeferred && publisherRecoveryStartedBeforeFailed === false &&
+      (!aggregateFailureDeferralEnabled ||
+        !aggregateFailureObservedBeforeICEFailed || aggregateFailureRecoveryDeferred) &&
+      recoveryAssertionsPass;
+    const aggregateFailureRecoveryPass = !aggregateFailureDeferralEnabled &&
+      aggregateFailureObserved &&
+      publisherConnectionFailedEvent?.iceConnectionState !== 'failed' &&
+      Boolean(hamiAggregateFailureHandlerEvent) &&
+      Boolean(aggregateRecoveryBeginEvent) &&
+      publisherRecoveryTrigger === 'aggregate-connection-failed' &&
+      recoveryAssertionsPass;
+    testResults.T02TerminalFailure = {
+      pass: aggregateFailureRecoveryPass || genuineICEFailureRecoveryPass,
+      aggregateFailureRecoveryPass,
+      genuineICEFailed,
+      genuineICEFailureRecoveryPass,
+      aggregateFailureDeferralEnabled,
+      aggregateFailureObservedBeforeICEFailed,
+      aggregateFailureRecoveryDeferred,
+      aggregateFailureRecoveryDeferredEvent,
+      transportSamplingStarts,
+      transportObservation,
+      publisherRecoveryCorrelation: {
+        trigger: publisherRecoveryTrigger,
+        triggerEvent: publisherRecoveryTriggerEvent || null,
+        aggregateStateEvent: publisherConnectionFailedEvent || null,
+        nativeICEStateEvent: publisherICEFailedEvent || null,
+        hamiRecoveryHandlerEvent: publisherFailedEvent
+          ? hamiFailedHandlerEvent
+          : hamiAggregateFailureHandlerEvent,
+        recoveryBeginEvent: publisherRecoveryTriggerEvent || null,
+        recoveryRequest: publisherRecoveryRequest || null,
+        recoveryStarted: Boolean(publisherRecoveryTriggerEvent && publisherRecoveryRequest),
+        pathMatchesObservedTrigger: publisherRecoveryPathCorrelationPass
+      },
       initialEndpoints: { publishers: initialStats.publishers, subscribers: initialStats.subscribers },
-      publisherICEStates: await publisher.cdp.evalScript(`window.__t02TerminalPublisherICEStates`),
-      viewerICEStates: await viewer.cdp.evalScript(`window.__t02TerminalViewerICEStates`),
+      publisherPeerBefore,
+      viewerPeerBefore,
+      publisherAgentBefore,
+      viewerAgentBefore,
+      baselineCandidatePairs,
+      publisherFailedEvent,
+      publisherConnectionFailedEvent,
+      publisherDisconnectedEvent,
+      hamiAggregateFailureHandlerEvent,
+      disconnectedGraceTimer,
+      disconnectedGraceDeferred,
+      recoveryInstrumentation,
+      iceFailureObservationTimeoutMS,
+      iceFailureObservationError: failedObservation.error,
+      disconnectedObservationError: disconnectedObservation.error,
+      publisherICEFailedEvent,
+      hamiFailedHandlerEvent,
+      hamiFailedHandlerError: hamiFailedHandlerObservation.error,
+      publisherRecoveryBeginEvent,
+      publisherRecoveryBeginError: publisherRecoveryBeginObservation.error,
+      publisherRecoveryStartedBeforeFailed,
+      publisherRecoverySignalsBeforeFailed,
+      aggregateFailureObserved,
+      publisherRecoveryTriggerEvent,
+      viewerStateAtPublisherDisconnected,
+      viewerStateAtAggregateFailure,
+      hamiRecoveryHandlerEvent: publisherFailedEvent
+        ? hamiFailedHandlerEvent
+        : hamiAggregateFailureHandlerEvent,
+      publisherLeaveRequest,
+      publisherLeaveRequestError: publisherLeaveObservation.error,
+      publisherRecoveryRequest,
+      publisherRecoveryRequestError: publisherRecoveryObservation.error,
+      publisherRecoveryTrigger,
+      publisherRecoveryPathCorrelationPass,
+      publisherRecoveryLatencyMs: publisherRecoveryRequest && publisherRecoveryTriggerEvent
+        ? publisherRecoveryRequest.receivedAtMs - publisherRecoveryTriggerEvent.receivedAtMs
+        : null,
+      publisherLeaveLatencyMs: publisherLeaveRequest && publisherRecoveryTriggerEvent
+        ? publisherLeaveRequest.receivedAtMs - publisherRecoveryTriggerEvent.receivedAtMs
+        : null,
+      firstImpairmentSnapshot,
+      firstImpairmentRestoredSnapshot,
+      impairmentRestoredAt,
+      publisherImpairmentCounters,
+      viewerImpairmentCounters,
+      publisherOnlyImpairmentObserved,
+      viewerICEStatesDuringBlackhole,
+      viewerStayedConnectedDuringPublisherBlackhole,
+      publisherReplacementEvent,
+      publisherConnectedEvent,
+      replacementPublisherAgent,
+      publisherAgentRotated,
+      viewerReplacementEvent,
+      viewerConnectedEvent,
+      replacementViewerAgent,
+      viewerAgentRotated,
+      rotatedAgentStateSnapshot,
+      publisherOldAgentRemoved,
+      viewerOldAgentRemoved,
+      initialPublisherIdentity,
+      recoveredPublisherIdentity,
+      initialViewerIdentity,
+      recoveredViewerIdentity,
+      initialViewerFrameCount: initialViewerFrames,
+      recoveredViewerFrame: viewerMediaEvent,
+      recoveryBaseline,
+      initialViewerMedia: recoveryBaseline.viewerMediaAfter,
+      publisherMediaBeforeImpairment: recoveryBaseline.publisherMediaAfter,
+      viewerMediaBeforeImpairment: recoveryBaseline.viewerMediaAfter,
+      publisherMediaAtReattach,
+      publisherMediaAfterRecovery,
+      publisherMediaResumed,
+      viewerMediaAtReattach,
+      viewerMediaAfterRecovery,
+      audioPacketsResumed,
+      viewerVideoPacketsResumed,
       publisherDisconnected,
       publisherFailed,
+      genuineICEFailed,
       publisherRejoined,
       publisherStable,
       viewerRejoined,
@@ -1490,13 +5217,44 @@ async function main() {
       viewerMediaRecovered,
       publisherIdentityPreserved,
       viewerIdentityPreserved,
-      leavePublisherFailed,
       publisherLeaveStayedClosed,
-      ghostCheck
+      publishRequestCountBeforeLeave,
+      publisherRequestCountAfterLeave,
+      publisherRequestsAfterLeave,
+      viewerRequestCountBeforeLeave,
+      viewerRequestCountAfterLeave,
+      viewerRequestsAfterLeave,
+      cleanupActions: leaveAction.map(action => ({
+        status: action.status,
+        error: action.status === 'rejected' ? scrubDiagnosticText(action.reason?.message || action.reason) : undefined
+      })),
+      ghostCheck,
+      packetFlowResumed,
+      serverEvidenceSamples: terminalSamples,
+      publisherTransportEvidence,
+      viewerTransportEvidence,
+      automaticCleanup,
+      automaticCleanupPassed,
+      serverOnTrackLogObserved: serverLogEvents.some(message => /OnTrack/i.test(message)),
+      publisherHeartbeat,
+      viewerHeartbeat,
+      runtimeProbe,
+      independentCDP,
+      independentCDPAfterRecovery
     };
-    fs.writeFileSync(resultsPath, JSON.stringify(testResults, null, 2));
-    console.log('T02 terminal failure result:', testResults.T02TerminalFailure.pass ? 'PASS' : 'FAIL');
+    await saveResults();
+    console.log(
+      'T02 aggregate-failure recovery:',
+      testResults.T02TerminalFailure.aggregateFailureRecoveryPass ? 'PASS' : 'FAIL'
+    );
+    console.log('T02 genuine ICE failed:', testResults.T02TerminalFailure.genuineICEFailed);
+    console.log(
+      'T02 genuine ICE failure recovery:',
+      testResults.T02TerminalFailure.genuineICEFailureRecoveryPass ? 'PASS' : 'FAIL'
+    );
     console.log(JSON.stringify(testResults.T02TerminalFailure, null, 2));
+    console.log('Saved browser results to:', resultsPath);
+    console.log('Saved browser telemetry to:', telemetryPath);
     cleanup();
     process.exitCode = testResults.T02TerminalFailure.pass ? 0 : 1;
     return;
@@ -1673,10 +5431,11 @@ async function main() {
       explicitPublisherLeaveSuppressedReconnect,
       publisherLeaveStayedClosed
     };
-    fs.writeFileSync(resultsPath, JSON.stringify(testResults, null, 2));
+    await saveResults();
     console.log('T02 reconnect result:', testResults.T02Reconnect.pass ? 'PASS' : 'FAIL');
     console.log(JSON.stringify(testResults.T02Reconnect, null, 2));
     console.log('Saved browser results to:', resultsPath);
+    console.log('Saved browser telemetry to:', telemetryPath);
     cleanup();
     process.exitCode = testResults.T02Reconnect.pass ? 0 : 1;
     return;
@@ -2366,8 +6125,9 @@ async function main() {
     completedAt: new Date().toISOString()
   };
 
-  fs.writeFileSync(resultsPath, JSON.stringify(testResults, null, 2));
+  await saveResults();
   console.log("Saved browser results to:", resultsPath);
+  console.log("Saved browser telemetry to:", telemetryPath);
   console.log("=== ALL TEST RESULTS ===");
   console.log(JSON.stringify(testResults, null, 2));
 
@@ -2376,15 +6136,31 @@ async function main() {
   process.exitCode = testResults['S12'].pass ? 0 : 1;
 }
 
-main().catch(err => {
+main().catch(async err => {
+  try {
+    const result = await runActiveScenarioCleanup();
+    recordTelemetry('scenario-cleanup', { type: 'error-path', result });
+  } catch (cleanupError) {
+    recordTelemetry('scenario-cleanup', {
+      type: 'error-path-failed',
+      message: scrubDiagnosticText(cleanupError && cleanupError.message || cleanupError)
+    });
+  }
   console.error("Test error:", err);
+  recordTelemetry('run', { type: 'failed', error: scrubDiagnosticText(err && err.message ? err.message : err) });
   if (resultsFileReserved && !fs.existsSync(resultsPath)) {
-    fs.writeFileSync(resultsPath, JSON.stringify({
-      status: 'failed',
-      error: err && err.message ? err.message : String(err),
-      partial_results: testResults,
-      failed_at: new Date().toISOString()
-    }, null, 2));
+    try {
+      testResults.status = 'failed';
+      testResults.error = scrubDiagnosticText(err && err.message ? err.message : err);
+      testResults.partial_results = { ...testResults };
+      testResults.failed_at = new Date().toISOString();
+      testResults.diagnostics = telemetrySummary();
+      await finalizeTelemetry();
+      fs.writeFileSync(resultsPath, JSON.stringify(testResults, null, 2));
+      console.error('Saved failure telemetry to:', telemetryPath);
+    } catch (writeError) {
+      console.error('Failed to persist browser diagnostics:', scrubDiagnosticText(writeError.message || writeError));
+    }
   }
   cleanup();
   process.exitCode = 1;

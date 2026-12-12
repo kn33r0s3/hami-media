@@ -73,15 +73,23 @@ This exercises a local simulated publisher/viewer path and prints its run report
 
 ## Quickstart: real browser stream on this machine
 
-You need Go 1.26 or newer and OpenSSL. This starts one loopback-only server:
+You need Go 1.26 or newer and OpenSSL. From the repository root, run this
+loopback-only launcher:
 
 ```sh
-git clone https://github.com/kn33r0s3/hami-media.git
-cd hami-media
-go build -trimpath -o hami-media .
-HAMI_SFU_HMAC_KEY="$(openssl rand -hex 32)" HAMI_SFU_ROOM=demo \
-  ./hami-media -mode serve -serve-listen 127.0.0.1:8080
+set -eu
+umask 077
+key_file="$(mktemp)"
+trap 'rm -f "$key_file"' EXIT
+chmod 600 "$key_file"
+openssl rand -hex 32 > "$key_file"
+HAMI_SFU_HMAC_KEY_FILE="$key_file" HAMI_SFU_ROOM=demo \
+  go run . -mode serve -serve-listen 127.0.0.1:8080
 ```
+
+`go run .` builds and runs the current checkout; no old binary is reused. The
+HMAC secret is written only to a private temporary file, never printed, and
+removed when the server exits. Do not enable shell tracing for this command.
 
 Open these pages in the same machine's browser:
 
@@ -93,9 +101,12 @@ http://127.0.0.1:8080/examples/viewer.html
 Use room `demo`, click **Go Live** on the streamer page, allow camera/mic
 access, then click **Watch Room** on the viewer page. Both pages mint
 short-lived local tokens automatically. Press Ctrl-C in the terminal to stop
-the server. This verifies a real browser media path on loopback; it does not
-verify remote networking, NAT traversal, or production capacity. For the
-simulated Pion smoke test and more setup notes, see [Setup](docs/setup.md).
+the server. Keep the streamer's filter on **None** or a built-in color look;
+**Aviators (DeepAR sample)** requires a valid DeepAR key for this origin and
+shows a filter error if none is entered. This verifies a real browser media
+path on loopback; it does not verify remote networking, NAT traversal, or
+production capacity. For the simulated Pion smoke test and more setup notes,
+see [Setup](docs/setup.md).
 
 Run the tests:
 

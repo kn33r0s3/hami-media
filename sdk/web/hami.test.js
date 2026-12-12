@@ -9,6 +9,7 @@ function fakePeerConnection(calls, options = {}) {
   const peer = {
     iceGatheringState: options.gathering ? 'gathering' : 'complete',
     iceConnectionState: 'new',
+    connectionState: 'new',
     localDescription: null,
     addTransceiver(track, init) {
       calls.push({ track, init });
@@ -22,6 +23,12 @@ function fakePeerConnection(calls, options = {}) {
     removeEventListener(name, handler) {
       const handlers = listeners.get(name);
       if (handlers) handlers.delete(handler);
+    },
+    emitStateChange(eventName) {
+      const event = { type: eventName, target: peer };
+      for (const handler of listeners.get(eventName) || []) handler(event);
+      const propertyHandler = peer['on' + eventName];
+      if (typeof propertyHandler === 'function') propertyHandler(event);
     },
     completeICEGathering() {
       peer.iceGatheringState = 'complete';
@@ -40,7 +47,11 @@ function fakePeerConnection(calls, options = {}) {
     async setRemoteDescription() {},
     setICEState(state) {
       peer.iceConnectionState = state;
-      if (typeof peer.oniceconnectionstatechange === 'function') peer.oniceconnectionstatechange();
+      peer.emitStateChange('iceconnectionstatechange');
+    },
+    setConnectionState(state) {
+      peer.connectionState = state;
+      peer.emitStateChange('connectionstatechange');
     },
     close() {
       peer.closed = true;
@@ -685,6 +696,23 @@ test('explicit leave suppresses automatic reconnect after peer closure', async (
   assert.equal(client.publishPC, null);
 });
 
+test('media recovery re-arms active state if lifecycle cleanup cleared it', async () => {
+  const { client, peers, posts } = newClient({
+    autoReconnect: true
+  });
+  client._reconnectDelay = async () => {};
+  await client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+  const firstPeer = client.publishPC;
+
+  client._publisherActive = false;
+  await client._recoverMediaPeer('publisher', firstPeer, client._publisherReconnectGeneration);
+
+  assert.equal(client._publisherActive, true);
+  assert.equal(peers.length, 2);
+  assert.equal(posts.filter(call => call.path === '/publisher').length, 2);
+  await client.leave();
+});
+
 test('duplicate terminal callbacks do not start concurrent reconnect attempts', async () => {
   const { client, peers, posts } = newClient({ autoReconnect: true });
   client._reconnectDelay = async () => {};
@@ -1279,4 +1307,104 @@ test('stopPublishing stops active screen share tracks', async () => {
     if (originalNavigatorDesc) Object.defineProperty(globalThis, 'navigator', originalNavigatorDesc);
     else delete globalThis.navigator;
   }
+});
+
+
+test('terminal connectionState failure triggers reconnect even when iceConnectionState stays disconnected', async () => {
+  const { client, peers, posts } = newClient({
+    autoReconnect: true,
+    publisherID: 'stable-publisher',
+    token: 'stable-token'
+  });
+  client._reconnectDelay = async () => {};
+  client._setTimer = () => 999; // keep disconnected grace timer pending
+  client._clearTimer = () => {};
+
+  await client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+  const firstPeer = client.publishPC;
+  firstPeer.iceConnectionState = 'disconnected';
+  firstPeer.connectionState = 'disconnected';
+  if (typeof firstPeer.oniceconnectionstatechange === 'function') firstPeer.oniceconnectionstatechange();
+  assert.equal(peers.length, 1);
+
+  // Simulate Chromium where aggregate connectionState transitions to 'failed'
+  // while iceConnectionState remains 'disconnected'.
+  firstPeer.connectionState = 'failed';
+  if (typeof firstPeer.onconnectionstatechange === 'function') firstPeer.onconnectionstatechange();
+  await client._publisherReconnectPromise;
+
+  assert.equal(peers.length, 2, 'HamiClient must reconnect when connectionState becomes failed');
+  assert.notEqual(client.publishPC, firstPeer);
+  assert.equal(posts.filter(call => call.path === '/publisher').length, 2);
+  await client.leave();
+});
+
+test('pcFactory observes ICE and aggregate state independently without starting recovery', async () => {
+  const observations = [];
+  const eventOrder = [];
+  const calls = [];
+  const peers = [];
+  const posts = [];
+  const client = new HamiClient({
+    serverUrl: 'http://127.0.0.1:8080',
+    token: 'test-token',
+    room: 'test-room',
+    publisherID: 'publisher-1',
+    autoReconnect: true,
+    pcFactory(configuration) {
+      assert.ok(configuration && typeof configuration === 'object');
+      const peer = fakePeerConnection(calls);
+      peer.addEventListener('iceconnectionstatechange', () => {
+        observations.push({ stateMachine: 'iceConnectionState', state: peer.iceConnectionState });
+        eventOrder.push('observer:ice:' + peer.iceConnectionState);
+      });
+      peer.addEventListener('connectionstatechange', () => {
+        observations.push({ stateMachine: 'connectionState', state: peer.connectionState });
+        eventOrder.push('observer:aggregate:' + peer.connectionState);
+      });
+      peers.push(peer);
+      return peer;
+    }
+  });
+  client._post = async (path, body) => {
+    posts.push({ path, body });
+    return { answer: 'answer-sdp' };
+  };
+  const originalHandleState = client._handleMediaPeerState;
+  client._handleMediaPeerState = function (kind, peer, state) {
+    eventOrder.push('hami:' + state);
+    return originalHandleState.call(this, kind, peer, state);
+  };
+  let recoveryStarts = 0;
+  const originalBeginReconnect = client._beginMediaReconnect;
+  client._beginMediaReconnect = function (...args) {
+    recoveryStarts++;
+    return originalBeginReconnect.apply(this, args);
+  };
+
+  await client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+  const peer = peers[0];
+  peer.setICEState('checking');
+  peer.setConnectionState('connecting');
+  peer.setICEState('connected');
+  peer.setConnectionState('connected');
+
+  assert.deepEqual(observations, [
+    { stateMachine: 'iceConnectionState', state: 'checking' },
+    { stateMachine: 'connectionState', state: 'connecting' },
+    { stateMachine: 'iceConnectionState', state: 'connected' },
+    { stateMachine: 'connectionState', state: 'connected' }
+  ]);
+  assert.deepEqual(eventOrder, [
+    'observer:ice:checking',
+    'hami:checking',
+    'observer:aggregate:connecting',
+    'observer:ice:connected',
+    'hami:connected',
+    'observer:aggregate:connected'
+  ]);
+  assert.equal(recoveryStarts, 0);
+  assert.deepEqual(posts.map(call => call.path), ['/publisher']);
+
+  await client.leave();
 });

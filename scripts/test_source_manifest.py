@@ -72,6 +72,8 @@ class SourceManifestTest(unittest.TestCase):
         self.assertIn("HAMI_E2E_RESULTS", harness)
         self.assertIn("mkdtempSync", harness)
         self.assertNotIn("|| `test/multiroom_browser_results-", harness)
+        self.assertIn("const evalScript", harness)
+        self.assertNotIn("try { await send('Page.bringToFront')", harness)
 
     def test_check_detects_source_changes(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

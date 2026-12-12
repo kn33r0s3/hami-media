@@ -95,7 +95,48 @@ selected Chromium candidate until real ICE `failed`, then restores traffic and
 checks real HamiClient publisher/viewer recovery, identity, tracks, media,
 cleanup, explicit leave, and bounded retry exhaustion. The gate was attempted
 on macOS but Chromium was unavailable, so it does not certify the browser
-result. The atlas-wide source pin remains stale relative to current `main`.
+result.
+
+**Incremental T02 cached-Chromium recheck (10 December 2026):** A later Mac
+check found cached Google Chrome for Testing 156.0.8078.4 under Playwright's
+`chromium-1248` cache. Two runs each of the server-restart, terminal-failure,
+and UDP-impairment recovery tests timed out on CDP `Runtime.evaluate`; S4–S14,
+token refresh, and the 69-test SDK control suite passed. This does not certify
+the recovery gates or identify the CDP timeout's cause. Details are in
+`docs/session-log.md`.
+
+**Incremental T02 failed-peer close diagnostic (10 December 2026):** The
+follow-up pre-app wrapper observed `RTCPeerConnection.close()` start but not
+complete for the failed publisher in all three macOS/Chrome 156 recovery
+scenarios. Publisher heartbeat and a one-shot Runtime probe stopped at that
+boundary; browser-level CDP and the viewer remained responsive, and the page
+target remained listed. The healthy token-refresh close completed normally.
+This identifies a publisher renderer/event-loop stall during native close, not
+a CDP-only evaluation issue; Chrome/WebRTC versus SDK-lifecycle attribution is
+still unisolated. No recovery scenario passed and production reconnect code was
+not changed. Exact evidence is in `docs/session-log.md`.
+
+**Incremental T02 equalized native-close follow-up (11 December 2026):** A
+shared test-only synthetic audio/video source and a fresh readiness baseline
+produced one pair that passed the comparison gate: matched codec/transceiver
+layout, live tracks, host/UDP candidates, failed/disconnected/stable peer state,
+baseline-relative RTP deltas within 10%, and failure-to-close timing within
+100 ms. Native close returned for both peers; Runtime, Page.getFrameTree,
+browser-level CDP, and a post-close heartbeat event were observed. This does
+not reproduce the earlier opposite outcomes or prove their cause, and it does
+not demonstrate subscriber delivery or decoded-frame recovery. No production
+reconnect code changed; T02 remains OPEN.
+
+**Incremental T02 end-to-end recovery revalidation (11 December 2026):**
+Real Chromium runs on macOS passed the terminal/disconnected-grace, serve
+process-restart, and UDP-interruption browser tests with one publisher and one
+viewer. Server RTP counters, viewer audio packets, decoded video frames, stable
+identities, viewer reattachment, and endpoint cleanup were verified. The
+terminal-named case observed aggregate `connectionState=failed` but ICE
+`disconnected`, not ICE `failed`; decoded frames were 320x180. A stale
+test-harness subscription reference was corrected; no production reconnect
+code changed. This is same-host loopback evidence only and does not close T02
+or the remote-network gate. Details are in `docs/session-log.md`.
 
 ## Chapters
 

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"testing"
 )
 
@@ -25,7 +24,7 @@ func TestBrowserServeServerRestartRecovery(t *testing.T) {
 		t.Fatalf("find Node.js for browser E2E harness: %v", err)
 	}
 
-	resultsPath := filepath.Join(t.TempDir(), "server-restart-results.json")
+	resultsPath := browserE2EResultsPath(t, "server-restart-results.json")
 	command := exec.Command(nodePath, "test/browser_e2e.mjs")
 	command.Dir = "."
 	command.Env = append(os.Environ(),
