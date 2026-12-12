@@ -374,7 +374,7 @@
     "examples/android/hami-live/settings.gradle.kts": "7cfc3dac9a23bd546214da2940fe40a99c4dfb41537a939e7722350e6de5501b",
     "examples/android/hami-live/gradle.properties": "7bcda78b30326a7cc993baa69160231746c139a4450f42e75aea13cf6e2a5f34",
     "examples/android/hami-live/app/build.gradle.kts": "d6f73e9aab814a49909848b6d04fb9e04761ba01f2e9680ab83a7da71fa277f6",
-    "examples/android/hami-live/app/src/main/assets/index.html": "487b36cf796ce32134d3b02a5612e8b1d8456d56f3b35e2a2203240f988a7f35",
+    "examples/android/hami-live/app/src/main/assets/index.html": "b7bdd5cb016e4233012b435ae77ceab45a22c5b05d2d69bd1805cbddd9752123",
     "examples/android/hami-live/app/src/main/AndroidManifest.xml": "d7c8fc74f5b5e9b95d67cda121a0487cef3d4fec7f40f63843c0dc3bd043fd7f",
     "examples/android/hami-live/app/src/main/res/drawable/ic_launcher_background.xml": "862333c17be14726aab929ff250ad1ade70344462721d32e643ebb14d80980d4",
     "examples/android/hami-live/app/src/main/res/drawable/ic_launcher_foreground.xml": "afcead1f5580cdeb1d3ef3e8dd334b3d06342eb18a43b612db13d1ab42ed354d",
@@ -382,7 +382,7 @@
     "examples/android/hami-live/app/src/main/res/values/strings.xml": "eedb2f9d2f71e052079cd5def97f1f9ef6c00ba5d00b928b3f40186f7c580dc8",
     "examples/android/hami-live/app/src/main/res/values/styles.xml": "3d10271698557d10f00c32008c778f3034f392176bef5505735c0adb0c65a839",
     "examples/android/hami-live/app/src/main/res/xml/network_security_config.xml": "dea35ebed76536c24c13f74036f02dc874f944147cb3a49c2ad0550f71e3e0c7",
-    "examples/android/hami-live/app/src/main/java/org/hamisystems/hamilive/MainActivity.java": "f611c900bfa1e174d21034570b77eb9a30f3bdedc85134f46880ee5983d19034",
+    "examples/android/hami-live/app/src/main/java/org/hamisystems/hamilive/MainActivity.java": "3882766c0e8ae21cdbc0ff01b2b66621cf456220858cc6ba93342d431ac23ce7",
     "examples/android/hami-live/README.md": "96c61056be7356d3f71eca12ff88b3103b8fc9378a3cf683e91edae7680b0e5d"
   },
   "schema": "hami-media-source-manifest/v1"
