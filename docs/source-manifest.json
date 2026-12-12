@@ -366,7 +366,24 @@
     "turn.go": "7cd9331788099e1d3053c10f098ddaf26826caebf2c443bf78f9f45fdcef0691",
     "turn_test.go": "dd9e05e71d0e3a531e804443332262817ccd902c5821729db87c58f72176b98c",
     "udp_impairment_test.go": "9583faa6b384c3899f1caec5860d56f50bcd4a3a232f9f23f9f0ba7686164e50",
-    "whip_prototype_test.go": "5a27708390c6271ca4f7458dec58400858c0f760e52714f3b4cc9cdfa0d88c61"
+    "whip_prototype_test.go": "5a27708390c6271ca4f7458dec58400858c0f760e52714f3b4cc9cdfa0d88c61",
+    "examples/android/hami-live/.gitignore": "d9d36547d28750537d7b893ef09ee5c20c4b6a1ac1ef8a97b8b3d84958f54ee3",
+    "examples/android/hami-live/build.gradle.kts": "32aa71b7aab1524d39bef7ac0d6416063cfdf2d6c9c13d4d66bfca4f4e05b33b",
+    "examples/android/hami-live/TASK-ANCHOR.md": "2b2454437d28f263b5758b572251ffdf1add71e537e70ac47d339026ed4b1f31",
+    "examples/android/hami-live/gradle/wrapper/gradle-wrapper.properties": "c870dd6f2246224a168ed3f83b5d5bf45d03313e22fc15b62e866682d12775b4",
+    "examples/android/hami-live/settings.gradle.kts": "7cfc3dac9a23bd546214da2940fe40a99c4dfb41537a939e7722350e6de5501b",
+    "examples/android/hami-live/gradle.properties": "7bcda78b30326a7cc993baa69160231746c139a4450f42e75aea13cf6e2a5f34",
+    "examples/android/hami-live/app/build.gradle.kts": "d6f73e9aab814a49909848b6d04fb9e04761ba01f2e9680ab83a7da71fa277f6",
+    "examples/android/hami-live/app/src/main/assets/index.html": "92d9a0de065d09d23b91cb151b1b8bb34e47dc32e227d38a7fed163946ddbf76",
+    "examples/android/hami-live/app/src/main/AndroidManifest.xml": "d7c8fc74f5b5e9b95d67cda121a0487cef3d4fec7f40f63843c0dc3bd043fd7f",
+    "examples/android/hami-live/app/src/main/res/drawable/ic_launcher_background.xml": "862333c17be14726aab929ff250ad1ade70344462721d32e643ebb14d80980d4",
+    "examples/android/hami-live/app/src/main/res/drawable/ic_launcher_foreground.xml": "afcead1f5580cdeb1d3ef3e8dd334b3d06342eb18a43b612db13d1ab42ed354d",
+    "examples/android/hami-live/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml": "7a58fcb0d2abb99ddd96ff22441fc6dd2ed0c548c2081bfef5d073f09a16d887",
+    "examples/android/hami-live/app/src/main/res/values/strings.xml": "eedb2f9d2f71e052079cd5def97f1f9ef6c00ba5d00b928b3f40186f7c580dc8",
+    "examples/android/hami-live/app/src/main/res/values/styles.xml": "3d10271698557d10f00c32008c778f3034f392176bef5505735c0adb0c65a839",
+    "examples/android/hami-live/app/src/main/res/xml/network_security_config.xml": "dea35ebed76536c24c13f74036f02dc874f944147cb3a49c2ad0550f71e3e0c7",
+    "examples/android/hami-live/app/src/main/java/org/hamisystems/hamilive/MainActivity.java": "2c998d4c50c067c56987baabbc24191ca455b6e0012b39b47404ad4a6af289e7",
+    "examples/android/hami-live/README.md": "96c61056be7356d3f71eca12ff88b3103b8fc9378a3cf683e91edae7680b0e5d"
   },
   "schema": "hami-media-source-manifest/v1"
 }

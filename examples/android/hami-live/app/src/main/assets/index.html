@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Hami Live</title>
+<style>
+:root{color-scheme:dark;--bg:#0a1020;--panel:#131d34;--line:#293858;--text:#f3f6ff;--muted:#aab8d4;--blue:#718fff;--red:#fa526d;--green:#49d4a0}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,sans-serif;padding:16px 14px calc(22px + env(safe-area-inset-bottom))}
+main{max-width:720px;margin:auto}.top{display:flex;justify-content:space-between;align-items:center;padding:4px 0 14px}.brand{font-size:10px;letter-spacing:.15em;color:#a8bbed;font-weight:800}.title{font-size:26px;font-weight:800}.small{font-size:11px;color:var(--muted)}.status{background:#101a30;border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:14px;font-size:12px;color:var(--muted)}.status.good{color:var(--green)}.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:15px;margin-bottom:14px}.eyebrow{font-size:10px;letter-spacing:.14em;color:#9eb1db;font-weight:800;text-transform:uppercase}h2{font-size:17px;margin:4px 0 10px}.hint{font-size:12px;color:var(--muted);margin:0 0 12px}.field{display:block;margin:10px 0}.field span{display:block;font-size:12px;color:var(--muted);margin:0 0 5px}.field input,select,.chatrow input{width:100%;border:1px solid #35496f;border-radius:11px;background:#0a1121;color:var(--text);padding:12px;font:inherit;min-height:44px}.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}button{border:0;border-radius:11px;min-height:44px;padding:10px 12px;font:inherit;font-weight:700;background:#2d4168;color:white}button.primary{background:var(--blue);color:#071025}button.live{background:var(--red)}button.ghost{background:#243452;border:1px solid #3a4f77}button:disabled{opacity:.45}.video{width:100%;aspect-ratio:16/9;max-height:58vh;background:#03060d;border-radius:14px;object-fit:cover}.remote{max-height:64vh}.member{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px;background:#0d172b;border:1px solid #304365;border-radius:12px;margin:7px 0}.member button{min-height:36px;padding:6px 9px;font-size:12px}.chatlog{height:130px;overflow:auto;border:1px solid #304365;border-radius:12px;background:#0c1528;padding:9px;font-size:12px}.chatmsg{padding:4px 0;overflow-wrap:anywhere}.chatrow{display:flex;gap:8px;margin-top:8px}.chatrow input{min-width:0;flex:1}.hidden{display:none!important}.foot{font-size:10px;color:#7182a7;text-align:center;padding:8px 4px}
+</style>
+<!-- HAMI_LIVE_BOOTSTRAP -->
+<!-- HAMI_LIVE_SDK -->
+</head>
+<body>
+<main>
+<header class="top"><div><div class="brand">HAMI SYSTEMS</div><div class="title">Hami Live</div></div><div class="small" id="identity">Android client</div></header>
+<div id="status" class="status" role="status" aria-live="polite">HamiClient loading…</div>
+
+<section id="setup" class="panel">
+<div class="eyebrow">Connect to Hami-media</div><h2>Choose your media role</h2>
+<p class="hint">Paste a short-lived Hami token issued by your trusted backend for this room and participant. Publish tokens can send media; subscribe tokens are receive-only.</p>
+<label class="field"><span>Hami client token</span><input id="token" type="password" autocomplete="off" placeholder="Paste signed Hami token"></label>
+<div class="actions"><button id="goLive" class="live">GO LIVE</button><button id="watchLive" class="primary">WATCH LIVE</button></div>
+<p class="hint">Tokens stay in memory only. HMAC and admin keys must remain on trusted server infrastructure.</p>
+</section>
+
+<section id="publish" class="panel hidden">
+<div class="eyebrow">Hami SFU · Publisher</div><h2>Your live camera</h2>
+<video id="localVideo" class="video" autoplay muted playsinline></video>
+<div class="actions"><button id="muteAudio" class="ghost">Mute mic</button><button id="muteVideo" class="ghost">Mute camera</button><button id="stopLive" class="live">Stop live</button><button id="leavePublish" class="ghost">Leave room</button></div>
+</section>
+
+<section id="watch" class="panel hidden">
+<div class="eyebrow">Hami SFU · Viewer</div><h2>Live publishers in this room</h2>
+<p class="hint">Choose a publisher. Hami Live discovers that publisher’s actual audio/video track IDs from the Hami room directory and subscribes using HamiClient.</p>
+<div id="members"><div class="small">No member list loaded yet.</div></div>
+<video id="remoteVideo" class="video remote" autoplay playsinline controls></video>
+<div class="actions"><button id="refresh" class="primary">Refresh publishers</button><button id="leaveViewer" class="ghost">Leave room</button></div>
+</section>
+
+<section id="chat" class="panel hidden">
+<div class="eyebrow">Room events</div><h2>Live chat</h2>
+<div id="chatLog" class="chatlog" aria-live="polite"></div>
+<div class="chatrow"><input id="chatText" maxlength="300" placeholder="Message the room"><button id="sendChat" class="primary">Send</button></div>
+</section>
+<div class="foot">Hami Live · powered by the repository HamiClient SDK and Go/Pion SFU</div>
+</main>
+<script>
+(() => {
+'use strict';
+const cfg=window.__HAMI_LIVE_CONFIG__;
+if(!cfg||typeof HamiClient!=='function')throw new Error('HamiClient bootstrap failed');
+const $=id=>document.getElementById(id);
+let client=null,subscriber=null,localStream=null,mode='idle',currentToken='';
+$('identity').textContent=cfg.displayName||cfg.participantId;
+const status=(message,good=false)=>{$('status').textContent=message;$('status').classList.toggle('good',good)};
+const show=id=>$(id).classList.remove('hidden'),hide=id=>$(id).classList.add('hidden');
+function options(token,extra={}){return {serverUrl:cfg.serverUrl,token,room:cfg.room,displayName:cfg.displayName,...extra,onConnectionState:s=>{if(s==='connected'||s==='completed')status(mode==='publish'?'LIVE — Hami media path connected.':'Viewer media path connected.',true);else if(s==='failed')status('Signaling completed, but ICE media failed. Check reachable ICE UDP or TURN.');else if(s==='disconnected')status('Media disconnected. HamiClient is checking the connection.');},onChat:m=>appendChat(m.from||'room',m.text||'') ,autoReconnect:true};}
+function appendChat(from,message){const row=document.createElement('div');row.className='chatmsg';const b=document.createElement('b');b.textContent=from+': ';row.append(b,document.createTextNode(message));$('chatLog').append(row);$('chatLog').scrollTop=$('chatLog').scrollHeight;}
+async function cleanup(){const clients=[subscriber,client].filter(Boolean);subscriber=client=null;for(const c of clients){try{await c.leave()}catch(e){console.warn('Hami leave:',e)}}if(localStream){localStream.getTracks().forEach(t=>t.stop());localStream=null;}$('localVideo').srcObject=null;$('remoteVideo').srcObject=null;mode='idle';hide('publish');hide('watch');hide('chat');show('setup');}
+async function goLive(){const token=$('token').value.trim();if(!token){status('A signed publish token is required.');return;}try{await cleanup();currentToken=token;mode='publish';status('Requesting camera and microphone…');localStream=await navigator.mediaDevices.getUserMedia({audio:true,video:{width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30}}});$('localVideo').srcObject=localStream;client=new HamiClient(options(token,{publisherID:cfg.participantId,viewerID:cfg.participantId}));status('Publishing through Hami SFU…');await client.publish(localStream);client.connectEvents(cfg.room);$('token').value='';hide('setup');show('publish');show('chat');status('Publisher is connected to Hami. Waiting for media state…',true);}catch(e){status('Could not go live: '+(e.message||e));await cleanup();}}
+async function watchLive(){const token=$('token').value.trim();if(!token){status('A signed subscribe token is required.');return;}try{await cleanup();currentToken=token;mode='watch';client=new HamiClient(options(token,{viewerID:cfg.participantId}));client.connectEvents(cfg.room);$('token').value='';hide('setup');show('watch');show('chat');await refreshMembers();}catch(e){status('Could not join room: '+(e.message||e));await cleanup();}}
+async function refreshMembers(){if(!client||mode!=='watch')return;status('Loading active Hami publishers…');try{const response=await client.getMembers(cfg.room);const members=Array.isArray(response.members)?response.members:[];$('members').replaceChildren();if(!members.length){$('members').textContent='No active publishers in this room yet.';status('Connected. Waiting for publishers.');return;}for(const member of members){const row=document.createElement('div');row.className='member';const name=document.createElement('span');name.textContent=member.displayName||member.name||member.id;const watch=document.createElement('button');watch.textContent='Watch';watch.onclick=()=>subscribe(member);row.append(name,watch);$('members').append(row);}status('Found '+members.length+' active publisher(s).',true);}catch(e){status('Publisher lookup failed: '+(e.message||e));}}
+async function subscribe(member){try{if(subscriber)await subscriber.leave();$('remoteVideo').srcObject=null;const fresh=await client.getMembers(cfg.room);const current=(fresh.members||[]).find(m=>m.id===member.id);if(!current)throw new Error('Publisher is no longer active');const tracks=(current.tracks||[]).filter(t=>t.kind==='audio'||t.kind==='video');if(!tracks.some(t=>t.kind==='video'))throw new Error('Publisher has not published a video track yet');subscriber=new HamiClient(options(currentToken,{viewerID:cfg.participantId,subscriberID:cfg.participantId+':'+member.id,viewerLeavePath:'/viewer/leave',onTrack:(track,streams)=>{$('remoteVideo').srcObject=streams&&streams[0]?streams[0]:new MediaStream([track]);$('remoteVideo').play().catch(()=>{});}}));await subscriber.subscribeTracks(tracks.map(t=>({publisherID:member.id,trackID:t.id,kind:t.kind})));status('Subscribed to '+(member.displayName||member.id)+' using Hami audio/video tracks.',true);}catch(e){status('Subscribe failed: '+(e.message||e));if(subscriber){await subscriber.leave().catch(()=>{});subscriber=null;}}}
+$('goLive').onclick=goLive;$('watchLive').onclick=watchLive;$('refresh').onclick=refreshMembers;
+$('stopLive').onclick=cleanup;$('leavePublish').onclick=async()=>{await cleanup();window.HamiNative?.onLeave?.();};
+$('leaveViewer').onclick=async()=>{await cleanup();window.HamiNative?.onLeave?.();};
+$('muteAudio').onclick=()=>{if(!client)return;const b=$('muteAudio');const muted=b.dataset.muted!=='true';client.muteAudio(muted);b.dataset.muted=String(muted);b.textContent=muted?'Unmute mic':'Mute mic';};
+$('muteVideo').onclick=()=>{if(!client)return;const b=$('muteVideo');const muted=b.dataset.muted!=='true';client.muteVideo(muted);b.dataset.muted=String(muted);b.textContent=muted?'Unmute camera':'Mute camera';};
+$('sendChat').onclick=async()=>{const text=$('chatText').value.trim();if(!client||!text)return;try{await client.sendChat(text);$('chatText').value='';}catch(e){status('Chat failed: '+e.message);}};
+$('chatText').addEventListener('keydown',e=>{if(e.key==='Enter')$('sendChat').click()});
+window.addEventListener('pagehide',()=>{if(client)client.leave().catch(()=>{});if(subscriber)subscriber.leave().catch(()=>{});if(localStream)localStream.getTracks().forEach(t=>t.stop());});
+})();
+</script>
+</body></html>
