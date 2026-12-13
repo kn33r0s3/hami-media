@@ -110,3 +110,61 @@ jobs:
           if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
             docker ps -aq --filter label=hami-media-whip-test=true | xargs -r docker rm -f
           fi
+
+  # Real browser recovery is separate from the default unit suite. These
+  # scenarios use headless Chrome, synthetic media and the production Hami
+  # browser client + serve handlers; they are same-host loopback evidence.
+  browser-recovery:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: locate headless Chrome
+        shell: bash
+        run: |
+          CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)"
+          if [ -z "$CHROME_BIN" ]; then
+            echo "No supported Chrome/Chromium executable is installed on this runner" >&2
+            exit 1
+          fi
+          echo "HAMI_E2E_CHROME=$CHROME_BIN" >> "$GITHUB_ENV"
+          "$CHROME_BIN" --version
+      - name: build browser-serving binary
+        run: go build -o "$RUNNER_TEMP/hami-media-browser" .
+      - name: browser token expiry and refresh
+        env:
+          HAMI_RUN_BROWSER_TOKEN_REFRESH: "1"
+          HAMI_E2E_BINARY: ${{ runner.temp }}/hami-media-browser
+          HAMI_E2E_RESULTS: ${{ runner.temp }}/hami-t02-token-refresh-results.json
+          HAMI_E2E_TELEMETRY: ${{ runner.temp }}/hami-t02-token-refresh-telemetry.jsonl
+        run: go test -run '^TestBrowserServeTokenRefreshReconnect$' -count=1 -v -timeout=5m .
+      - name: browser serve process restart recovery
+        env:
+          HAMI_RUN_BROWSER_SERVER_RESTART: "1"
+          HAMI_E2E_BINARY: ${{ runner.temp }}/hami-media-browser
+          HAMI_E2E_RESULTS: ${{ runner.temp }}/hami-t02-server-restart-results.json
+          HAMI_E2E_TELEMETRY: ${{ runner.temp }}/hami-t02-server-restart-telemetry.jsonl
+        run: go test -run '^TestBrowserServeServerRestartRecovery$' -count=1 -v -timeout=5m .
+      - name: browser UDP interruption recovery
+        env:
+          HAMI_RUN_BROWSER_UDP_IMPAIRMENT: "1"
+          HAMI_E2E_BINARY: ${{ runner.temp }}/hami-media-browser
+          HAMI_E2E_RESULTS: ${{ runner.temp }}/hami-t02-udp-recovery-results.json
+          HAMI_E2E_TELEMETRY: ${{ runner.temp }}/hami-t02-udp-recovery-telemetry.jsonl
+        run: go test -run '^TestBrowserServeUDPImpairmentReconnect$' -count=1 -v -timeout=7m .
+      - name: upload browser recovery evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hami-t02-browser-recovery-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/hami-t02-*-results.json
+            ${{ runner.temp }}/hami-t02-*-telemetry.jsonl
+          if-no-files-found: warn
+          retention-days: 14

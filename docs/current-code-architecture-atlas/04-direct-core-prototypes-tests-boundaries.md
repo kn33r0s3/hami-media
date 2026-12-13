@@ -121,7 +121,7 @@ Test names are indexed in Appendix B. The broad test design includes auth scope,
 
 ### CI at this snapshot
 
-`.github/workflows/ci.yml` has two Ubuntu jobs (`check` and `loopback-integration`). The check job runs leak scan, source-manifest validation, browser SDK Node tests, evidence summary, gofmt, `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`, fuzz smoke and cleanup of the FFmpeg WHIP test container label. The loopback job repeats formatting/vet/leak/test checks. It installs an FFmpeg WHIP client through Docker for a dedicated WHIP test helper; this CI setup detail is not part of the production media path.
+`.github/workflows/ci.yml` has three Ubuntu jobs: `check`, `loopback-integration`, and `browser-recovery`. The first two run the standard leak, source-manifest, atlas, SDK, Go, race, fuzz, and loopback checks. `browser-recovery` runs the production browser-serving path in headless Chrome with synthetic media for `TestBrowserServeTokenRefreshReconnect`, `TestBrowserServeServerRestartRecovery`, and `TestBrowserServeUDPImpairmentReconnect`, then uploads scrubbed JSON results and telemetry for 14 days. These are same-host browser/loopback results, not separate-network or mobile proof. The other jobs install an FFmpeg WHIP client through Docker for a dedicated WHIP test helper; this CI setup detail is not part of the production media path.
 
 ## 18. Deployment, build and release support
 
