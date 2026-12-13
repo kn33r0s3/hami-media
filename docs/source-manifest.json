@@ -191,7 +191,7 @@
     "examples/android/hami-live/.gitignore": "640a958e2236ce90d42a46cfd9d4bd2ac9bdd0503228901ad85e9bf20dd195ed",
     "examples/android/hami-live/README.md": "df0fba84dd6e71038663e752dca0a749350603a405542ead9823a4197ba5c237",
     "examples/android/hami-live/TASK-ANCHOR.md": "18428faa78969ce65892ac4b31512d124bc1e7ed49c46ff73f1d755ac7c23b87",
-    "examples/android/hami-live/app/build.gradle.kts": "ffafd038ae29c300f2afbfaeec87c0a962bdf17a5ddc03cb9e17fb722040beb2",
+    "examples/android/hami-live/app/build.gradle.kts": "118e4b05d820858f3a8bafb95ce18e460d68f46e63be78e161bdfb7faea5a131",
     "examples/android/hami-live/app/src/main/AndroidManifest.xml": "0516d738b922e3dd5d69480b818f616bf9759d55b5c37f3ada8d728d01ad58fc",
     "examples/android/hami-live/app/src/main/assets/index.html": "7ce546d667a67f3051d9d5de8ad70e7ea76d1fbb87dd190e13a9f4c6256ddbb4",
     "examples/android/hami-live/app/src/main/java/org/hamisystems/hamilive/MainActivity.java": "40b76d9377899824df23e1ed38501662afe678577be64dff1c6f32e6b164f215",

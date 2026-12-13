@@ -11,7 +11,7 @@ val configuredHamiLiveApiOrigin = providers.gradleProperty("hamiLiveApiOrigin")
     .trimEnd('/')
 val escapedHamiLiveApiOrigin = configuredHamiLiveApiOrigin
     .replace("\\", "\\\\")
-    .replace("\"", "\\"")
+    .replace("\"", "\\\"")
 
 val verifyHamiFrontend = tasks.register<Exec>("verifyHamiFrontend") {
     workingDir(frontendProjectDir)
