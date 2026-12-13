@@ -3793,7 +3793,12 @@ async function main() {
         }
         return payload.token;
       };
+      // The directory client performs getMembers() after the old publisher
+      // departs. It must refresh its own token as well as pass the provider
+      // to each replacement subscriber created when that publisher returns.
+      client.tokenProvider = window.__t02TokenViewerClient.tokenProvider;
       window.__t02ViewerPreExpiryState = {
+        roomClientProviderType: typeof client.tokenProvider,
         providerType: typeof window.__t02TokenViewerClient.tokenProvider,
         providerIsFunction: typeof window.__t02TokenViewerClient.tokenProvider === 'function',
         autoReconnect: window.__t02TokenViewerClient.autoReconnect,
@@ -3803,8 +3808,10 @@ async function main() {
         active: window.__t02TokenViewerClient._viewerActive,
         tokenClaims: window.inspectHamiToken(window.__t02TokenViewerClient.token)
       };
-      if (!window.__t02ViewerPreExpiryState.autoReconnect) {
-        throw new Error('viewer subscriber must enable HamiClient autoReconnect');
+      if (!window.__t02ViewerPreExpiryState.autoReconnect ||
+          window.__t02ViewerPreExpiryState.roomClientProviderType !== 'function' ||
+          window.__t02ViewerPreExpiryState.providerType !== 'function') {
+        throw new Error('viewer room client and subscriber must own the Hami token provider; subscriber autoReconnect must be enabled');
       }
       window.__t02ViewerPCBeforeExpiry = window.__t02TokenViewerClient.pc;
       return window.__t02ViewerPreExpiryState;

@@ -230,6 +230,9 @@ async function subscribeToMember(pubId, videoEl) {
       viewerID: $('viewer-id').value,
       subscriberID: `${$('viewer-id').value}-${pubId}`,
       viewerLeavePath: '/viewer/leave',
+      // The directory client owns room discovery and token refresh. Propagate
+      // its provider to each per-publisher media client as it is created.
+      tokenProvider: roomClient.tokenProvider,
       onConnectionState: state => {
         if (state === 'failed') {
           member.statusEl.textContent = `${member.name || pubId} (media path failed)`;
