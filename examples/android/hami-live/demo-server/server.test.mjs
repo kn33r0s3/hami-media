@@ -516,3 +516,259 @@ test('username account API provides unique handles and accepts username or email
   assert.equal(emailLogin.response.status, 200);
   assert.equal(emailLogin.body.user.id, created.body.user.id);
 });
+
+test('a room has one owner and approved co-hosts publish into the same Hami room', async t => {
+  const f = await fixture(t);
+  const owner = await f.guest('owner-device-key-123456789012', 'Room Owner');
+  const viewer = await f.guest('viewer-device-key-123456789', 'Co-host Candidate');
+  const created = await f.api('/api/rooms', {
+    method: 'POST', body: JSON.stringify({ title: 'Community Stage' })
+  }, owner.body.sessionToken);
+  assert.equal(created.response.status, 201);
+  const roomId = created.body.room.id;
+
+  const viewerToken = await f.api('/api/rooms/' + roomId + '/token', {
+    method: 'POST', body: JSON.stringify({ role: 'subscribe' })
+  }, viewer.body.sessionToken);
+  assert.equal(viewerToken.response.status, 200);
+  assert.equal(viewerToken.body.room, roomId);
+
+  const deniedPublisher = await f.api('/api/rooms/' + roomId + '/token', {
+    method: 'POST', body: JSON.stringify({ role: 'publish' })
+  }, viewer.body.sessionToken);
+  assert.equal(deniedPublisher.response.status, 403);
+  assert.equal(deniedPublisher.body.code, 'PUBLISH_NOT_ALLOWED');
+
+  const requested = await f.api('/api/rooms/' + roomId + '/host-requests', {
+    method: 'POST', body: JSON.stringify({})
+  }, viewer.body.sessionToken);
+  assert.equal(requested.response.status, 202);
+  assert.equal(requested.body.status, 'pending');
+  assert.equal(requested.body.hostCount, 1);
+  assert.equal(requested.body.hostLimit, 10);
+
+  const ownerQueue = await f.api('/api/rooms/' + roomId + '/host-requests', {}, owner.body.sessionToken);
+  assert.equal(ownerQueue.response.status, 200);
+  assert.equal(ownerQueue.body.pending.length, 1);
+  assert.equal(ownerQueue.body.pending[0].user.id, viewer.body.user.id);
+
+  const approved = await f.api('/api/rooms/' + roomId + '/host-requests/' + viewer.body.user.id + '/approve', {
+    method: 'POST', body: JSON.stringify({})
+  }, owner.body.sessionToken);
+  assert.equal(approved.response.status, 200);
+  assert.equal(approved.body.status, 'host');
+  assert.equal(approved.body.hostCount, 2);
+
+  const hostStatus = await f.api('/api/rooms/' + roomId + '/host-status', {}, viewer.body.sessionToken);
+  assert.equal(hostStatus.response.status, 200);
+  assert.equal(hostStatus.body.status, 'host');
+
+  const publisher = await f.api('/api/rooms/' + roomId + '/token', {
+    method: 'POST', body: JSON.stringify({ role: 'publish' })
+  }, viewer.body.sessionToken);
+  assert.equal(publisher.response.status, 200);
+  assert.equal(publisher.body.room, roomId);
+  assert.equal(publisher.body.participantId, viewer.body.user.id);
+  assert.equal(f.signed.at(-1).room, roomId);
+  assert.equal(f.signed.at(-1).subject, viewer.body.user.id);
+  assert.equal(f.signed.at(-1).role, 'publish,subscribe');
+
+  const ownerRoomList = await f.api('/api/rooms', {}, owner.body.sessionToken);
+  const ownerCard = ownerRoomList.body.rooms.find(room => room.id === roomId);
+  assert.equal(ownerCard.isOwner, true);
+  assert.equal(ownerCard.canPublish, true);
+  assert.equal(ownerCard.hostCount, 2);
+  const hostRoomList = await f.api('/api/rooms', {}, viewer.body.sessionToken);
+  const hostCard = hostRoomList.body.rooms.find(room => room.id === roomId);
+  assert.equal(hostCard.isOwner, false);
+  assert.equal(hostCard.canPublish, true);
+});
+
+test('only the room owner can inspect or decide co-host requests', async t => {
+  const f = await fixture(t);
+  const owner = await f.guest('owner-device-key-123456789012', 'Room Owner');
+  const viewer = await f.guest('viewer-device-key-123456789', 'Viewer One');
+  const outsider = await f.guest('outsider-device-key-123456789', 'Outsider');
+  const created = await f.api('/api/rooms', {
+    method: 'POST', body: JSON.stringify({ title: 'Owner Controlled Stage' })
+  }, owner.body.sessionToken);
+  const roomId = created.body.room.id;
+  await f.api('/api/rooms/' + roomId + '/token', {
+    method: 'POST', body: JSON.stringify({ role: 'subscribe' })
+  }, viewer.body.sessionToken);
+  await f.api('/api/rooms/' + roomId + '/host-requests', {
+    method: 'POST', body: JSON.stringify({})
+  }, viewer.body.sessionToken);
+
+  const hiddenQueue = await f.api('/api/rooms/' + roomId + '/host-requests', {}, outsider.body.sessionToken);
+  assert.equal(hiddenQueue.response.status, 403);
+  assert.equal(hiddenQueue.body.code, 'ROOM_OWNER_REQUIRED');
+
+  const forbiddenApproval = await f.api('/api/rooms/' + roomId + '/host-requests/' + viewer.body.user.id + '/approve', {
+    method: 'POST', body: JSON.stringify({})
+  }, outsider.body.sessionToken);
+  assert.equal(forbiddenApproval.response.status, 403);
+  assert.equal(forbiddenApproval.body.code, 'ROOM_OWNER_REQUIRED');
+
+  const declined = await f.api('/api/rooms/' + roomId + '/host-requests/' + viewer.body.user.id + '/decline', {
+    method: 'POST', body: JSON.stringify({})
+  }, owner.body.sessionToken);
+  assert.equal(declined.response.status, 200);
+  assert.equal(declined.body.status, 'declined');
+
+  const status = await f.api('/api/rooms/' + roomId + '/host-status', {}, viewer.body.sessionToken);
+  assert.equal(status.body.status, 'declined');
+  const publish = await f.api('/api/rooms/' + roomId + '/token', {
+    method: 'POST', body: JSON.stringify({ role: 'publish' })
+  }, viewer.body.sessionToken);
+  assert.equal(publish.response.status, 403);
+});
+
+test('a room enforces ten approved host seats including the owner under concurrent approvals', async t => {
+  const f = await fixture(t);
+  const owner = await f.guest('owner-device-key-123456789012', 'Room Owner');
+  const created = await f.api('/api/rooms', {
+    method: 'POST', body: JSON.stringify({ title: 'Ten Person Stage' })
+  }, owner.body.sessionToken);
+  const roomId = created.body.room.id;
+  const candidates = [];
+  for (let i = 0; i < 10; i++) {
+    const guest = await f.guest('candidate-device-key-' + String(i).padStart(2, '0') + '-123456', 'Candidate ' + i);
+    candidates.push(guest);
+    const joined = await f.api('/api/rooms/' + roomId + '/token', {
+      method: 'POST', body: JSON.stringify({ role: 'subscribe' })
+    }, guest.body.sessionToken);
+    assert.equal(joined.response.status, 200);
+    const request = await f.api('/api/rooms/' + roomId + '/host-requests', {
+      method: 'POST', body: JSON.stringify({})
+    }, guest.body.sessionToken);
+    assert.equal(request.response.status, 202);
+  }
+
+  const decisions = await Promise.all(candidates.map(candidate =>
+    f.api('/api/rooms/' + roomId + '/host-requests/' + candidate.body.user.id + '/approve', {
+      method: 'POST', body: JSON.stringify({})
+    }, owner.body.sessionToken)
+  ));
+  assert.equal(decisions.filter(item => item.response.status === 200).length, 9);
+  assert.equal(decisions.filter(item => item.response.status === 409 && item.body.code === 'ROOM_HOST_LIMIT_REACHED').length, 1);
+
+  const queue = await f.api('/api/rooms/' + roomId + '/host-requests', {}, owner.body.sessionToken);
+  assert.equal(queue.body.hostCount, 10);
+  assert.equal(queue.body.hosts.length, 9);
+  assert.equal(queue.body.pending.length, 1);
+  const rejectedIndex = decisions.findIndex(item => item.response.status === 409);
+  const deniedToken = await f.api('/api/rooms/' + roomId + '/token', {
+    method: 'POST', body: JSON.stringify({ role: 'publish' })
+  }, candidates[rejectedIndex].body.sessionToken);
+  assert.equal(deniedToken.response.status, 403);
+});
+
+test('host request submission is idempotent and the room owner already has a seat', async t => {
+  const f = await fixture(t);
+  const owner = await f.guest('owner-device-key-123456789012', 'Room Owner');
+  const viewer = await f.guest('viewer-device-key-123456789', 'Viewer One');
+  const created = await f.api('/api/rooms', {
+    method: 'POST', body: JSON.stringify({ title: 'Friendly Room' })
+  }, owner.body.sessionToken);
+  const roomId = created.body.room.id;
+  await f.api('/api/rooms/' + roomId + '/token', {
+    method: 'POST', body: JSON.stringify({ role: 'subscribe' })
+  }, viewer.body.sessionToken);
+
+  const ownerStatus = await f.api('/api/rooms/' + roomId + '/host-status', {}, owner.body.sessionToken);
+  assert.equal(ownerStatus.body.status, 'owner');
+  const ownerRequest = await f.api('/api/rooms/' + roomId + '/host-requests', {
+    method: 'POST', body: JSON.stringify({})
+  }, owner.body.sessionToken);
+  assert.equal(ownerRequest.response.status, 409);
+  assert.equal(ownerRequest.body.code, 'ROOM_OWNER_ALREADY_HOST');
+
+  const first = await f.api('/api/rooms/' + roomId + '/host-requests', {
+    method: 'POST', body: JSON.stringify({})
+  }, viewer.body.sessionToken);
+  const second = await f.api('/api/rooms/' + roomId + '/host-requests', {
+    method: 'POST', body: JSON.stringify({})
+  }, viewer.body.sessionToken);
+  assert.equal(first.body.status, 'pending');
+  assert.equal(second.body.status, 'pending');
+  const queue = await f.api('/api/rooms/' + roomId + '/host-requests', {}, owner.body.sessionToken);
+  assert.equal(queue.body.pending.length, 1);
+});
+
+test('sample catalogue rooms do not offer an ownerless co-host request flow', async t => {
+  const f = await fixture(t);
+  const viewer = await f.guest('sample-viewer-device-key-123456', 'Sample Viewer');
+  const result = await f.api('/api/rooms/hami-lounge/host-requests', {
+    method: 'POST', body: JSON.stringify({})
+  }, viewer.body.sessionToken);
+  assert.equal(result.response.status, 409);
+  assert.equal(result.body.code, 'SAMPLE_ROOM_HOSTING_DISABLED');
+});
+
+test('an approved co-host releases their seat only after their media client leaves', async t => {
+  const f = await fixture(t);
+  const owner = await f.guest('owner-release-device-key-123456', 'Room Owner');
+  const host = await f.guest('host-release-device-key-123456', 'Co-host');
+  const created = await f.api('/api/rooms', {
+    method: 'POST', body: JSON.stringify({ title: 'Shared Stage' })
+  }, owner.body.sessionToken);
+  const roomId = created.body.room.id;
+  const joined = await f.api('/api/rooms/' + roomId + '/token', {
+    method: 'POST', body: JSON.stringify({ role: 'subscribe' })
+  }, host.body.sessionToken);
+  assert.equal(joined.response.status, 200);
+
+  await f.api('/api/rooms/' + roomId + '/host-requests', {
+    method: 'POST', body: JSON.stringify({})
+  }, host.body.sessionToken);
+  const approved = await f.api('/api/rooms/' + roomId + '/host-requests/' + host.body.user.id + '/approve', {
+    method: 'POST', body: JSON.stringify({})
+  }, owner.body.sessionToken);
+  assert.equal(approved.body.hostCount, 2);
+
+  const released = await f.api('/api/rooms/' + roomId + '/host-seat', {
+    method: 'DELETE'
+  }, host.body.sessionToken);
+  assert.equal(released.response.status, 200);
+  assert.equal(released.body.status, 'released');
+  assert.equal(released.body.hostCount, 1);
+
+  const hostStatus = await f.api('/api/rooms/' + roomId + '/host-status', {}, host.body.sessionToken);
+  assert.equal(hostStatus.body.status, 'released');
+  const deniedPublish = await f.api('/api/rooms/' + roomId + '/token', {
+    method: 'POST', body: JSON.stringify({ role: 'publish' })
+  }, host.body.sessionToken);
+  assert.equal(deniedPublish.response.status, 403);
+
+  const ownerRelease = await f.api('/api/rooms/' + roomId + '/host-seat', {
+    method: 'DELETE'
+  }, owner.body.sessionToken);
+  assert.equal(ownerRelease.response.status, 409);
+  assert.equal(ownerRelease.body.code, 'ROOM_OWNER_CANNOT_RELEASE');
+});
+
+
+test('a viewer must join the room before requesting a host seat', async t => {
+  const f = await fixture(t);
+  const owner = await f.guest('owner-membership-device-key-123456', 'Room Owner');
+  const viewer = await f.guest('viewer-membership-device-key-123456', 'Viewer One');
+  const created = await f.api('/api/rooms', {
+    method: 'POST', body: JSON.stringify({ title: 'Join Before Stage' })
+  }, owner.body.sessionToken);
+  const roomId = created.body.room.id;
+  const request = await f.api('/api/rooms/' + roomId + '/host-requests', {
+    method: 'POST', body: JSON.stringify({})
+  }, viewer.body.sessionToken);
+  assert.equal(request.response.status, 403);
+  assert.equal(request.body.code, 'ROOM_MEMBERSHIP_REQUIRED');
+  const joined = await f.api('/api/rooms/' + roomId + '/token', {
+    method: 'POST', body: JSON.stringify({ role: 'subscribe' })
+  }, viewer.body.sessionToken);
+  assert.equal(joined.response.status, 200);
+  const allowed = await f.api('/api/rooms/' + roomId + '/host-requests', {
+    method: 'POST', body: JSON.stringify({})
+  }, viewer.body.sessionToken);
+  assert.equal(allowed.response.status, 202);
+  assert.equal(allowed.body.status, 'pending');
+});

@@ -41,6 +41,25 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
 
 
 .auth-intro h2{font-size:25px;letter-spacing:-.035em;margin:5px 0 7px}.auth-intro .hint{margin:0 0 18px}.auth-tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:5px;background:#0a1528;border:1px solid #293d60;border-radius:12px;margin-bottom:17px}.auth-tab{min-height:39px;border:0;border-radius:8px;background:transparent;color:#90a3c6;font-size:10px;font-weight:900;letter-spacing:.09em}.auth-tab.active{background:#24385f;color:#f4f7ff;box-shadow:0 3px 12px rgba(0,0,0,.16)}.auth-form{display:grid;gap:12px}.auth-form .field{display:block}.auth-form input{width:100%;margin-top:5px;min-height:46px;padding:11px 12px;border-radius:10px;border:1px solid #35496f;background:#091324;color:var(--text);outline:none}.auth-form input:focus{border-color:#829cff;box-shadow:0 0 0 3px rgba(120,149,255,.13)}.auth-form .full,.auth-divider+.full{width:100%}.auth-divider{display:flex;align-items:center;gap:12px;margin:17px 0;color:#7287aa;font-size:9px;font-weight:900;letter-spacing:.15em}.auth-divider:before,.auth-divider:after{content:"";height:1px;background:#283d60;flex:1}.auth-footnote{font-size:10px;line-height:1.5;color:#8296b8;margin:14px 0 0}.auth-form button{margin-top:3px}
+
+
+.host-section-label{margin:13px 0 7px;color:#8da3ca;font-size:9px;font-weight:850;letter-spacing:.14em}
+.host-seat-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 10px;border:1px solid #2d4161;border-radius:10px;background:#0d192c}
+.host-seat-row strong{font-size:11px}.host-seat-row small{font-size:9px;color:#91a5c7}
+
+.host-management{margin:14px 0 17px;padding:13px;border:1px solid #354a70;border-radius:14px;background:rgba(8,18,34,.7)}
+.host-management-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}.host-management-head strong{display:block;margin-top:3px;font-size:14px}.host-management-head .hint{margin-top:4px;max-width:390px}
+.stage-presence{margin:12px 0;padding:9px 10px;border-radius:10px;background:#172744;color:#b9c9e5;font-size:11px}
+.host-request-list{display:flex;flex-direction:column;gap:8px}.host-request-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border:1px solid #304362;border-radius:11px;background:#0b1628}
+.host-request-identity{min-width:0}.host-request-identity strong,.host-request-identity small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.host-request-identity strong{font-size:12px}.host-request-identity small{margin-top:2px;color:#94a8ca;font-size:10px}
+.host-request-actions{display:flex;gap:6px;flex-shrink:0}.host-request-actions .button{min-height:36px;padding:7px 10px;font-size:10px}
+.host-request-box{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:12px 0;padding:12px;border:1px solid #38527d;border-radius:13px;background:rgba(27,44,75,.7)}
+.host-request-box strong{display:block;font-size:12px}.host-request-box .hint{margin-top:3px;max-width:420px}
+.host-request-box .button{min-height:38px;flex-shrink:0}
+.room-capacity-note{margin:10px 0 0;color:#9caecc;font-size:11px;line-height:1.45}
+.room-share{margin-top:7px;width:100%;min-height:38px}
+@media(max-width:460px){.host-request-box{align-items:flex-start;flex-direction:column}.host-request-box .button{width:100%}.host-request-row{align-items:flex-start;flex-direction:column}.host-request-actions{width:100%}.host-request-actions .button{flex:1}}
+
 </style>
 <!-- HAMI_LIVE_BOOTSTRAP -->
 <!-- HAMI_LIVE_SDK -->
@@ -94,10 +113,11 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
       <span class="pill"><span class="dot"></span> HAMI LIVE</span>
     </div>
     <div class="create-room">
-      <div class="create-copy"><div class="eyebrow">READY WHEN YOU ARE</div><strong>Start a live room</strong><p class="hint">Give your room a name. Your app takes care of the rest.</p></div>
-      <label class="field room-title-field"><span>What are you going live about?</span><input id="newRoomTitle" maxlength="64" placeholder="A conversation, a topic, a moment…" autocomplete="off"></label>
-      <button id="goLive" class="button live full" type="button">GO LIVE <span aria-hidden="true">↗</span></button>
+      <div class="create-copy"><div class="eyebrow">CREATE A ROOM YOU OWN</div><strong>Start your room</strong><p class="hint">You become its owner and first host. Up to nine more people can join your stage after you approve them. Everyone else can watch.</p></div>
+      <label class="field room-title-field"><span>What should people call this room?</span><input id="newRoomTitle" maxlength="64" placeholder="e.g. Hami Creator Lounge" autocomplete="off"></label>
+      <button id="goLive" class="button live full" type="button">CREATE ROOM &amp; GO LIVE <span aria-hidden="true">↗</span></button>
       <p id="mediaReadiness" class="hint">Checking media availability…</p>
+      <p class="room-capacity-note">One room has one owner, up to 10 approved hosts total, and an audience that joins the same room. Co-hosts do not create separate rooms.</p>
     </div>
     <div class="directory-heading">
       <div><div class="eyebrow">DISCOVER</div><h2>Rooms to explore</h2></div>
@@ -111,22 +131,37 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
   </section>
   <section id="publish" class="panel hidden">
     <div class="panelhead">
-      <div><div class="eyebrow">Publisher studio</div><h2>Your live camera</h2><p class="hint">Publishing through the Hami SFU.</p></div>
-      <span class="pill"><span class="dot"></span> PUBLISHER</span>
+      <div><div class="eyebrow">ROOM STUDIO</div><h2 id="publisherRoomTitle">Your live room</h2><p id="publisherRoomOwner" class="hint">You are publishing to this room.</p></div>
+      <span class="pill"><span class="dot"></span> HOST</span>
+    </div>
+    <div id="hostManagement" class="host-management hidden">
+      <div class="host-management-head">
+        <div><div class="eyebrow">ROOM OWNER TOOLS</div><strong>Co-host requests</strong><p class="hint">Approve people to join your stage. Your room has 10 host seats, including yours.</p></div>
+        <span id="hostSeatCount" class="pill">1 / 10 hosts</span>
+      </div>
+      <div id="stagePresence" class="stage-presence">Checking who is on stage…</div>
+      <div class="host-section-label">APPROVED HOSTS</div>
+      <div id="approvedHosts" class="host-request-list"><div class="empty">Loading host seats…</div></div>
+      <div class="host-section-label">PENDING REQUESTS</div>
+      <div id="hostRequests" class="host-request-list"><div class="empty">No co-host requests yet.</div></div>
     </div>
     <div class="videowrap"><video id="localVideo" class="video" autoplay muted playsinline></video><span class="livebadge">LIVE PREVIEW</span></div>
     <div class="videohint"><span id="publisherLabel">Camera preview</span><span>Local capture</span></div>
     <div class="controlgrid">
       <button id="muteAudio" class="button outline" type="button">Mute microphone</button>
       <button id="muteVideo" class="button outline" type="button">Mute camera</button>
-      <button id="stopLive" class="button live" type="button">End live</button>
+      <button id="stopLive" class="button live" type="button">Stop publishing</button>
       <button id="leavePublish" class="button" type="button">Leave studio</button>
     </div>
   </section>
   <section id="watch" class="panel hidden">
     <div class="panelhead">
-      <div><div class="eyebrow">Discover live rooms</div><h2>Publishers in this room</h2><p class="hint">Select a publisher to receive its available audio and video tracks.</p></div>
+      <div><div class="eyebrow">NOW IN THIS ROOM</div><h2 id="viewerRoomTitle">Room audience</h2><p id="viewerRoomOwner" class="hint">Join the audience and watch the people on stage.</p></div>
       <span class="pill"><span class="dot"></span> VIEWER</span>
+    </div>
+    <div id="hostRequestBox" class="host-request-box">
+      <div><strong>Want to join the stage?</strong><p id="hostRequestStatus" class="hint">Ask the room owner to approve you as a co-host.</p></div>
+      <button id="requestHost" class="button outline small" type="button">REQUEST TO JOIN</button>
     </div>
     <div id="members" class="memberlist"><div class="empty">Loading room members…</div></div>
     <div class="panelhead" style="margin-top:19px;margin-bottom:10px">
@@ -171,6 +206,23 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
   let busy = false;
   let refreshingMembers = false;
   let memberRefreshTimer = null;
+  let hostQueueTimer = null;
+  let hostStatusTimer = null;
+  let roomRefreshTimer = null;
+  let currentRoomTitle = '';
+  let currentRoomOwnerName = '';
+  let currentRoomIsOwner = false;
+  let currentHostRequestStatus = 'viewer';
+  let refreshingHostQueue = false;
+  let roomBroadcast = null;
+  try {
+    if (typeof BroadcastChannel === 'function') {
+      roomBroadcast = new BroadcastChannel('hami-live-room-directory');
+      roomBroadcast.addEventListener('message', () => {
+        if (currentMode === 'idle') void refreshRooms();
+      });
+    }
+  } catch (_) {}
   let mediaSessionGeneration = 0;
   let chatMessages = 0;
 
@@ -358,7 +410,32 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
     setStatus(signup ? 'Create your own Hami Live identity.' : 'Sign in to continue to Hami Live.', 'info', signup ? 'CREATE ACCOUNT' : 'SIGN IN');
   }
 
+  function stopHomeRefresh() {
+    if (roomRefreshTimer !== null) {
+      window.clearInterval(roomRefreshTimer);
+      roomRefreshTimer = null;
+    }
+  }
+
+  function startHomeRefresh() {
+    stopHomeRefresh();
+    roomRefreshTimer = window.setInterval(() => {
+      if (currentMode === 'idle' && document.visibilityState !== 'hidden') void refreshRooms();
+    }, 5000);
+  }
+
+  function announceRoomDirectoryChange() {
+    try { roomBroadcast?.postMessage({type: 'rooms-changed'}); } catch (_) {}
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && currentMode === 'idle' && sessionToken) {
+      void refreshRooms();
+    }
+  });
+
   async function enterHome() {
+    currentMode = 'idle';
     hide('authGate');
     show('setup');
     $('identity').textContent = currentUser.displayName || 'Guest';
@@ -381,6 +458,18 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
       : 'Public ICE is configured. Verify publishing and viewing on separate devices.',
       mediaReady && mediaTransportReady ? 'info' : 'warn',
       !mediaReady ? 'MEDIA OFFLINE' : !mediaTransportReady ? 'SIGNALING ONLY' : 'ICE CONFIGURED');
+    startHomeRefresh();
+    const sharedRoom = /^#room=([a-z0-9][a-z0-9_-]{2,63})$/.exec(window.location.hash);
+    if (sharedRoom) {
+      const roomId = sharedRoom[1];
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      if (roomCards.some(room => room.id === roomId)) {
+        if (mediaTransportReady) void watchLive(roomId);
+        else setStatus('This shared room is ready, but live video is unavailable until public media transport is configured.', 'warn', 'SIGNALING ONLY');
+      } else {
+        setStatus('That room is no longer in the public directory.', 'warn', 'ROOM NOT FOUND');
+      }
+    }
   }
 
   async function authenticate(mode) {
@@ -497,6 +586,7 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
     for (const room of roomCards) {
       const card = document.createElement('article');
       card.className = 'room-card';
+      card.dataset.roomId = room.id;
 
       const cover = document.createElement('div');
       cover.className = 'room-cover';
@@ -521,25 +611,48 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
       title.textContent = room.title;
       const host = document.createElement('p');
       host.className = 'room-host';
-      host.textContent = (room.host && room.host.displayName ? room.host.displayName : 'Hami Live host') +
+      host.textContent = 'ROOM OWNER · ' +
+        (room.host && room.host.displayName ? room.host.displayName : 'Hami Live host') +
         (room.sample ? ' · SAMPLE ROOM' : '');
       const description = document.createElement('p');
       description.className = 'room-description';
       description.textContent = room.description || '';
       const activity = document.createElement('div');
       activity.className = 'room-activity';
+      const livePublishers = Number(room.publisherCount || 0);
+      const approvedHosts = Number(room.hostCount || 1);
+      const hostLimit = Number(room.hostLimit || 10);
       activity.textContent = room.presenceSource === 'hami-media'
-        ? (room.live ? String(room.publisherCount) + ' live publisher(s)' : 'Waiting for a real publisher')
+        ? livePublishers + ' on stage · ' + approvedHosts + '/' + hostLimit + ' host seats'
         : 'Media connection is not configured';
       const join = document.createElement('button');
       join.type = 'button';
-      join.className = 'button small ' + (room.live ? 'live' : 'primary');
+      join.className = 'button small ' + (room.canPublish ? 'live' : 'primary');
       join.textContent = room.presenceSource !== 'hami-media'
         ? 'MEDIA OFFLINE'
-        : (room.live ? 'WATCH LIVE' : 'JOIN ROOM');
+        : room.canPublish
+          ? (room.isOwner ? 'OPEN YOUR STUDIO' : 'JOIN THE STAGE')
+          : (room.live ? 'WATCH LIVE' : 'JOIN ROOM');
       join.disabled = !mediaReady || !mediaTransportReady || room.presenceSource !== 'hami-media';
-      join.addEventListener('click', () => watchLive(room.id));
-      content.append(title, host, description, activity, join);
+      join.addEventListener('click', () => {
+        if (room.canPublish) void startPublishingRoom(room.id);
+        else void watchLive(room.id);
+      });
+      const share = document.createElement('button');
+      share.type = 'button';
+      share.className = 'button outline small room-share';
+      share.textContent = 'SHARE ROOM';
+      share.addEventListener('click', async () => {
+        const url = new URL(window.location.href);
+        url.hash = 'room=' + encodeURIComponent(room.id);
+        try {
+          await navigator.clipboard.writeText(url.toString());
+          setStatus('Room link copied. Share it so people can join this same room.', 'good', 'LINK COPIED');
+        } catch (_) {
+          setStatus('Room link: ' + url.toString(), 'info', 'SHARE ROOM');
+        }
+      });
+      content.append(title, host, description, activity, join, share);
       card.append(cover, content);
       root.append(card);
     }
@@ -638,8 +751,14 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
         if (generation === mediaSessionGeneration) setStatus('Hami Media: ' + safeError(error), 'bad', 'MEDIA ERROR');
       },
       onChat: (message) => appendChat(message.from || 'room', message.text || ''),
-      onMemberJoined: () => { if (currentMode === 'watch') void refreshMembers(); },
-      onMemberLeft: () => { if (currentMode === 'watch') void refreshMembers(); }
+      onMemberJoined: () => {
+        if (currentMode === 'watch') void refreshMembers();
+        if (currentMode === 'publish' && currentRoomIsOwner) void refreshHostRequests();
+      },
+      onMemberLeft: () => {
+        if (currentMode === 'watch') void refreshMembers();
+        if (currentMode === 'publish' && currentRoomIsOwner) void refreshHostRequests();
+      }
     };
     options.tokenProvider = async (context) => {
       // Keep the publisher's dual publish+subscribe grant when HamiClient
@@ -656,7 +775,16 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
       window.clearInterval(memberRefreshTimer);
       memberRefreshTimer = null;
     }
+    if (hostQueueTimer !== null) {
+      window.clearInterval(hostQueueTimer);
+      hostQueueTimer = null;
+    }
+    if (hostStatusTimer !== null) {
+      window.clearInterval(hostStatusTimer);
+      hostStatusTimer = null;
+    }
     const activeClients = [subscriber, client].filter(Boolean);
+    let mediaLeaveConfirmed = true;
     subscriber = null;
     client = null;
     currentMode = 'idle';
@@ -664,7 +792,10 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
     localStream = null;
     remoteStream = null;
     for (const active of activeClients) {
-      try { await active.leave(); } catch (error) { console.warn('Hami leave:', safeError(error)); }
+      try { await active.leave(); } catch (error) {
+        mediaLeaveConfirmed = false;
+        console.warn('Hami leave:', safeError(error));
+      }
     }
     if (stream) stream.getTracks().forEach(track => track.stop());
     $('localVideo').srcObject = null;
@@ -687,7 +818,32 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
     activeMediaServerUrl = '';
     busy = false;
     $('goLive').disabled = !mediaReady || !mediaTransportReady;
-    $('goLive').textContent = 'GO LIVE';
+    $('goLive').textContent = 'CREATE ROOM & GO LIVE';
+    currentRoomIsOwner = false;
+    currentHostRequestStatus = 'viewer';
+    $('hostManagement').classList.add('hidden');
+    startHomeRefresh();
+    return mediaLeaveConfirmed;
+  }
+
+  async function leaveStudio() {
+    const roomId = currentRoomId;
+    const releaseSeat = currentMode === 'publish' && !currentRoomIsOwner;
+    const mediaLeaveConfirmed = await cleanup();
+    if (releaseSeat && roomId) {
+      if (!mediaLeaveConfirmed) {
+        setStatus('Hami Media did not confirm that your publisher left. Your host seat remains reserved for safety.', 'warn', 'SEAT KEPT');
+      } else {
+        try {
+          await api('/api/rooms/' + encodeURIComponent(roomId) + '/host-seat', {method: 'DELETE'});
+          setStatus('You left the stage and released your co-host seat.', 'good', 'SEAT RELEASED');
+          announceRoomDirectoryChange();
+        } catch (error) {
+          setStatus('You left the stage, but the host seat could not be released: ' + safeError(error), 'warn', 'SEAT RESERVED');
+        }
+      }
+    }
+    await refreshRooms();
   }
 
   window.HamiLiveLeave = async function () {
@@ -699,19 +855,50 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
     if (busy || !mediaReady || !mediaTransportReady) return;
     const title = $('newRoomTitle').value.trim();
     if (title.length < 3) {
-      setStatus('Give your live room a name of at least three characters.', 'warn', 'ROOM NAME');
+      setStatus('Give your room a name of at least three characters.', 'warn', 'ROOM NAME');
       $('newRoomTitle').focus();
       return;
     }
     setBusy(true);
+    let roomId = '';
     try {
       await cleanup();
-      currentMode = 'publish';
+      stopHomeRefresh();
       setStatus('Creating your room…', 'info', 'CREATING ROOM');
       const created = await api('/api/rooms', {method: 'POST', body: {title}});
-      currentRoomId = created.room.id;
-      setStatus('Securing your publisher session…', 'info', 'AUTHORIZING');
-      const token = await issueMediaToken('publish', currentRoomId);
+      roomId = created.room.id;
+      currentRoomTitle = created.room.title || title;
+      announceRoomDirectoryChange();
+    } catch (error) {
+      setStatus('Could not create your room: ' + safeError(error), 'bad', 'ROOM CREATE FAILED');
+      void refreshRooms();
+    } finally {
+      busy = false;
+      $('goLive').disabled = !mediaReady || !mediaTransportReady;
+    }
+    if (roomId) {
+      $('newRoomTitle').value = '';
+      await startPublishingRoom(roomId);
+    }
+  }
+
+  async function startPublishingRoom(roomId) {
+    if (busy || !mediaReady || !mediaTransportReady) return;
+    setBusy(true);
+    try {
+      await cleanup();
+      stopHomeRefresh();
+      currentMode = 'publish';
+      currentRoomId = roomId;
+      setStatus('Checking your room host permission…', 'info', 'AUTHORIZING');
+      const access = await api('/api/rooms/' + encodeURIComponent(roomId) + '/host-status');
+      if (!['owner', 'host'].includes(access.status)) {
+        throw new Error('The room owner must approve you as a co-host before you can publish.');
+      }
+      currentRoomIsOwner = access.status === 'owner';
+      currentRoomOwnerName = access.owner?.displayName || 'Room owner';
+      currentRoomTitle = roomCards.find(room => room.id === roomId)?.title || currentRoomTitle || 'Live room';
+      const token = await issueMediaToken('publish', roomId);
       setStatus('Requesting camera and microphone…', 'info', 'PERMISSIONS');
       localStream = await navigator.mediaDevices.getUserMedia({
         audio: true,
@@ -725,19 +912,33 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
       });
       $('localVideo').srcObject = localStream;
       client = new HamiClient(clientOptions(token, 'publish'));
-      setStatus('Registering your publisher with Hami Media…', 'info', 'PUBLISHING');
+      setStatus('Registering your camera in ' + currentRoomTitle + '…', 'info', 'PUBLISHING');
       await client.publish(localStream);
       await waitForIceConnection(client.publishPC, 'publisher');
       client.connectEvents(currentRoomId);
+      $('publisherRoomTitle').textContent = currentRoomTitle;
+      $('publisherRoomOwner').textContent = currentRoomIsOwner
+        ? 'You own this room. Approve up to nine co-hosts to join your stage.'
+        : 'Room owner: ' + currentRoomOwnerName + ' · You are an approved co-host.';
+      $('hostManagement').classList.toggle('hidden', !currentRoomIsOwner);
+      $('leavePublish').textContent = currentRoomIsOwner ? 'Leave studio' : 'Leave stage & release seat';
       hide('setup');
+      hide('watch');
       show('publish');
       show('chat');
-      $('newRoomTitle').value = '';
-      setStatus('Publisher ICE is connected. Open another device and watch this room to verify remote playback.', 'warn', 'PUBLISHER CONNECTED');
+      $('stopLive').textContent = 'Stop publishing';
+      setStatus('You are on stage in ' + currentRoomTitle + '. Viewers and co-hosts join this same room.', 'good', 'PUBLISHER CONNECTED');
+      if (currentRoomIsOwner) {
+        await refreshHostRequests();
+        hostQueueTimer = window.setInterval(() => {
+          if (currentMode === 'publish' && currentRoomIsOwner) void refreshHostRequests();
+        }, 2500);
+      }
+      announceRoomDirectoryChange();
     } catch (error) {
       const message = safeError(error);
       await cleanup();
-      setStatus('Could not go live: ' + message, 'bad', 'PUBLISH FAILED');
+      setStatus('Could not join the stage: ' + message, 'bad', 'PUBLISH FAILED');
       void refreshRooms();
     } finally {
       busy = false;
@@ -750,8 +951,14 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
     setBusy(true);
     try {
       await cleanup();
+      stopHomeRefresh();
       currentMode = 'watch';
       currentRoomId = roomId;
+      const room = roomCards.find(item => item.id === roomId);
+      currentRoomTitle = room?.title || 'Live room';
+      currentRoomOwnerName = room?.host?.displayName || 'Room owner';
+      $('viewerRoomTitle').textContent = currentRoomTitle;
+      $('viewerRoomOwner').textContent = 'Room owned by ' + currentRoomOwnerName + '. You are joining as a viewer.';
       setStatus('Securing your viewer session…', 'info', 'AUTHORIZING');
       const token = await issueMediaToken('subscribe', roomId);
       client = new HamiClient(clientOptions(token, 'subscribe'));
@@ -759,19 +966,178 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
       hide('setup');
       show('watch');
       show('chat');
+      await refreshHostStatus();
+      hostStatusTimer = window.setInterval(() => {
+        if (currentMode === 'watch') void refreshHostStatus();
+      }, 2500);
       await refreshMembers();
       if (memberRefreshTimer === null) {
         memberRefreshTimer = window.setInterval(() => {
           if (currentMode === 'watch') void refreshMembers();
         }, 1500);
       }
-      setStatus('You joined ' + roomCards.find(room => room.id === roomId)?.title + '. Waiting for publishers…', 'warn', 'IN ROOM');
+      setStatus('You joined ' + currentRoomTitle + '. Watch the stage or ask the owner to approve you as a co-host.', 'warn', 'IN ROOM');
     } catch (error) {
       await cleanup();
       setStatus('Could not join this room: ' + safeError(error), 'bad', 'JOIN FAILED');
       void refreshRooms();
     } finally {
       busy = false;
+    }
+  }
+
+  async function refreshHostStatus() {
+    if (!currentRoomId || currentMode !== 'watch') return;
+    try {
+      const status = await api('/api/rooms/' + encodeURIComponent(currentRoomId) + '/host-status');
+      currentHostRequestStatus = status.status || 'viewer';
+      const box = $('hostRequestBox');
+      const selectedRoom = roomCards.find(item => item.id === currentRoomId);
+      box.classList.toggle('hidden', currentHostRequestStatus === 'owner' || selectedRoom?.sample === true);
+      if (selectedRoom?.sample === true) {
+        $('hostRequestStatus').textContent = 'This is a sample room. Create your own room to host a stage.';
+      }
+      $('requestHost').disabled = currentHostRequestStatus === 'pending' ||
+        (status.hostCount >= status.hostLimit && currentHostRequestStatus !== 'declined');
+      if (currentHostRequestStatus === 'host') {
+        $('requestHost').textContent = 'JOIN THE STAGE';
+        $('hostRequestStatus').textContent = 'The owner approved you. You can now publish into this same room.';
+        $('requestHost').disabled = false;
+      } else if (currentHostRequestStatus === 'pending') {
+        $('requestHost').textContent = 'REQUEST SENT';
+        $('hostRequestStatus').textContent = 'Your request is with ' + (status.owner?.displayName || 'the room owner') + '. This updates automatically.';
+      } else if (currentHostRequestStatus === 'declined') {
+        $('requestHost').textContent = 'REQUEST AGAIN';
+        $('hostRequestStatus').textContent = 'Your previous request was declined. You may ask again.';
+      } else if (status.hostCount >= status.hostLimit) {
+        $('requestHost').textContent = 'STAGE FULL';
+        $('hostRequestStatus').textContent = 'All 10 host seats are reserved. You can still watch as a viewer.';
+      } else {
+        $('requestHost').textContent = 'REQUEST TO JOIN';
+        $('hostRequestStatus').textContent = 'Ask ' + (status.owner?.displayName || 'the room owner') + ' to approve you as a co-host.';
+      }
+      $('viewerRoomOwner').textContent = 'Room owned by ' + (status.owner?.displayName || currentRoomOwnerName) + '. ' +
+        Number(status.hostCount || 1) + '/' + Number(status.hostLimit || 10) + ' host seats reserved.';
+    } catch (error) {
+      $('hostRequestStatus').textContent = 'Could not check your host request: ' + safeError(error);
+    }
+  }
+
+  async function requestHostOrJoinStage() {
+    if (busy || currentMode !== 'watch' || !currentRoomId) return;
+    if (currentHostRequestStatus === 'host') {
+      await startPublishingRoom(currentRoomId);
+      return;
+    }
+    setBusy(true);
+    $('requestHost').disabled = true;
+    try {
+      const result = await api('/api/rooms/' + encodeURIComponent(currentRoomId) + '/host-requests', {
+        method: 'POST',
+        body: {}
+      });
+      currentHostRequestStatus = result.status || 'pending';
+      setStatus('Your request was sent to ' + currentRoomOwnerName + '. You can keep watching while they decide.', 'good', 'REQUEST SENT');
+      announceRoomDirectoryChange();
+      await refreshHostStatus();
+    } catch (error) {
+      setStatus('Could not request a host seat: ' + safeError(error), 'bad', 'REQUEST FAILED');
+      $('requestHost').disabled = false;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function decideHostRequest(userId, decision) {
+    if (!currentRoomIsOwner || currentMode !== 'publish') return;
+    try {
+      await api('/api/rooms/' + encodeURIComponent(currentRoomId) + '/host-requests/' +
+        encodeURIComponent(userId) + '/' + decision, {method: 'POST', body: {}});
+      setStatus(decision === 'approve' ? 'Co-host approved. They can now join your stage.' : 'Co-host request declined.', 'good', 'ROOM UPDATED');
+      announceRoomDirectoryChange();
+      await refreshHostRequests();
+    } catch (error) {
+      setStatus('Could not ' + decision + ' this request: ' + safeError(error), 'bad', 'ROOM CONTROL');
+      await refreshHostRequests();
+    }
+  }
+
+  async function refreshHostRequests() {
+    if (!currentRoomIsOwner || currentMode !== 'publish' || refreshingHostQueue) return;
+    refreshingHostQueue = true;
+    try {
+      const roomId = currentRoomId;
+      const [queue, presence] = await Promise.all([
+        api('/api/rooms/' + encodeURIComponent(roomId) + '/host-requests'),
+        client ? client.getMembers(roomId).catch(() => ({members: []})) : Promise.resolve({members: []})
+      ]);
+      if (currentMode !== 'publish' || !currentRoomIsOwner || currentRoomId !== roomId) return;
+      $('hostSeatCount').textContent = queue.hostCount + ' / ' + queue.hostLimit + ' host seats';
+      const members = Array.isArray(presence.members) ? presence.members : [];
+      const liveCount = members.filter(member =>
+        Array.isArray(member.tracks) && member.tracks.some(track =>
+          track && (track.kind === 'audio' || track.kind === 'video') && track.id
+        )
+      ).length;
+      $('stagePresence').textContent = liveCount + ' publisher(s) currently broadcasting · same room for every host and viewer';
+      const approved = $('approvedHosts');
+      approved.replaceChildren();
+      const ownerRow = document.createElement('div');
+      ownerRow.className = 'host-seat-row';
+      const ownerName = document.createElement('strong');
+      ownerName.textContent = currentUser.displayName + ' · OWNER';
+      ownerRow.append(ownerName);
+      approved.append(ownerRow);
+      for (const cohost of queue.hosts) {
+        const row = document.createElement('div');
+        row.className = 'host-seat-row';
+        const name = document.createElement('strong');
+        name.textContent = cohost.displayName;
+        const handle = document.createElement('small');
+        handle.textContent = cohost.handle || 'APPROVED CO-HOST';
+        row.append(name, handle);
+        approved.append(row);
+      }
+      const list = $('hostRequests');
+      list.replaceChildren();
+      if (!queue.pending.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty';
+        empty.textContent = 'No co-host requests yet. Viewers can request a place on your stage.';
+        list.append(empty);
+        return;
+      }
+      for (const request of queue.pending) {
+        const row = document.createElement('div');
+        row.className = 'host-request-row';
+        const identity = document.createElement('div');
+        identity.className = 'host-request-identity';
+        const name = document.createElement('strong');
+        name.textContent = request.user.displayName;
+        const handle = document.createElement('small');
+        handle.textContent = request.user.handle || 'Hami Live viewer';
+        identity.append(name, handle);
+        const actions = document.createElement('div');
+        actions.className = 'host-request-actions';
+        const approve = document.createElement('button');
+        approve.type = 'button';
+        approve.className = 'button primary small';
+        approve.textContent = queue.hostCount >= queue.hostLimit ? 'FULL' : 'APPROVE';
+        approve.disabled = queue.hostCount >= queue.hostLimit;
+        approve.addEventListener('click', () => void decideHostRequest(request.user.id, 'approve'));
+        const decline = document.createElement('button');
+        decline.type = 'button';
+        decline.className = 'button outline small';
+        decline.textContent = 'DECLINE';
+        decline.addEventListener('click', () => void decideHostRequest(request.user.id, 'decline'));
+        actions.append(approve, decline);
+        row.append(identity, actions);
+        list.append(row);
+      }
+    } catch (error) {
+      $('hostRequests').textContent = 'Could not load co-host requests: ' + safeError(error);
+    } finally {
+      refreshingHostQueue = false;
     }
   }
 
@@ -943,14 +1309,13 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
   });
   $('goLive').addEventListener('click', goLive);
   $('refreshRooms').addEventListener('click', refreshRooms);
+  $('requestHost').addEventListener('click', requestHostOrJoinStage);
   $('muteAudio').addEventListener('click', () => toggleMute('audio'));
   $('muteVideo').addEventListener('click', () => toggleMute('video'));
   $('stopLive').addEventListener('click', () => {
     void cleanup().then(refreshRooms);
   });
-  $('leavePublish').addEventListener('click', () => {
-    void cleanup().then(refreshRooms);
-  });
+  $('leavePublish').addEventListener('click', leaveStudio);
   $('leaveViewer').addEventListener('click', () => {
     void cleanup().then(refreshRooms);
   });
@@ -960,6 +1325,9 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
     if (event.key === 'Enter') void sendChat();
   });
   window.addEventListener('pagehide', () => {
+    stopHomeRefresh();
+    if (hostQueueTimer !== null) window.clearInterval(hostQueueTimer);
+    if (hostStatusTimer !== null) window.clearInterval(hostStatusTimer);
     const active = [subscriber, client].filter(Boolean);
     subscriber = null;
     client = null;

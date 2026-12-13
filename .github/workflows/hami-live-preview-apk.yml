@@ -1,0 +1,80 @@
+name: Hami Live preview APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/hami-live-preview-apk.yml'
+      - 'examples/android/hami-live/**'
+      - 'sdk/web/**'
+      - 'package.json'
+  workflow_dispatch:
+    inputs:
+      api_origin:
+        description: HTTPS origin of the Hami Live application backend
+        required: true
+        type: string
+        default: https://sb-47smsmaxhn7k.vercel.run
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: validate backend origin
+        env:
+          HAMI_LIVE_API_ORIGIN: ${{ inputs.api_origin || vars.HAMI_LIVE_API_ORIGIN || 'https://sb-47smsmaxhn7k.vercel.run' }}
+        shell: bash
+        run: |
+          if [[ ! "$HAMI_LIVE_API_ORIGIN" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+            echo "The Hami Live API origin must be an HTTPS origin without a path, query or fragment." >&2
+            exit 1
+          fi
+      - name: configure Android SDK
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "Android sdkmanager not found under $SDK_ROOT" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          set -o pipefail
+          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "9.9.4"
+      - name: assemble preview-connected Hami Live APK
+        working-directory: examples/android/hami-live
+        env:
+          HAMI_LIVE_API_ORIGIN: ${{ inputs.api_origin || vars.HAMI_LIVE_API_ORIGIN || 'https://sb-47smsmaxhn7k.vercel.run' }}
+        run: |
+          gradle --no-daemon --stacktrace -PhamiLiveApiOrigin="$HAMI_LIVE_API_ORIGIN" assembleDebug
+      - name: verify embedded application backend
+        working-directory: examples/android/hami-live
+        env:
+          HAMI_LIVE_API_ORIGIN: ${{ inputs.api_origin || vars.HAMI_LIVE_API_ORIGIN || 'https://sb-47smsmaxhn7k.vercel.run' }}
+        run: |
+          BUILD_CONFIG="app/build/generated/source/buildConfig/debug/org/hamisystems/hamilive/BuildConfig.java"
+          grep -F "$HAMI_LIVE_API_ORIGIN" "$BUILD_CONFIG"
+      - name: upload preview-connected APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: hami-live-preview-connected-${{ github.run_id }}
+          path: examples/android/hami-live/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14

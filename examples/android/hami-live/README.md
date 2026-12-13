@@ -102,3 +102,32 @@ The tests exercise app identities, sample data, room provisioning through the Ha
 For real devices, the selected Hami Media deployment still needs HTTPS signaling, a publicly reachable ICE UDP range, correct routing/firewall rules, and TURN for restrictive networks. Prove audio and video between devices on separate networks before presenting the app as a working public live service. An HTTP-only preview gateway cannot carry SFU UDP or TURN media traffic.
 
 The Hami Live app API wrapper aborts after 12 seconds. The `hami-media-client` SDK defaults to a 15-second HTTP request deadline (`requestTimeoutMs`, configurable up to 60 seconds). Publish and watch also have finite ICE and remote-track waits, so a signaling response is not shown as a successful live connection. See [`docs/public-media-deployment.md`](../../../docs/public-media-deployment.md) for the SFU UDP deployment contract.
+
+
+## Named rooms, owners, co-hosts and viewers
+
+A Hami Live room is a named audience space, not one publisher's private media session. The person who creates it is the **room owner** and receives the first host seat. A room has at most **10 approved host seats total**, including its owner (one owner plus up to nine co-hosts). Every approved host publishes with their own application identity into the same Hami room ID. Do not create a separate media room for each co-host.
+
+Everyone else joins the named room as a viewer and receives a receive-only subscribe token. A viewer must first join the room and receive their receive-only session, then can request to join the stage. The backend rejects requests from users who have not joined. Only the room owner can approve or decline that request. Approval changes the app-side membership to host; only then will the app backend issue that user a publish+subscribe token for that same room. The viewer can then choose Join the stage and publish their own camera/microphone. A declined or pending viewer cannot publish.
+
+Room cards identify the owner and show approved host seats versus current live publishers. The owner sees the pending co-host queue in the publisher studio. A room link such as /#room=room-id opens the same room for a viewer after sign-in. Leaving the studio stops that person's publisher; it does not create or delete the room. The owner can re-open their room from the directory.
+
+### Enforcing the media limit
+
+The app backend reserves no more than 10 approved host seats for one room and authorizes publishing only for the owner or an approved co-host. The Hami SFU must also enforce the hard active-publisher ceiling. Start the Hami serve process with:
+
+~~~sh
+hami-media -mode serve -serve-listen 0.0.0.0:8080 -max-room-publishers=10
+~~~
+
+Keep the process-wide max-publishers and max-subscribers limits set for the actual host. The per-room publisher flag does not increase those process-wide limits. Current default subscriber admission is not proof of the 5,000-viewer-per-room product target; that target still requires hardware-qualified capacity tests. Public ICE, reachable UDP and TURN configuration are also required before remote devices can exchange media.
+
+This demo's JSON database is single-process sample storage. Its owner/host request workflow is application logic for the example; it is not a production identity service, transactional multi-instance database, distributed room placement service, or 5,000-viewer certification.
+
+
+The room owner's studio shows the owner, approved co-host roster, live publisher count, and pending requests. An approved co-host can leave the stage and release their seat after HamiClient confirms the publisher leave. Closing a tab or losing network does not silently free an approved seat; the user must rejoin and leave cleanly. The current admin API does not terminate another user's active publisher, so this sample does not claim to provide an immediate owner-side kick.
+
+
+### Preview-connected Android APK
+
+The `Hami Live preview APK` GitHub Actions workflow builds the same customer app with its app backend origin embedded at build time. It runs when Hami Live/SDK sources change on `main`, and can also be started manually with a different HTTPS `api_origin`. Set the repository Actions variable `HAMI_LIVE_API_ORIGIN` to change the automatic build target; the workflow default currently points at the temporary shared preview. The standard CI APK remains a generic operator build and is not the connected preview APK. A preview-connected APK only works while its selected application backend is reachable.

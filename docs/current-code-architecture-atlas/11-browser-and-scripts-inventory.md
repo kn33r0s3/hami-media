@@ -92,3 +92,40 @@ flowchart TB
   RELEASE --> LEAK
 ```
 
+
+
+### Current Hami Live named-room owner/co-host integration — 14 December 2026
+
+examples/android/hami-live/app/src/main/assets/index.html and
+examples/android/hami-live/demo-server/server.mjs implement the T06
+example-app room experience on top of the existing HamiClient/SFU route:
+
+- POST /api/rooms creates one app-named room and gives its creator the
+  permanent owner/first-host seat.
+- POST /api/rooms/{room}/host-requests records a viewer's request to join
+  the stage. Only the room owner can read
+  GET /api/rooms/{room}/host-requests or approve/decline a user through
+  POST /api/rooms/{room}/host-requests/{user}/approve|decline.
+- GET /api/rooms/{room}/host-status exposes only the signed-in user's
+  owner/host/request/viewer state. DELETE /api/rooms/{room}/host-seat
+  releases a co-host seat only for that co-host, after their HamiClient leave
+  is confirmed.
+- The app backend authorizes publisher tokens only for the owner or an
+  approved host membership. Every publisher token is bound to that
+  participant's own subject and the same app room's Hami media-room ID.
+- MAX_ROOM_PUBLISHERS=10 limits approved seats including the owner; the
+  actual Hami serve process must also be started with
+  -max-room-publishers=10 for the active SFU admission ceiling. The process
+  subscriber ceiling remains separate and is not evidence of 5,000 viewers.
+
+The application JSON store is single-process demo storage. Unit tests cover
+owner checks, non-owner denial, approval, decline, idempotent requests,
+concurrent ten-seat admission, sample-room rejection, same-room token scope,
+and voluntary seat release. None of this demonstrates public ICE/UDP, TURN,
+remote-device media, production identity storage, or capacity certification.
+
+
+The dedicated `.github/workflows/hami-live-preview-apk.yml` workflow builds the
+Android example with an operator-selected HTTPS `HAMI_LIVE_API_ORIGIN` embedded
+in `BuildConfig`. It runs on relevant pushes to `main` and supports manual
+`workflow_dispatch`; a separate generic APK build remains part of ordinary CI.

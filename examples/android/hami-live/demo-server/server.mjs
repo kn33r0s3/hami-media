@@ -375,8 +375,24 @@ async function fetchLivePresence(room, media, fetchImpl, tokenMinter, presenceCa
   }
 }
 
-function makeRoomCard(room, database, presence) {
+const MAX_ROOM_PUBLISHERS = 10;
+
+function roomHostSeatCount(room, database) {
+  const seats = new Set([room.hostUserId]);
+  for (const membership of database.memberships) {
+    if (membership.roomId === room.id && membership.role === 'host') {
+      seats.add(membership.userId);
+    }
+  }
+  return seats.size;
+}
+
+function makeRoomCard(room, database, presence, viewerId = '') {
   const host = database.users.find(user => user.id === room.hostUserId);
+  const membership = database.memberships.find(item =>
+    item.roomId === room.id && item.userId === viewerId
+  );
+  const isOwner = Boolean(viewerId && viewerId === room.hostUserId);
   return {
     id: room.id,
     title: room.title,
@@ -384,6 +400,10 @@ function makeRoomCard(room, database, presence) {
     description: room.description,
     host: publicUser(host),
     sample: room.isSeed === true,
+    isOwner,
+    canPublish: isOwner || membership?.role === 'host',
+    hostCount: roomHostSeatCount(room, database),
+    hostLimit: MAX_ROOM_PUBLISHERS,
     live: presence.live === true,
     publisherCount: presence.publishers,
     presenceSource: presence.source
@@ -559,7 +579,7 @@ export async function createDemoServer(options = {}) {
     return { token: match[1], key, user };
   }
 
-  async function roomDirectory() {
+  async function roomDirectory(viewerId = '') {
     const database = store.snapshot();
     const cards = await Promise.all(database.rooms
       .filter(room => room.visibility === 'public')
@@ -568,7 +588,7 @@ export async function createDemoServer(options = {}) {
         const presence = await fetchLivePresence(
           room, selectedMedia, fetchImpl, tokenMinter, presenceCache, provisionedRooms
         );
-        return makeRoomCard(room, database, presence);
+        return makeRoomCard(room, database, presence, viewerId);
       }));
     cards.sort((a, b) => Number(b.live) - Number(a.live) || a.title.localeCompare(b.title));
     return cards;
@@ -745,7 +765,7 @@ export async function createDemoServer(options = {}) {
       const database = store.snapshot();
       sendJSON(response, 200, {
         user: publicUser(session.user),
-        rooms: await roomDirectory(),
+        rooms: await roomDirectory(session.user.id),
         sampleProfiles: database.users.filter(user => user.sample === true).map(publicUser),
         demoMode: true
       });
@@ -753,8 +773,8 @@ export async function createDemoServer(options = {}) {
     }
 
     if (pathname === '/api/rooms' && request.method === 'GET') {
-      requireSession(request);
-      sendJSON(response, 200, { rooms: await roomDirectory() });
+      const session = requireSession(request);
+      sendJSON(response, 200, { rooms: await roomDirectory(session.user.id) });
       return;
     }
 
@@ -783,9 +803,180 @@ export async function createDemoServer(options = {}) {
       await ensureMediaRoom(room, media, fetchImpl, provisionedRooms);
       await store.update(next => {
         next.rooms.push(room);
-        next.memberships.push({ roomId: room.id, userId: session.user.id, role: 'host', sample: false });
+        next.memberships.push({
+          roomId: room.id,
+          userId: session.user.id,
+          role: 'host',
+          hostRequestStatus: 'approved',
+          sample: false
+        });
       });
       sendJSON(response, 201, { room: makeRoomCard(room, store.snapshot(), { live: false, publishers: 0, source: 'hami-media' }) });
+      return;
+    }
+
+    const hostStatusMatch = pathname.match(/^\/api\/rooms\/([a-z0-9][a-z0-9_-]{2,63})\/host-status$/);
+    if (hostStatusMatch && request.method === 'GET') {
+      const session = requireSession(request);
+      const database = store.snapshot();
+      const room = database.rooms.find(item => item.id === hostStatusMatch[1] && item.visibility === 'public');
+      if (!room) throw new DemoApiError(404, 'ROOM_NOT_FOUND', 'This room is no longer available.');
+      const membership = database.memberships.find(item =>
+        item.roomId === room.id && item.userId === session.user.id
+      );
+      const status = room.hostUserId === session.user.id
+        ? 'owner'
+        : membership?.role === 'host'
+          ? 'host'
+          : membership?.hostRequestStatus || 'viewer';
+      sendJSON(response, 200, {
+        status,
+        hostCount: roomHostSeatCount(room, database),
+        hostLimit: MAX_ROOM_PUBLISHERS,
+        owner: publicUser(database.users.find(user => user.id === room.hostUserId))
+      });
+      return;
+    }
+
+    const releaseHostSeatMatch = pathname.match(/^\/api\/rooms\/([a-z0-9][a-z0-9_-]{2,63})\/host-seat$/);
+    if (releaseHostSeatMatch && request.method === 'DELETE') {
+      const session = requireSession(request);
+      const roomId = releaseHostSeatMatch[1];
+      let hostCount = 0;
+      await store.update(database => {
+        const room = database.rooms.find(item => item.id === roomId && item.visibility === 'public');
+        if (!room) throw new DemoApiError(404, 'ROOM_NOT_FOUND', 'This room is no longer available.');
+        if (room.hostUserId === session.user.id) {
+          throw new DemoApiError(409, 'ROOM_OWNER_CANNOT_RELEASE', 'The room owner keeps the first host seat while the room exists.');
+        }
+        const membership = database.memberships.find(item =>
+          item.roomId === roomId && item.userId === session.user.id
+        );
+        if (!membership || membership.role !== 'host') {
+          throw new DemoApiError(409, 'HOST_SEAT_NOT_HELD', 'You do not hold a co-host seat in this room.');
+        }
+        membership.role = 'viewer';
+        membership.hostRequestStatus = 'released';
+        membership.hostDecisionAt = new Date().toISOString();
+        hostCount = roomHostSeatCount(room, database);
+      });
+      sendJSON(response, 200, { status: 'released', hostCount, hostLimit: MAX_ROOM_PUBLISHERS });
+      return;
+    }
+
+    const hostRequestsMatch = pathname.match(/^\/api\/rooms\/([a-z0-9][a-z0-9_-]{2,63})\/host-requests$/);
+    if (hostRequestsMatch && request.method === 'POST') {
+      const session = requireSession(request);
+      const roomId = hostRequestsMatch[1];
+      const database = store.snapshot();
+      const room = database.rooms.find(item => item.id === roomId && item.visibility === 'public');
+      if (!room) throw new DemoApiError(404, 'ROOM_NOT_FOUND', 'This room is no longer available.');
+      if (room.isSeed === true) {
+        throw new DemoApiError(409, 'SAMPLE_ROOM_HOSTING_DISABLED', 'Sample rooms are for discovery. Create your own room to host.');
+      }
+      if (room.hostUserId === session.user.id) {
+        throw new DemoApiError(409, 'ROOM_OWNER_ALREADY_HOST', 'You already own this room.');
+      }
+      const current = database.memberships.find(item =>
+        item.roomId === room.id && item.userId === session.user.id
+      );
+      if (!current || current.role !== 'viewer' && current.role !== 'host') {
+        throw new DemoApiError(403, 'ROOM_MEMBERSHIP_REQUIRED', 'Join this room as a viewer before requesting a host seat.');
+      }
+      if (current.role === 'host') {
+        sendJSON(response, 200, { status: 'host', hostCount: roomHostSeatCount(room, database), hostLimit: MAX_ROOM_PUBLISHERS });
+        return;
+      }
+      await store.update(next => {
+        const membership = next.memberships.find(item =>
+          item.roomId === room.id && item.userId === session.user.id
+        );
+        if (!membership || membership.role !== 'viewer') {
+          throw new DemoApiError(409, 'ROOM_MEMBERSHIP_CHANGED', 'Rejoin the room before requesting a host seat.');
+        }
+        if (membership.hostRequestStatus !== 'pending') {
+          membership.hostRequestStatus = 'pending';
+          membership.hostRequestedAt = new Date().toISOString();
+          delete membership.hostDecisionAt;
+        }
+      });
+      sendJSON(response, 202, {
+        status: 'pending',
+        hostCount: roomHostSeatCount(room, store.snapshot()),
+        hostLimit: MAX_ROOM_PUBLISHERS
+      });
+      return;
+    }
+
+    if (hostRequestsMatch && request.method === 'GET') {
+      const session = requireSession(request);
+      const database = store.snapshot();
+      const room = database.rooms.find(item => item.id === hostRequestsMatch[1] && item.visibility === 'public');
+      if (!room) throw new DemoApiError(404, 'ROOM_NOT_FOUND', 'This room is no longer available.');
+      if (room.hostUserId !== session.user.id) {
+        throw new DemoApiError(403, 'ROOM_OWNER_REQUIRED', 'Only the room owner can manage co-host requests.');
+      }
+      const pending = database.memberships
+        .filter(item => item.roomId === room.id && item.role !== 'host' && item.hostRequestStatus === 'pending')
+        .map(item => ({
+          user: publicUser(database.users.find(user => user.id === item.userId)),
+          requestedAt: item.hostRequestedAt || ''
+        }))
+        .filter(item => item.user);
+      const hosts = database.memberships
+        .filter(item => item.roomId === room.id && item.role === 'host' && item.userId !== room.hostUserId)
+        .map(item => publicUser(database.users.find(user => user.id === item.userId)))
+        .filter(Boolean);
+      sendJSON(response, 200, {
+        pending,
+        hosts,
+        hostCount: roomHostSeatCount(room, database),
+        hostLimit: MAX_ROOM_PUBLISHERS
+      });
+      return;
+    }
+
+    const hostDecisionMatch = pathname.match(/^\/api\/rooms\/([a-z0-9][a-z0-9_-]{2,63})\/host-requests\/([A-Za-z0-9_-]{3,64})\/(approve|decline)$/);
+    if (hostDecisionMatch && request.method === 'POST') {
+      const session = requireSession(request);
+      const [, roomId, requestedUserId, decision] = hostDecisionMatch;
+      let result;
+      await store.update(database => {
+        const room = database.rooms.find(item => item.id === roomId && item.visibility === 'public');
+        if (!room) throw new DemoApiError(404, 'ROOM_NOT_FOUND', 'This room is no longer available.');
+        if (room.hostUserId !== session.user.id) {
+          throw new DemoApiError(403, 'ROOM_OWNER_REQUIRED', 'Only the room owner can manage co-host requests.');
+        }
+        if (requestedUserId === room.hostUserId) {
+          throw new DemoApiError(400, 'INVALID_HOST_REQUEST', 'The room owner is already a host.');
+        }
+        const membership = database.memberships.find(item =>
+          item.roomId === roomId && item.userId === requestedUserId
+        );
+        if (!membership || membership.hostRequestStatus !== 'pending') {
+          if (decision === 'approve' && membership?.role === 'host') {
+            result = { status: 'host', hostCount: roomHostSeatCount(room, database) };
+            return;
+          }
+          throw new DemoApiError(409, 'HOST_REQUEST_NOT_PENDING', 'This co-host request is no longer pending.');
+        }
+        if (decision === 'approve') {
+          if (roomHostSeatCount(room, database) >= MAX_ROOM_PUBLISHERS) {
+            throw new DemoApiError(409, 'ROOM_HOST_LIMIT_REACHED', 'This room already has 10 approved hosts, including its owner.');
+          }
+          membership.role = 'host';
+          membership.hostRequestStatus = 'approved';
+        } else {
+          membership.role = 'viewer';
+          membership.hostRequestStatus = 'declined';
+        }
+        membership.hostDecisionAt = new Date().toISOString();
+        result = {
+          status: membership.hostRequestStatus === 'approved' ? 'host' : 'declined',
+          hostCount: roomHostSeatCount(room, database)
+        };
+      });
+      sendJSON(response, 200, { ...result, hostLimit: MAX_ROOM_PUBLISHERS });
       return;
     }
 
@@ -800,8 +991,12 @@ export async function createDemoServer(options = {}) {
       }
       const room = store.snapshot().rooms.find(item => item.id === roomId && item.visibility === 'public');
       if (!room) throw new DemoApiError(404, 'ROOM_NOT_FOUND', 'This room is no longer available.');
-      if (role === 'publish' && room.hostUserId !== session.user.id) {
-        throw new DemoApiError(403, 'PUBLISH_NOT_ALLOWED', 'Only the room host can start this room.');
+      const currentMembership = store.snapshot().memberships.find(item =>
+        item.roomId === room.id && item.userId === session.user.id
+      );
+      if (role === 'publish' &&
+          room.hostUserId !== session.user.id && currentMembership?.role !== 'host') {
+        throw new DemoApiError(403, 'PUBLISH_NOT_ALLOWED', 'The room owner must approve you as a co-host before you can publish.');
       }
       const selectedMedia = selectMediaServer(room);
       await ensureMediaRoom(room, selectedMedia, fetchImpl, provisionedRooms);
