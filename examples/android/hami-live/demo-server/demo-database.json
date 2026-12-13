@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "users": [
+    {
+      "id": "sample-ava",
+      "displayName": "Ava Chen",
+      "handle": "@avacreates",
+      "kind": "sample",
+      "avatarSeed": "AC",
+      "bio": "Creative conversations and community stories.",
+      "sample": true
+    },
+    {
+      "id": "sample-samir",
+      "displayName": "Samir Karki",
+      "handle": "@samirk",
+      "kind": "sample",
+      "avatarSeed": "SK",
+      "bio": "Technology, products and building in public.",
+      "sample": true
+    },
+    {
+      "id": "sample-lhamo",
+      "displayName": "Lhamo Sherpa",
+      "handle": "@lhamolive",
+      "kind": "sample",
+      "avatarSeed": "LS",
+      "bio": "Music, culture and stories from the mountains.",
+      "sample": true
+    },
+    {
+      "id": "sample-noah",
+      "displayName": "Noah Williams",
+      "handle": "@noahw",
+      "kind": "sample",
+      "avatarSeed": "NW",
+      "bio": "Design, learning and open conversations.",
+      "sample": true
+    },
+    {
+      "id": "sample-maya",
+      "displayName": "Maya Rai",
+      "handle": "@mayarai",
+      "kind": "sample",
+      "avatarSeed": "MR",
+      "bio": "Creators, community and everyday life.",
+      "sample": true
+    }
+  ],
+  "rooms": [
+    {
+      "id": "hami-lounge",
+      "mediaRoomId": "hami-lounge",
+      "title": "Hami Lounge",
+      "category": "Community",
+      "description": "Meet people, share ideas and make something together.",
+      "hostUserId": "sample-ava",
+      "visibility": "public",
+      "isSeed": true,
+      "createdAt": "2026-12-14T00:00:00.000Z"
+    },
+    {
+      "id": "build-in-public",
+      "mediaRoomId": "build-in-public",
+      "title": "Build in Public",
+      "category": "Technology",
+      "description": "A relaxed room for builders, founders and curious minds.",
+      "hostUserId": "sample-samir",
+      "visibility": "public",
+      "isSeed": true,
+      "createdAt": "2026-12-14T00:00:00.000Z"
+    },
+    {
+      "id": "open-mic",
+      "mediaRoomId": "open-mic",
+      "title": "Open Mic",
+      "category": "Music",
+      "description": "Conversations about music, culture and creative work.",
+      "hostUserId": "sample-lhamo",
+      "visibility": "public",
+      "isSeed": true,
+      "createdAt": "2026-12-14T00:00:00.000Z"
+    },
+    {
+      "id": "design-table",
+      "mediaRoomId": "design-table",
+      "title": "The Design Table",
+      "category": "Design",
+      "description": "Show your work, exchange feedback and learn from others.",
+      "hostUserId": "sample-noah",
+      "visibility": "public",
+      "isSeed": true,
+      "createdAt": "2026-12-14T00:00:00.000Z"
+    },
+    {
+      "id": "creator-corner",
+      "mediaRoomId": "creator-corner",
+      "title": "Creator Corner",
+      "category": "Creators",
+      "description": "A friendly space for creators and their communities.",
+      "hostUserId": "sample-maya",
+      "visibility": "public",
+      "isSeed": true,
+      "createdAt": "2026-12-14T00:00:00.000Z"
+    }
+  ],
+  "memberships": [
+    { "roomId": "hami-lounge", "userId": "sample-ava", "role": "host", "sample": true },
+    { "roomId": "hami-lounge", "userId": "sample-samir", "role": "member", "sample": true },
+    { "roomId": "hami-lounge", "userId": "sample-maya", "role": "member", "sample": true },
+    { "roomId": "build-in-public", "userId": "sample-samir", "role": "host", "sample": true },
+    { "roomId": "build-in-public", "userId": "sample-noah", "role": "member", "sample": true },
+    { "roomId": "open-mic", "userId": "sample-lhamo", "role": "host", "sample": true },
+    { "roomId": "open-mic", "userId": "sample-ava", "role": "member", "sample": true },
+    { "roomId": "design-table", "userId": "sample-noah", "role": "host", "sample": true },
+    { "roomId": "design-table", "userId": "sample-maya", "role": "member", "sample": true },
+    { "roomId": "creator-corner", "userId": "sample-maya", "role": "host", "sample": true },
+    { "roomId": "creator-corner", "userId": "sample-lhamo", "role": "member", "sample": true }
+  ]
+}

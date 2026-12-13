@@ -48,6 +48,8 @@ export interface HamiClientOptions {
   simulcast?: boolean;
   autoReconnect?: boolean;
   iceGatheringTimeoutMs?: number;
+  /** Maximum duration for an individual Hami Media HTTP request (default 15000 ms, maximum 60000 ms). */
+  requestTimeoutMs?: number;
   rtcConfiguration?: RTCConfiguration;
   pcFactory?: (configuration: RTCConfiguration) => RTCPeerConnection;
   fetchImpl?: typeof fetch;

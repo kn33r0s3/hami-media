@@ -127,6 +127,7 @@
     this.subscriberID = opts.subscriberID || this.viewerID;
     this.viewerLeavePath = opts.viewerLeavePath === undefined ? '/viewer/leave' : opts.viewerLeavePath;
     this.iceGatheringTimeoutMs = Number.isFinite(opts.iceGatheringTimeoutMs) && opts.iceGatheringTimeoutMs > 0 ? opts.iceGatheringTimeoutMs : 8000;
+    this.requestTimeoutMs = Number.isFinite(opts.requestTimeoutMs) && opts.requestTimeoutMs > 0 ? Math.min(opts.requestTimeoutMs, 60000) : 15000;
     this.rtcConfiguration = opts.rtcConfiguration || null;
     this.displayName = opts.displayName || '';
     this.simulcast = opts.simulcast === true;
@@ -366,6 +367,26 @@
     }
   };
 
+  HamiClient.prototype._fetchWithTimeout = async function (url, init) {
+    if (!this._fetch) throw HamiError('UNSUPPORTED_PLATFORM', 'fetch is not available in this runtime');
+    if (typeof global.AbortController !== 'function') {
+      throw HamiError('UNSUPPORTED_PLATFORM', 'AbortController is required for bounded Hami Media requests');
+    }
+    var controller = new global.AbortController();
+    var timeoutMs = this.requestTimeoutMs;
+    var timeout = global.setTimeout(function () { controller.abort(); }, timeoutMs);
+    try {
+      return await this._fetch(url, Object.assign({}, init || {}, { signal: controller.signal }));
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw HamiError('REQUEST_TIMEOUT', 'Hami Media request timed out after ' + Math.round(timeoutMs / 1000) + ' seconds');
+      }
+      throw error;
+    } finally {
+      global.clearTimeout(timeout);
+    }
+  };
+
   HamiClient.prototype._post = async function (path, body) {
     if (!this._fetch) throw HamiError('UNSUPPORTED_PLATFORM', 'fetch is not available in this runtime');
     var requirement = this._tokenRequirement(path, body);
@@ -373,13 +394,14 @@
     body.token = this.token;
     var res;
     try {
-      res = await this._fetch(this.serverUrl + path, {
+      res = await this._fetchWithTimeout(this.serverUrl + path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
     } catch (e) {
-      throw HamiError('NETWORK_ERROR', scrubDetail(e.message));
+      if (e && e.code === 'REQUEST_TIMEOUT') throw e;
+      throw HamiError('NETWORK_ERROR', scrubDetail(e && e.message));
     }
     if (res.status === 401) {
       var failedToken = this.token;
@@ -392,13 +414,14 @@
       );
       body.token = refreshedToken;
       try {
-        res = await this._fetch(this.serverUrl + path, {
+        res = await this._fetchWithTimeout(this.serverUrl + path, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         });
       } catch (e) {
-        throw HamiError('NETWORK_ERROR', scrubDetail(e.message));
+        if (e && e.code === 'REQUEST_TIMEOUT') throw e;
+      throw HamiError('NETWORK_ERROR', scrubDetail(e && e.message));
       }
     }
     if (res.status === 401) {
@@ -500,14 +523,14 @@
     await this._ensureToken(roles, subject, 'expired', null, room);
     var url = this.serverUrl + path + '?token=' + encodeURIComponent(this.token);
     var res;
-    try { res = await this._fetch(url); }
-    catch (e) { throw HamiError('NETWORK_ERROR', scrubDetail(e.message)); }
+    try { res = await this._fetchWithTimeout(url); }
+    catch (e) { if (e && e.code === 'REQUEST_TIMEOUT') throw e; throw HamiError('NETWORK_ERROR', scrubDetail(e && e.message)); }
     if (res.status === 401) {
       var failedToken = this.token;
       await this._ensureToken(roles, subject, 'unauthorized', failedToken, room);
       url = this.serverUrl + path + '?token=' + encodeURIComponent(this.token);
-      try { res = await this._fetch(url); }
-      catch (e) { throw HamiError('NETWORK_ERROR', scrubDetail(e.message)); }
+      try { res = await this._fetchWithTimeout(url); }
+      catch (e) { if (e && e.code === 'REQUEST_TIMEOUT') throw e; throw HamiError('NETWORK_ERROR', scrubDetail(e && e.message)); }
     }
     if (res.status === 401) {
       throw HamiError('AUTH_ERROR', 'token rejected; it may be expired, for another room, or missing the required role');

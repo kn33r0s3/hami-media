@@ -4,6 +4,14 @@ plugins {
 
 val frontendProjectDir = rootProject.projectDir
 val generatedHamiAssets = layout.buildDirectory.dir("generated/hamiSdkAssets")
+val configuredHamiLiveApiOrigin = providers.gradleProperty("hamiLiveApiOrigin")
+    .orElse(providers.environmentVariable("HAMI_LIVE_API_ORIGIN"))
+    .getOrElse("")
+    .trim()
+    .trimEnd('/')
+val escapedHamiLiveApiOrigin = configuredHamiLiveApiOrigin
+    .replace("\\", "\\\\")
+    .replace("\"", "\\"")
 
 val verifyHamiFrontend = tasks.register<Exec>("verifyHamiFrontend") {
     workingDir(frontendProjectDir)
@@ -34,6 +42,8 @@ val bundleHamiClientPackage = tasks.register<Exec>("bundleHamiClientPackage") {
 }
 
 android {
+    buildFeatures { buildConfig = true }
+
     namespace = "org.hamisystems.hamilive"
     compileSdk = 36
 
@@ -42,7 +52,8 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 3
-        versionName = "0.4.0"
+        versionName = "0.5.0"
+        buildConfigField("String", "HAMI_LIVE_API_ORIGIN", "\"$escapedHamiLiveApiOrigin\"")
     }
 
     // The package bundle is generated before preBuild; register the concrete directory

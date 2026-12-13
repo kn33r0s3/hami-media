@@ -1,0 +1,957 @@
+import { createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { createServer as createHttpServer } from 'node:http';
+import { isIP } from 'node:net';
+import { promises as fs } from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const APP_ROOT = path.resolve(HERE, '..');
+const SEED_PATH = path.join(HERE, 'demo-database.json');
+const PAGE_PATH = path.join(APP_ROOT, 'app/src/main/assets/index.html');
+const SDK_PATH = path.join(APP_ROOT, 'app/build/generated/hamiSdkAssets/hami-live-sdk.js');
+const MAX_BODY_BYTES = 32 * 1024;
+const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+const TOKEN_TTL = '10m';
+const scrypt = promisify(scryptCallback);
+const DUMMY_PASSWORD_SALT = 'AAAAAAAAAAAAAAAAAAAAAA';
+
+export class DemoApiError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.name = 'DemoApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function hash(value) {
+  return createHash('sha256').update(String(value)).digest('hex');
+}
+
+function normalizeOrigin(value, label) {
+  if (!value) return '';
+  let url;
+  try { url = new URL(value); }
+  catch { throw new Error(label + ' must be an absolute HTTP(S) URL.'); }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+      url.search || url.hash) {
+    throw new Error(label + ' must be an HTTP(S) origin or base path without credentials, query or fragment.');
+  }
+  return url.toString().replace(/\/$/, '');
+}
+
+function validateDatabase(database) {
+  if (!database || database.schemaVersion !== 1 ||
+      !Array.isArray(database.users) ||
+      !Array.isArray(database.rooms) ||
+      !Array.isArray(database.memberships)) {
+    throw new Error('Demo database must contain schemaVersion 1, users, rooms and memberships arrays.');
+  }
+  const ids = new Set();
+  const accountEmails = new Set();
+  const accountUsernames = new Set();
+  for (const user of database.users) {
+    if (!user || typeof user.id !== 'string' || !/^[A-Za-z0-9_-]{3,64}$/.test(user.id) || ids.has(user.id)) {
+      throw new Error('Demo database contains an invalid or duplicate user ID.');
+    }
+    ids.add(user.id);
+    if (user.kind === 'account') {
+      const username = String(user.username || '').trim().toLowerCase();
+      const email = String(user.email || '').trim().toLowerCase();
+      if (!/^[a-z0-9][a-z0-9_-]{2,31}$/.test(username) || accountUsernames.has(username) ||
+          (email && accountEmails.has(email)) ||
+          !/^[0-9a-f]{128}$/.test(String(user.passwordHash || '')) ||
+          !/^[A-Za-z0-9_-]{20,64}$/.test(String(user.passwordSalt || ''))) {
+        throw new Error('Demo database contains an invalid or duplicate app account credential.');
+      }
+      accountUsernames.add(username);
+      if (email) accountEmails.add(email);
+    }
+  }
+  const roomIds = new Set();
+  for (const room of database.rooms) {
+    if (!room || typeof room.id !== 'string' || !/^[a-z0-9][a-z0-9_-]{2,63}$/.test(room.id) || roomIds.has(room.id)) {
+      throw new Error('Demo database contains an invalid or duplicate room ID.');
+    }
+    if (!ids.has(room.hostUserId)) throw new Error('Demo room references a missing host profile: ' + room.id);
+    roomIds.add(room.id);
+  }
+  for (const membership of database.memberships) {
+    if (!roomIds.has(membership.roomId) || !ids.has(membership.userId)) {
+      throw new Error('Demo database contains a membership with a missing room or user.');
+    }
+  }
+}
+
+async function writeJSONAtomically(filePath, value) {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const temporary = filePath + '.' + process.pid + '.' + randomUUID() + '.tmp';
+  const content = JSON.stringify(value, null, 2) + '\n';
+  try {
+    await fs.writeFile(temporary, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    await fs.rename(temporary, filePath);
+  } catch (error) {
+    await fs.rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+async function openDatabase(databasePath) {
+  await fs.mkdir(path.dirname(databasePath), { recursive: true });
+  try {
+    await fs.access(databasePath);
+  } catch {
+    await fs.copyFile(SEED_PATH, databasePath);
+    await fs.chmod(databasePath, 0o600).catch(() => {});
+  }
+  let current = JSON.parse(await fs.readFile(databasePath, 'utf8'));
+  validateDatabase(current);
+  let pendingWrite = Promise.resolve();
+
+  return {
+    snapshot() {
+      return structuredClone(current);
+    },
+    update(mutator) {
+      const operation = pendingWrite.then(async () => {
+        const next = structuredClone(current);
+        const result = await mutator(next);
+        validateDatabase(next);
+        await writeJSONAtomically(databasePath, next);
+        current = next;
+        return result;
+      });
+      pendingWrite = operation.catch(() => {});
+      return operation;
+    }
+  };
+}
+
+function publicUser(user) {
+  if (!user) return null;
+  return {
+    id: user.id,
+    displayName: user.displayName,
+    handle: user.handle || '',
+    username: user.username || '',
+    avatarSeed: user.avatarSeed || user.displayName.slice(0, 2).toUpperCase(),
+    bio: user.bio || '',
+    kind: user.kind,
+    sample: user.sample === true
+  };
+}
+
+function safeDisplayName(value, fallback) {
+  const name = String(value || '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 32);
+  return name || fallback;
+}
+
+function normalizeEmail(value) {
+  const email = String(value || '').trim().toLowerCase();
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new DemoApiError(400, 'INVALID_EMAIL', 'Enter a valid email address.');
+  }
+  return email;
+}
+
+function normalizeUsername(value) {
+  const username = String(value || '').trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9_-]{2,31}$/.test(username)) {
+    throw new DemoApiError(400, 'INVALID_USERNAME', 'Username must be 3–32 characters using letters, numbers, underscores or hyphens.');
+  }
+  return username;
+}
+
+function normalizeLoginIdentifier(value) {
+  const identifier = String(value || '').trim().toLowerCase();
+  if (identifier.includes('@')) return normalizeEmail(identifier);
+  return normalizeUsername(identifier);
+}
+
+function validatePassword(value) {
+  if (typeof value !== 'string' || value.length < 10 || value.length > 128) {
+    throw new DemoApiError(400, 'INVALID_PASSWORD', 'Password must be 10–128 characters long.');
+  }
+  return value;
+}
+
+async function derivePasswordHash(password, salt) {
+  const derived = await scrypt(password, salt, 64, {
+    N: 16384,
+    r: 8,
+    p: 1,
+    maxmem: 64 * 1024 * 1024
+  });
+  return Buffer.from(derived).toString('hex');
+}
+
+function passwordMatches(actualHex, expectedHex) {
+  const actual = Buffer.from(String(actualHex || ''), 'hex');
+  const expected = Buffer.from(String(expectedHex || ''), 'hex');
+  return actual.length === 64 && expected.length === 64 && timingSafeEqual(actual, expected);
+}
+
+async function readBody(request) {
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of request) {
+    bytes += chunk.length;
+    if (bytes > MAX_BODY_BYTES) throw new DemoApiError(413, 'BODY_TOO_LARGE', 'Request body is too large.');
+    chunks.push(chunk);
+  }
+  if (!chunks.length) return {};
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch { throw new DemoApiError(400, 'INVALID_JSON', 'A valid JSON request is required.'); }
+}
+
+function sendJSON(response, status, value) {
+  const body = JSON.stringify(value);
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cross-Origin-Resource-Policy': 'same-origin'
+  });
+  response.end(body);
+}
+
+function requestOrigin(request, configuredPublicURL) {
+  if (configuredPublicURL) return configuredPublicURL;
+  const forwardedProto = String(request.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  const protocol = forwardedProto === 'https' ? 'https' : (request.socket.encrypted ? 'https' : 'http');
+  return protocol + '://' + request.headers.host;
+}
+
+function assertSameOrigin(request, configuredPublicURL) {
+  const origin = request.headers.origin;
+  if (!origin) return;
+  let parsed;
+  try { parsed = new URL(origin); }
+  catch { throw new DemoApiError(403, 'ORIGIN_REJECTED', 'Request origin was rejected.'); }
+  const expectedHost = configuredPublicURL ? new URL(configuredPublicURL).host : request.headers.host;
+  if (parsed.host !== expectedHost || !['http:', 'https:'].includes(parsed.protocol) ||
+      (configuredPublicURL && parsed.origin !== configuredPublicURL)) {
+    throw new DemoApiError(403, 'ORIGIN_REJECTED', 'Request origin was rejected.');
+  }
+}
+
+function defaultTokenMinter({ room, subject, role, ttl = TOKEN_TTL }, configuration) {
+  const binary = configuration.binary;
+  const keyFile = configuration.keyFile;
+  if (!binary || !keyFile) {
+    throw new DemoApiError(503, 'MEDIA_SIGNER_UNAVAILABLE', 'Hami Media token signing is not configured.');
+  }
+  const result = spawnSync(binary, [
+    '-mode=mint-token',
+    '-token-room=' + room,
+    '-token-roles=' + role,
+    '-token-subject=' + subject,
+    '-token-ttl=' + ttl
+  ], {
+    encoding: 'utf8',
+    timeout: 10000,
+    env: {
+      ...process.env,
+      HAMI_SFU_HMAC_KEY_FILE: keyFile,
+      HAMI_SFU_ROOM: room
+    },
+    maxBuffer: 1024 * 1024
+  });
+  if (result.error || result.status !== 0) {
+    throw new DemoApiError(503, 'MEDIA_SIGNER_UNAVAILABLE', 'Hami Media could not issue a media token.');
+  }
+  const token = String(result.stdout || '').trim();
+  if (!token || token.length > 8192) {
+    throw new DemoApiError(503, 'MEDIA_SIGNER_UNAVAILABLE', 'Hami Media returned an invalid media token.');
+  }
+  return token;
+}
+
+function makeMediaConfiguration(overrides) {
+  const publicUrl = normalizeOrigin(overrides?.publicUrl ?? process.env.HAMI_MEDIA_PUBLIC_URL, 'HAMI_MEDIA_PUBLIC_URL');
+  const adminUrl = normalizeOrigin(overrides?.adminUrl ?? process.env.HAMI_MEDIA_ADMIN_URL ?? publicUrl, 'HAMI_MEDIA_ADMIN_URL');
+  return {
+    id: overrides?.id || process.env.HAMI_MEDIA_SERVER_ID || 'primary',
+    publicUrl,
+    adminUrl,
+    adminKey: overrides?.adminKey ?? process.env.HAMI_ADMIN_KEY ?? '',
+    binary: overrides?.binary ?? process.env.HAMI_MEDIA_BINARY ?? '',
+    keyFile: overrides?.keyFile ?? process.env.HAMI_SFU_HMAC_KEY_FILE ?? ''
+  };
+}
+
+async function adminJSON(media, fetchImpl, method, body) {
+  if (!media.adminUrl || !media.adminKey) {
+    throw new DemoApiError(503, 'MEDIA_ADMIN_UNAVAILABLE', 'Hami Media room administration is not configured.');
+  }
+  let response;
+  try {
+    response = await fetchImpl(new URL('/admin/rooms', media.adminUrl), {
+      method,
+      headers: {
+        'Authorization': 'Bearer ' + media.adminKey,
+        ...(body ? { 'Content-Type': 'application/json' } : {})
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(8000)
+    });
+  } catch {
+    throw new DemoApiError(503, 'MEDIA_ADMIN_UNAVAILABLE', 'Hami Media room administration is unreachable.');
+  }
+  let payload = {};
+  try { payload = await response.json(); } catch {}
+  if (!response.ok) {
+    const status = response.status === 401 ? 503 : 502;
+    throw new DemoApiError(status, 'MEDIA_ADMIN_ERROR', 'Hami Media could not provision this room.');
+  }
+  return payload;
+}
+
+async function ensureMediaRoom(room, media, fetchImpl, provisioned) {
+  if (!media.publicUrl || !media.adminUrl || !media.adminKey) {
+    throw new DemoApiError(503, 'MEDIA_NOT_CONFIGURED', 'The Hami Media service is not configured for this demo.');
+  }
+  const key = media.id + ':' + room.mediaRoomId;
+  if (provisioned.has(key)) return;
+  const existing = await adminJSON(media, fetchImpl, 'GET');
+  const names = Array.isArray(existing.rooms) ? existing.rooms : [];
+  if (names.includes(room.mediaRoomId)) {
+    provisioned.add(key);
+    return;
+  }
+  try {
+    await adminJSON(media, fetchImpl, 'POST', { name: room.mediaRoomId, codec: 'H264' });
+  } catch (error) {
+    const refreshed = await adminJSON(media, fetchImpl, 'GET').catch(() => null);
+    const nowExists = refreshed && Array.isArray(refreshed.rooms) && refreshed.rooms.includes(room.mediaRoomId);
+    if (!nowExists) throw error;
+  }
+  provisioned.add(key);
+}
+
+async function fetchLivePresence(room, media, fetchImpl, tokenMinter, presenceCache, provisionedRooms) {
+  if (!media.publicUrl || !media.binary || !media.keyFile) {
+    return { live: false, publishers: 0, source: 'unavailable' };
+  }
+  const cached = presenceCache.get(room.id);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+  try {
+    await ensureMediaRoom(room, media, fetchImpl, provisionedRooms);
+    const token = tokenMinter({
+      room: room.mediaRoomId,
+      subject: 'hami-live-directory',
+      role: 'subscribe',
+      ttl: '1m'
+    }, media);
+    const target = new URL(
+      media.publicUrl.replace(/\/$/, '') +
+      '/rooms/' + encodeURIComponent(room.mediaRoomId) + '/members?token=' + encodeURIComponent(token)
+    );
+    const response = await fetchImpl(target, { signal: AbortSignal.timeout(5000), cache: 'no-store' });
+    if (!response.ok) throw new Error('presence unavailable');
+    const payload = await response.json();
+    const members = Array.isArray(payload.members) ? payload.members : [];
+    const publishers = members.filter(member =>
+      Array.isArray(member.tracks) && member.tracks.some(track =>
+        track && (track.kind === 'audio' || track.kind === 'video') && track.id
+      )
+    ).length;
+    const value = { live: publishers > 0, publishers, source: 'hami-media' };
+    presenceCache.set(room.id, { value, expiresAt: Date.now() + 1500 });
+    return value;
+  } catch {
+    return { live: false, publishers: 0, source: 'unavailable' };
+  }
+}
+
+function makeRoomCard(room, database, presence) {
+  const host = database.users.find(user => user.id === room.hostUserId);
+  return {
+    id: room.id,
+    title: room.title,
+    category: room.category,
+    description: room.description,
+    host: publicUser(host),
+    sample: room.isSeed === true,
+    live: presence.live === true,
+    publisherCount: presence.publishers,
+    presenceSource: presence.source
+  };
+}
+
+function hasPublicICEConfiguration(env = process.env) {
+  const address = String(env.HAMI_SFU_ICE_PUBLIC_IP || '').trim();
+  const min = Number(env.HAMI_SFU_ICE_PORT_MIN);
+  const max = Number(env.HAMI_SFU_ICE_PORT_MAX);
+  return Boolean(isIP(address) !== 0 && Number.isInteger(min) && min >= 1 &&
+    Number.isInteger(max) && max >= min && max <= 65535);
+}
+
+function hasTURNConfiguration(env = process.env) {
+  return Boolean(String(env.HAMI_SFU_TURN_URL || '').trim() &&
+    (String(env.HAMI_SFU_TURN_REST_SECRET || '').trim() ||
+     String(env.HAMI_SFU_TURN_REST_SECRET_FILE || '').trim()));
+}
+
+function isAllowedHamiClientRoute(method, pathname) {
+  if (method === 'POST' &&
+      ['/publisher', '/publisher/leave', '/viewer', '/viewer/leave'].includes(pathname)) {
+    return true;
+  }
+  if (method === 'POST' &&
+      /^\/rooms\/[A-Za-z0-9_-]{1,64}\/(?:peer-signal|chat)$/.test(pathname)) {
+    return true;
+  }
+  return method === 'GET' &&
+    /^\/rooms\/[A-Za-z0-9_-]{1,64}\/(?:members|peers|events)$/.test(pathname);
+}
+
+function proxyMedia(request, response, media, targetPath) {
+  if (!media.publicUrl) {
+    sendJSON(response, 503, { error: 'Hami Media is not configured.' });
+    return;
+  }
+  const target = new URL(media.publicUrl.replace(/\/$/, '') + targetPath);
+  if (!isAllowedHamiClientRoute(request.method || 'GET', target.pathname)) {
+    sendJSON(response, 404, { error: 'Hami Media client route not found.' });
+    return;
+  }
+  const transport = target.protocol === 'https:' ? https : http;
+  const headers = {};
+  if (request.headers.accept) headers.accept = request.headers.accept;
+  if (request.headers['content-type']) headers['content-type'] = request.headers['content-type'];
+  const eventStream = request.method === 'GET' && /\/rooms\/[^/]+\/events$/.test(target.pathname);
+  const upstream = transport.request(target, {
+    method: request.method,
+    headers
+  }, upstreamResponse => {
+    const responseHeaders = { ...upstreamResponse.headers };
+    delete responseHeaders.connection;
+    delete responseHeaders['transfer-encoding'];
+    response.writeHead(upstreamResponse.statusCode || 502, responseHeaders);
+    upstreamResponse.pipe(response);
+  });
+  upstream.setTimeout(eventStream ? 0 : 30000);
+  if (!eventStream) {
+    upstream.on('timeout', () => upstream.destroy(new Error('upstream timeout')));
+  }
+  upstream.on('error', () => {
+    if (!response.headersSent) sendJSON(response, 502, { error: 'Hami Media connection failed.' });
+    else response.destroy();
+  });
+  request.on('aborted', () => upstream.destroy());
+  response.on('close', () => {
+    if (!response.writableEnded) upstream.destroy();
+  });
+  request.pipe(upstream);
+}
+
+export async function createDemoServer(options = {}) {
+  const databasePath = options.databasePath || process.env.HAMI_LIVE_DATABASE_PATH ||
+    path.join(HERE, 'data', 'demo-database.json');
+  const store = await openDatabase(databasePath);
+  const configuredPublicURL = normalizeOrigin(
+    options.publicAppUrl ?? process.env.HAMI_LIVE_PUBLIC_URL,
+    'HAMI_LIVE_PUBLIC_URL'
+  );
+  if (configuredPublicURL && new URL(configuredPublicURL).pathname !== '/') {
+    throw new Error('HAMI_LIVE_PUBLIC_URL must be an HTTPS origin without a path.');
+  }
+  if (configuredPublicURL && new URL(configuredPublicURL).protocol !== 'https:') {
+    throw new Error('HAMI_LIVE_PUBLIC_URL must use HTTPS.');
+  }
+  const media = makeMediaConfiguration(options.media);
+  const environment = options.env || process.env;
+  const publicIceConfigured = options.publicIceConfigured === undefined
+    ? hasPublicICEConfiguration(environment) : options.publicIceConfigured === true;
+  const turnConfigured = options.turnConfigured === undefined
+    ? hasTURNConfiguration(environment) : options.turnConfigured === true;
+  const mediaServers = new Map([[media.id, media]]);
+  const fetchImpl = options.fetchImpl || fetch;
+  const tokenMinter = options.tokenMinter || ((parameters, config) => defaultTokenMinter(parameters, config));
+  const sessions = new Map();
+  const provisionedRooms = new Set();
+  const presenceCache = new Map();
+  const guestRate = new Map();
+
+  function consumeSignInRateLimit(request) {
+    const ip = String(request.socket.remoteAddress || 'unknown');
+    const now = Date.now();
+    if (guestRate.size >= 10000) {
+      for (const [address, current] of guestRate) {
+        if (current.until <= now) guestRate.delete(address);
+      }
+    }
+    if (!guestRate.has(ip) && guestRate.size >= 10000) {
+      throw new DemoApiError(429, 'SIGN_IN_RATE_LIMIT', 'Sign-in capacity is temporarily full.');
+    }
+    const bucket = guestRate.get(ip);
+    if (bucket && bucket.until > now && bucket.count >= 30) {
+      throw new DemoApiError(429, 'SIGN_IN_RATE_LIMIT', 'Sign-in limit reached. Try again shortly.');
+    }
+    if (!bucket || bucket.until <= now) guestRate.set(ip, { count: 1, until: now + 60000 });
+    else bucket.count++;
+  }
+
+  function createUserSession(user) {
+    if (sessions.size >= 10000) {
+      const now = Date.now();
+      for (const [key, current] of sessions) {
+        if (current.expiresAt <= now) sessions.delete(key);
+      }
+    }
+    if (sessions.size >= 50000) {
+      throw new DemoApiError(503, 'DEMO_SESSION_CAP', 'This demo has reached its temporary session limit.');
+    }
+    const sessionToken = randomBytes(32).toString('base64url');
+    sessions.set(hash(sessionToken), {
+      userId: user.id,
+      expiresAt: Date.now() + SESSION_TTL_MS
+    });
+    return {
+      sessionToken,
+      expiresInSeconds: SESSION_TTL_MS / 1000,
+      user: publicUser(user)
+    };
+  }
+
+  function selectMediaServer(room) {
+    const serverId = room.mediaServerId || media.id;
+    const selected = mediaServers.get(serverId);
+    if (!selected) {
+      throw new DemoApiError(503, 'MEDIA_SERVER_UNAVAILABLE', 'The room media server is not available.');
+    }
+    return selected;
+  }
+
+  function requireSession(request) {
+    if (sessions.size >= 10000) {
+      const now = Date.now();
+      for (const [key, current] of sessions) {
+        if (current.expiresAt <= now) sessions.delete(key);
+      }
+    }
+    const header = String(request.headers.authorization || '');
+    const match = /^Bearer ([A-Za-z0-9_-]{32,128})$/.exec(header);
+    if (!match) throw new DemoApiError(401, 'SESSION_REQUIRED', 'Continue as guest to use Hami Live.');
+    const key = hash(match[1]);
+    const session = sessions.get(key);
+    if (!session || session.expiresAt <= Date.now()) {
+      sessions.delete(key);
+      throw new DemoApiError(401, 'SESSION_EXPIRED', 'Your guest session expired. Please reconnect.');
+    }
+    const user = store.snapshot().users.find(item => item.id === session.userId);
+    if (!user) {
+      sessions.delete(key);
+      throw new DemoApiError(401, 'SESSION_EXPIRED', 'Your guest profile is no longer available.');
+    }
+    return { token: match[1], key, user };
+  }
+
+  async function roomDirectory() {
+    const database = store.snapshot();
+    const cards = await Promise.all(database.rooms
+      .filter(room => room.visibility === 'public')
+      .map(async room => {
+        const selectedMedia = selectMediaServer(room);
+        const presence = await fetchLivePresence(
+          room, selectedMedia, fetchImpl, tokenMinter, presenceCache, provisionedRooms
+        );
+        return makeRoomCard(room, database, presence);
+      }));
+    cards.sort((a, b) => Number(b.live) - Number(a.live) || a.title.localeCompare(b.title));
+    return cards;
+  }
+
+  async function route(request, response) {
+    const parsed = new URL(request.url || '/', requestOrigin(request, configuredPublicURL));
+    const pathname = parsed.pathname;
+
+    const mediaProxyMatch = pathname.match(/^\/media\/([A-Za-z0-9_-]{1,64})(\/.*)?$/);
+    if (mediaProxyMatch) {
+      const selectedMedia = mediaServers.get(mediaProxyMatch[1]);
+      if (!selectedMedia) {
+        throw new DemoApiError(404, 'MEDIA_SERVER_NOT_FOUND', 'The selected media route is not available.');
+      }
+      proxyMedia(request, response, selectedMedia, (mediaProxyMatch[2] || '/') + parsed.search);
+      return;
+    }
+
+    if (pathname.startsWith('/api/')) {
+      assertSameOrigin(request, configuredPublicURL);
+    }
+
+    if (pathname === '/api/health' && request.method === 'GET') {
+      sendJSON(response, 200, {
+        ok: true,
+        app: 'hami-live-demo',
+        demoMode: true,
+        mediaConfigured: Boolean(media.publicUrl && media.adminUrl && media.adminKey && media.binary && media.keyFile),
+        publicIceConfigured,
+        turnConfigured,
+        mediaTransportStatus: publicIceConfigured ? 'configured_not_verified' : 'signaling_only'
+      });
+      return;
+    }
+
+    if (pathname === '/api/session/guest' && request.method === 'POST') {
+      consumeSignInRateLimit(request);
+
+      const input = await readBody(request);
+      const deviceKey = String(input.deviceKey || '');
+      if (!/^[A-Za-z0-9_-]{20,96}$/.test(deviceKey)) {
+        throw new DemoApiError(400, 'INVALID_DEVICE_KEY', 'A valid demo device key is required.');
+      }
+      if (sessions.size >= 10000) {
+        const now = Date.now();
+        for (const [key, current] of sessions) {
+          if (current.expiresAt <= now) sessions.delete(key);
+        }
+      }
+      if (sessions.size >= 50000) {
+        throw new DemoApiError(503, 'DEMO_SESSION_CAP', 'This demo has reached its temporary session limit.');
+      }
+      const deviceKeyHash = hash(deviceKey);
+      const snapshot = store.snapshot();
+      let user = snapshot.users.find(item => item.deviceKeyHash === deviceKeyHash);
+      if (user) {
+        const nextName = safeDisplayName(input.displayName, user.displayName);
+        if (nextName !== user.displayName) {
+          await store.update(database => {
+            const existing = database.users.find(item => item.id === user.id);
+            if (existing) existing.displayName = nextName;
+          });
+          user = store.snapshot().users.find(item => item.id === user.id);
+        }
+      } else {
+        const suffix = randomBytes(2).toString('hex').toUpperCase();
+        const userId = 'guest-' + randomUUID().replace(/-/g, '').slice(0, 24);
+        const displayName = safeDisplayName(input.displayName, 'Guest ' + suffix);
+        const created = {
+          id: userId,
+          displayName,
+          handle: '@' + userId.slice(-8).toLowerCase(),
+          avatarSeed: displayName.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase(),
+          kind: 'guest',
+          sample: false,
+          deviceKeyHash,
+          createdAt: new Date().toISOString()
+        };
+        await store.update(database => { database.users.push(created); });
+        user = created;
+      }
+
+      sendJSON(response, 201, createUserSession(user));
+      return;
+    }
+
+    if (pathname === '/api/auth/signup' && request.method === 'POST') {
+      consumeSignInRateLimit(request);
+      const input = await readBody(request);
+      const email = input.email ? normalizeEmail(input.email) : '';
+      const providedUsername = Boolean(String(input.username || '').trim());
+      const suggestedUsername = email
+        ? email.split('@')[0].toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32)
+        : '';
+      const generatedUsername = suggestedUsername.length >= 3
+        ? suggestedUsername
+        : (email ? 'hami' + hash(email).slice(0, 8) : '');
+      const username = normalizeUsername(providedUsername ? input.username : generatedUsername);
+      const password = validatePassword(input.password);
+      const displayName = safeDisplayName(input.displayName, username);
+      const passwordSalt = randomBytes(16).toString('base64url');
+      const passwordHash = await derivePasswordHash(password, passwordSalt);
+      const user = {
+        id: 'user-' + randomUUID().replace(/-/g, '').slice(0, 24),
+        displayName,
+        username,
+        handle: '@' + username,
+        avatarSeed: displayName.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase(),
+        kind: 'account',
+        sample: false,
+        email,
+        passwordSalt,
+        passwordHash,
+        createdAt: new Date().toISOString()
+      };
+      await store.update(database => {
+        if (database.users.some(item => item.kind === 'account' && item.username === username)) {
+          if (providedUsername) {
+            throw new DemoApiError(409, 'USERNAME_TAKEN', 'That username is already in use.');
+          }
+          const base = username.slice(0, 24);
+          let candidate = base + '_' + hash(email).slice(0, 4);
+          let suffix = 2;
+          while (database.users.some(item => item.kind === 'account' && item.username === candidate)) {
+            candidate = base.slice(0, 27) + '_' + suffix++;
+          }
+          user.username = candidate;
+          user.handle = '@' + candidate;
+        }
+        if (email && database.users.some(item => item.kind === 'account' && item.email === email)) {
+          throw new DemoApiError(409, 'EMAIL_EXISTS', 'An account already uses this email. Sign in instead.');
+        }
+        database.users.push(user);
+      });
+      sendJSON(response, 201, createUserSession(user));
+      return;
+    }
+
+    if (pathname === '/api/auth/login' && request.method === 'POST') {
+      consumeSignInRateLimit(request);
+      const input = await readBody(request);
+      const identifier = normalizeLoginIdentifier(input.username || input.email);
+      const password = typeof input.password === 'string' && input.password.length <= 128
+        ? input.password
+        : '';
+      const user = store.snapshot().users.find(item =>
+        item.kind === 'account' && (item.username === identifier || item.email === identifier)
+      );
+      const salt = user && user.passwordSalt ? user.passwordSalt : DUMMY_PASSWORD_SALT;
+      const actualHash = await derivePasswordHash(password, salt);
+      if (!user || !passwordMatches(actualHash, user.passwordHash)) {
+        throw new DemoApiError(401, 'INVALID_CREDENTIALS', 'Username/email or password is incorrect.');
+      }
+      sendJSON(response, 200, createUserSession(user));
+      return;
+    }
+
+    if (pathname === '/api/session' && request.method === 'GET') {
+      const session = requireSession(request);
+      sendJSON(response, 200, { user: publicUser(session.user), expiresInSeconds: Math.floor((sessions.get(session.key).expiresAt - Date.now()) / 1000) });
+      return;
+    }
+
+    if (pathname === '/api/session' && request.method === 'DELETE') {
+      const session = requireSession(request);
+      sessions.delete(session.key);
+      sendJSON(response, 200, { signedOut: true });
+      return;
+    }
+
+    if (pathname === '/api/bootstrap' && request.method === 'GET') {
+      const session = requireSession(request);
+      const database = store.snapshot();
+      sendJSON(response, 200, {
+        user: publicUser(session.user),
+        rooms: await roomDirectory(),
+        sampleProfiles: database.users.filter(user => user.sample === true).map(publicUser),
+        demoMode: true
+      });
+      return;
+    }
+
+    if (pathname === '/api/rooms' && request.method === 'GET') {
+      requireSession(request);
+      sendJSON(response, 200, { rooms: await roomDirectory() });
+      return;
+    }
+
+    if (pathname === '/api/rooms' && request.method === 'POST') {
+      const session = requireSession(request);
+      const input = await readBody(request);
+      const title = safeDisplayName(input.title, '');
+      if (title.length < 3) throw new DemoApiError(400, 'INVALID_ROOM_TITLE', 'Room title must be at least 3 characters.');
+      const database = store.snapshot();
+      const base = title.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 36) || 'live-room';
+      let id = base;
+      while (database.rooms.some(room => room.id === id)) id = base.slice(0, 30) + '-' + randomBytes(2).toString('hex');
+      const room = {
+        id,
+        mediaRoomId: id,
+        title,
+        category: 'Live now',
+        description: 'A live room hosted by ' + session.user.displayName + '.',
+        hostUserId: session.user.id,
+        visibility: 'public',
+        isSeed: false,
+        mediaServerId: media.id,
+        createdAt: new Date().toISOString()
+      };
+      await ensureMediaRoom(room, media, fetchImpl, provisionedRooms);
+      await store.update(next => {
+        next.rooms.push(room);
+        next.memberships.push({ roomId: room.id, userId: session.user.id, role: 'host', sample: false });
+      });
+      sendJSON(response, 201, { room: makeRoomCard(room, store.snapshot(), { live: false, publishers: 0, source: 'hami-media' }) });
+      return;
+    }
+
+    const tokenMatch = pathname.match(/^\/api\/rooms\/([a-z0-9][a-z0-9_-]{2,63})\/token$/);
+    if (tokenMatch && request.method === 'POST') {
+      const session = requireSession(request);
+      const roomId = tokenMatch[1];
+      const input = await readBody(request);
+      const role = String(input.role || '');
+      if (!['publish', 'subscribe'].includes(role)) {
+        throw new DemoApiError(400, 'INVALID_MEDIA_ROLE', 'Choose publish or subscribe.');
+      }
+      const room = store.snapshot().rooms.find(item => item.id === roomId && item.visibility === 'public');
+      if (!room) throw new DemoApiError(404, 'ROOM_NOT_FOUND', 'This room is no longer available.');
+      if (role === 'publish' && room.hostUserId !== session.user.id) {
+        throw new DemoApiError(403, 'PUBLISH_NOT_ALLOWED', 'Only the room host can start this room.');
+      }
+      const selectedMedia = selectMediaServer(room);
+      await ensureMediaRoom(room, selectedMedia, fetchImpl, provisionedRooms);
+      // A publisher also opens HamiClient's room event stream, which requires
+      // subscribe permission. Keep both capabilities in the same room/subject token.
+      const tokenRoles = role === 'publish' ? 'publish,subscribe' : 'subscribe';
+      const token = tokenMinter({
+        room: room.mediaRoomId,
+        subject: session.user.id,
+        role: tokenRoles,
+        ttl: TOKEN_TTL
+      }, selectedMedia);
+      if (typeof token !== 'string' || !token.trim()) {
+        throw new DemoApiError(503, 'MEDIA_SIGNER_UNAVAILABLE', 'Hami Media could not issue a media token.');
+      }
+      await store.update(next => {
+        if (!next.memberships.some(item => item.roomId === room.id && item.userId === session.user.id)) {
+          next.memberships.push({
+            roomId: room.id,
+            userId: session.user.id,
+            role: role === 'publish' ? 'host' : 'viewer',
+            sample: false
+          });
+        }
+      });
+      sendJSON(response, 200, {
+        token: token.trim(),
+        expiresInSeconds: 600,
+        room: room.mediaRoomId,
+        participantId: session.user.id,
+        displayName: session.user.displayName,
+        serverUrl: new URL(
+          '/media/' + encodeURIComponent(selectedMedia.id),
+          requestOrigin(request, configuredPublicURL)
+        ).toString()
+      });
+      return;
+    }
+
+    const membershipMatch = pathname.match(/^\/api\/rooms\/([a-z0-9][a-z0-9_-]{2,63})\/membership$/);
+    if (membershipMatch && request.method === 'DELETE') {
+      const session = requireSession(request);
+      const roomId = membershipMatch[1];
+      await store.update(database => {
+        database.memberships = database.memberships.filter(item =>
+          item.roomId !== roomId || item.userId !== session.user.id || item.sample === true
+        );
+      });
+      sendJSON(response, 200, { left: true });
+      return;
+    }
+
+    if (pathname === '/' || pathname === '/index.html') {
+      try {
+        let html = await fs.readFile(PAGE_PATH, 'utf8');
+        html = html.replace('<!-- HAMI_LIVE_BOOTSTRAP -->',
+          '<script>window.__HAMI_LIVE_CONFIG__={apiBaseUrl:location.origin,mediaBasePath:"/media"};</script>');
+        html = html.replace('<!-- HAMI_LIVE_SDK -->', '<script src="/hami-live-sdk.js"></script>');
+        response.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' https: http:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+          'X-Content-Type-Options': 'nosniff',
+          'Referrer-Policy': 'no-referrer',
+          'X-Frame-Options': 'DENY'
+        });
+        response.end(html);
+      } catch {
+        sendJSON(response, 503, { error: 'Hami Live frontend assets are not built. Run npm run build first.' });
+      }
+      return;
+    }
+
+    if (pathname === '/hami-live-sdk.js') {
+      try {
+        const bundle = await fs.readFile(SDK_PATH);
+        response.writeHead(200, {
+          'Content-Type': 'text/javascript; charset=utf-8',
+          'Cache-Control': 'public, max-age=300',
+          'X-Content-Type-Options': 'nosniff'
+        });
+        response.end(bundle);
+      } catch {
+        sendJSON(response, 503, { error: 'HamiClient package bundle is not built. Run npm run build first.' });
+      }
+      return;
+    }
+
+    if (pathname === '/manifest.webmanifest') {
+      const manifest = {
+        name: 'Hami Live',
+        short_name: 'Hami Live',
+        start_url: '/',
+        scope: '/',
+        display: 'standalone',
+        background_color: '#080e1b',
+        theme_color: '#080e1b'
+      };
+      const body = JSON.stringify(manifest);
+      response.writeHead(200, {
+        'Content-Type': 'application/manifest+json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(body),
+        'Cache-Control': 'no-store'
+      });
+      response.end(body);
+      return;
+    }
+
+    throw new DemoApiError(404, 'NOT_FOUND', 'Route not found.');
+  }
+
+  const server = createHttpServer((request, response) => {
+    route(request, response).catch(error => {
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
+      const known = error instanceof DemoApiError;
+      sendJSON(response, known ? error.status : 500, {
+        error: known ? error.message : 'Hami Live could not complete this request.',
+        code: known ? error.code : 'INTERNAL_ERROR'
+      });
+    });
+  });
+
+  return {
+    server,
+    databasePath,
+    mediaConfigured: Boolean(media.publicUrl && media.adminUrl && media.adminKey && media.binary && media.keyFile),
+    async close() {
+      await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  };
+}
+
+export async function startDemoServer() {
+  const application = await createDemoServer();
+  const port = Number(process.env.HAMI_LIVE_PORT || 18080);
+  const host = process.env.HAMI_LIVE_HOST || '0.0.0.0';
+  application.server.listen(port, host, () => {
+    process.stdout.write('Hami Live app backend listening on ' + host + ':' + port + '\n');
+    process.stdout.write('Demo JSON database: ' + application.databasePath + '\n');
+    process.stdout.write('Hami Media configured: ' + (application.mediaConfigured ? 'yes' : 'no') + '\n');
+  });
+  return application;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  startDemoServer().catch(error => {
+    process.stderr.write('Hami Live could not start: ' + error.message + '\n');
+    process.exitCode = 1;
+  });
+}

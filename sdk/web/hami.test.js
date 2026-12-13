@@ -377,6 +377,25 @@ test('sendPeerSignal rejects invalid targets and oversized SDP', async () => {
   await assert.rejects(client.sendPeerSignal('viewer-1', 'signal-1', 'offer', 'x'.repeat(48 * 1024 + 1)), error => error.code === 'INVALID_SIGNAL');
 });
 
+test('Hami Media HTTP requests abort at the configured request deadline', async () => {
+  const { client } = newClient({
+    requestTimeoutMs: 5,
+    fetchImpl: (_url, init) => new Promise((_resolve, reject) => {
+      assert.ok(init.signal, 'the request must receive an abort signal');
+      init.signal.addEventListener('abort', () => {
+        const error = new Error('aborted');
+        error.name = 'AbortError';
+        reject(error);
+      }, { once: true });
+    })
+  });
+
+  await assert.rejects(
+    client._fetchWithTimeout('http://127.0.0.1:8080/slow', { method: 'GET' }),
+    error => error && error.code === 'REQUEST_TIMEOUT'
+  );
+});
+
 test('getRTCConfiguration uses token-provided TURN credentials when present', () => {
   const tokenPayload = Buffer.from(JSON.stringify({
     room: 'test-room', roles: ['subscribe'], sub: 'viewer-1', exp: 9999999999,

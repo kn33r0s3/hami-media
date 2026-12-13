@@ -1,95 +1,104 @@
-# Hami Live — Android client of Hami Media
+# Hami Live — independent application using Hami Media
 
-Hami Live is an Android application shell around the repository's existing **Hami Media browser SDK package**. It is not another media server, WebRTC stack, signaling implementation, or SFU. The interface is portrait-first (9:16) for vertical live video.
+Hami Live is the repository's customer-facing demo application. It owns its own interface, guest profiles, room catalogue, memberships and app-side room placement. It uses the repository's hami-media-client package as its only media client.
 
-## Package boundary
+Hami Live does not implement WebRTC, signaling, a second SFU, or a media vendor integration. Publishing, subscription, room-member media discovery, chat transport, reconnect and leave are handled by the existing HamiClient API imported from the package.
 
-The app's JavaScript entrypoint imports `hami-media-client` from the root npm package:
+## Customer experience
 
-```js
-import HamiClient from 'hami-media-client';
-```
+A customer opens Hami Live and can create an app account with a display name, email address, optional username and password, sign in with that email or username and password, or continue as a guest. The backend derives a unique app username from the email address when the customer does not provide one. Each account has its own stable Hami Live user ID and can create separate app sessions on different devices. They see a room directory, can join an available room, or name and start a room of their own. They never enter a server URL, media room ID, participant ID, Hami token, admin key, or HMAC secret.
 
-The Android build resolves that package from the repository root using the local npm dependency `file:../../..`, then bundles the package entrypoint into generated WebView assets. It does not copy or maintain a fork of `sdk/web/hami.js`. The generated bundle lives under `app/build/` and is not committed.
+The Android app is configured once by the app operator at build time with the Hami Live application backend origin. The app backend selects the Hami Media server. This demo currently configures one media server (primary); a later multi-server app can replace the placement policy behind the same app API without changing the customer experience.
 
-External applications can install the same package from the public repository with an immutable commit pin:
+## Architecture and ownership
 
-```sh
-npm install github:kn33r0s3/hami-media#<commit-sha>
-```
+- app/src/main/assets/index.html owns the customer-facing Hami Live interface and calls the HamiClient package.
+- app/src/main/js/hami-live-entry.js imports HamiClient from hami-media-client. The Android Gradle build bundles the root package; no SDK copy is maintained in this app.
+- demo-server/server.mjs is the application backend. It owns email/username account records, salted scrypt password hashes, temporary guest and account sessions, application room metadata, room membership, one-server placement, token issuance orchestration and the same-origin media HTTP proxy.
+- demo-server/demo-database.json is the versioned sample seed: five illustrative profiles, five sample rooms and sample memberships. All seed users and rooms are explicitly marked as sample data.
+- demo-server/data/demo-database.json is the runtime JSON store created on first start. It is ignored by Git so local users and room changes do not leak into the sample seed.
+- app/src/main/java/org/hamisystems/hamilive/MainActivity.java is the Android WebView shell. It reads the app backend origin from the build configuration and supplies camera/microphone permission handling.
 
-The package exposes CommonJS, ESM and TypeScript entrypoints. Repository CI validates the packed npm artifact from a clean consumer project; the Android sample uses a local file dependency only to ensure it builds against the exact checkout being tested.
+The backend creates media rooms through Hami's existing authenticated /admin/rooms API and mints scoped media credentials through the existing Hami executable's -mode=mint-token command. It does not implement a second token format or sign media tokens in JavaScript.
 
-All media operations use the package's `HamiClient` and the deployed Hami Media SFU:
+The media HTTP proxy at /media/:serverId/* forwards Hami signaling and REST requests to the media server assigned to that app room. The demo registry contains one server named primary today; app-side room placement is the extension point for later nodes. WebRTC media still travels over the ICE-selected network path between the client and Hami Media; the HTTP proxy is not a UDP/TURN tunnel.
 
-- Publisher media uses `HamiClient.publish()`.
-- Room presence and publisher discovery use `getMembers()` and `connectEvents()`.
-- Viewer subscriptions discover actual publisher audio/video track IDs and use `subscribeTracks()`.
-- Mute, chat, reconnect and session cleanup use the existing SDK methods.
-- Camera/microphone permissions are requested by Android only when a publisher starts capture. A viewer does not need capture permissions.
+## Run the web demo
 
-No LiveKit, Agora, Twilio, custom RTCPeerConnection, alternate SFU, or embedded Hami server is included.
+Requirements: Node.js 22 or newer, npm, and a built Hami Media executable with its server-side signing key.
 
-## What Hami provides — and what the embedding app provides
+From this directory:
 
-Hami Media provides the media service, WebRTC signaling/media lifecycle, room-scoped media authorization and the browser client SDK. The deployed `hami-media -mode serve` server remains a separate process; the npm browser package is not a copy of that server and is not a native Kotlin SDK.
+~~~sh
+npm install
+npm run check
+npm run build
+cp demo-server/.env.example .env
+~~~
 
-The embedding app owns account creation, sign-in, persistent user identity, application room policy and its trusted token-issuer backend. Hami Live can use either:
-1. A short-lived Hami publish/subscribe token pasted into the demo; or
-2. An existing app session token plus an app-owned HTTPS token endpoint.
+Set the values in .env in the process environment (or export them in your service manager). Start the app backend:
 
-The optional token endpoint contract used by this sample is:
+~~~sh
+set -a
+. ./.env
+set +a
+npm run start:demo
+~~~
 
-```http
-POST /api/hami-token
-Authorization: Bearer <application-session-token>
-Content-Type: application/json
+Open the app backend origin in a browser. It serves Hami Live, its JSON-backed API and the HamiClient bundle from one origin. A reverse proxy should provide HTTPS in deployment.
 
-{
-  "room": "demo",
-  "subject": "app-user-id",
-  "role": "publish",
-  "reason": "initial"
-}
-```
+### Backend configuration
 
-Return `200 application/json` with `{"token":"<short-lived Hami token>"}`. For SDK refresh calls, `reason` is `expired` or `unauthorized`; publisher authorization may use the Hami role claim `publish|subscribe`. The backend must authenticate the application session, derive or validate the subject from that session, authorize the requested room/role, and sign the Hami token with the server-side HMAC key. Do not trust a client-supplied subject by itself. Because the WebView document uses the Hami server origin, a separate app token endpoint must explicitly allow that origin through CORS for `POST`, `Authorization`, and `Content-Type`. The app session token is held in memory only and is cleared on leave.
+| Variable | Meaning |
+|---|---|
+| HAMI_LIVE_PUBLIC_URL | Optional canonical HTTPS origin of the Hami Live app backend. Set this to the public reverse-proxy origin; it is used for same-origin checks and for HamiClient's same-origin media route. |
+| HAMI_LIVE_HOST | App backend bind address (default 0.0.0.0). |
+| HAMI_LIVE_PORT | App backend port (default 18080). |
+| HAMI_LIVE_DATABASE_PATH | Runtime JSON database path (default demo-server/data/demo-database.json). |
+| HAMI_MEDIA_SERVER_ID | App-side name for the currently configured media server (default primary). |
+| HAMI_MEDIA_PUBLIC_URL | Hami Media public HTTP(S) origin used by the app's media proxy and live presence checks. |
+| HAMI_MEDIA_ADMIN_URL | Hami Media admin API origin. It may be a private management address. Defaults to the public URL. |
+| HAMI_ADMIN_KEY | Server-only credential for Hami's existing authenticated room management API. |
+| HAMI_MEDIA_BINARY | Path to the Hami Media executable, used by the existing token signer. |
+| HAMI_SFU_HMAC_KEY_FILE | Server-only Hami token signing key file. |
+| HAMI_SFU_ICE_PUBLIC_IP | Public IP advertised by the SFU for browser ICE candidates. It must route to the SFU host. |
+| HAMI_SFU_ICE_PORT_MIN / HAMI_SFU_ICE_PORT_MAX | Public inbound UDP candidate range; open the full range at the host firewall, cloud firewall and upstream NAT. |
+| HAMI_SFU_TURN_URL / HAMI_SFU_TURN_REST_SECRET_FILE | Optional reachable TURN relay and REST credential secret for NAT-restricted clients. |
 
-This sample does not create its own account database or pretend that a Hami media token is a user login. Connect your real app authentication before production use.
+Never copy HAMI_ADMIN_KEY or HAMI_SFU_HMAC_KEY_FILE contents into the app, the seed JSON, client JavaScript, logs, or a mobile build.
 
-## Build
+The app backend must receive the same ICE/TURN configuration indicators as the SFU so `/api/health` can distinguish control-plane readiness from media transport configuration. `mediaConfigured` means the HTTP/admin/token path is configured; `publicIceConfigured` means the public IP and UDP range are present; `turnConfigured` reports optional TURN REST configuration. `configured_not_verified` is not proof that the firewall, NAT, TURN service or remote ICE path works. Hami Live disables publish/watch when public ICE configuration is absent instead of leaving users waiting on an impossible connection.
 
-Requirements:
+## Build the Android app
 
-- JDK 17 or newer.
-- Android SDK Platform 36 and Build Tools 36.0.0.
-- Android Gradle Plugin 9.5.0 and Gradle 9.9.4 or newer.
-- Node.js 18 or newer and npm.
+Set the app backend origin when building. It must be an HTTPS origin with no path, query or fragment.
 
-Open `examples/android/hami-live` in Android Studio, or run from that directory:
+With Gradle and the Android SDK installed, build from the repository root:
 
-```sh
-gradle --no-daemon assembleDebug
-```
+~~~sh
+gradle -p examples/android/hami-live -PhamiLiveApiOrigin=https://live.example.com :app:assembleDebug
+~~~
 
-The Gradle build verifies the page JavaScript, installs the local `hami-media-client` package, bundles the package entrypoint with esbuild, and packages that generated bundle into the APK. Output:
+Alternatively, export HAMI_LIVE_API_ORIGIN and omit the -P argument. This example currently includes Gradle wrapper properties but not the wrapper launcher/JAR, so use an installed Gradle distribution until a wrapper is added.
 
-```
-app/build/outputs/apk/debug/app-debug.apk
-```
+That is the only deployment endpoint supplied to the Android application. The media server URL, room placement, tokens and secrets remain owned by the app backend. A build with no configured app origin shows an operator configuration notice; it does not ask a customer to configure infrastructure.
 
-The repository currently includes Gradle distribution properties but not the wrapper JAR/launcher scripts; use Android Studio's Gradle integration or an installed Gradle 9.9.4+.
+## Demo data and production boundary
 
-## Run a real session
+The seed JSON is for local demonstrations only. It uses example identities and rooms, not real accounts. Sample memberships and display profiles must never be interpreted as active viewers or active media publishers.
 
-1. Deploy the Hami Media server using `hami-media -mode serve` behind trusted HTTPS.
-2. Configure public ICE addressing and the Hami UDP media port range. Configure TURN for restrictive client networks.
-3. Connect your application's existing sign-in/token endpoint, or use a short-lived Hami token for the demo.
-4. Enter the Hami HTTPS origin, room, participant ID and display name.
-5. Tap **Go Live**, grant Android camera/microphone permission when prompted, and start publishing.
-6. On a second device, join the same server and room with a distinct participant ID, then tap **Watch Live** and select the publisher.
-7. Verify real decoded audio/video, chat, mute, reconnection and leave. A health endpoint or HTTPS-only tunnel is not proof that UDP media is reachable.
+A room is labelled LIVE NOW only when the backend reads Hami Media's live member list and sees a publisher with an actual audio or video track. A sample room with no Hami publisher stays offline. Room creation provisions a real Hami media room first; only its application host can receive a publish token. A host token carries both `publish` and `subscribe` roles because the HamiClient room event stream requires subscribe permission while the user is publishing. Token refresh preserves that dual grant for the active host session. Viewers receive short-lived, room- and subject-scoped `subscribe`-only tokens.
 
-## Verification limits
+The JSON runtime store is intentionally simple and single-process. Passwords are stored as salted scrypt hashes and never returned by account APIs, but this sample does not implement email verification, password reset/recovery, MFA, account linking, session persistence across app-backend restarts, or distributed abuse controls. It is not a production identity provider, database, distributed session store, multi-writer store, or billion-user storage tier. For production, the application owner must replace it with durable transactional storage and a production identity service or fully reviewed account lifecycle (verified email, recovery, MFA, session revocation), reverse-proxy rate limits and abuse controls, backups, observability, and a tested high-availability app backend. The Hami Media SDK and HTTP API boundary remains the same.
 
-This is an Android WebView client of the Hami browser JavaScript SDK, not a native Kotlin WebRTC SDK. No APK, emulator, or physical-device media test is claimed until the Android CI build and real-device run complete. Physical-device camera, microphone, audio route, WebView version and separate-network ICE/TURN behavior still need field validation; public/mobile testing is subject to approval 7.9.
+This demo configures one Hami Media server. The mapping between an app room and its media server is app-owned. This does not implement cross-host SFU media migration or a multi-node Hami media data plane. Do not claim failover or capacity from the JSON demo.
+
+## Validation and media reachability
+
+npm run check verifies the package import boundary and runs the app backend's Node test suite. npm run build bundles the real root hami-media-client dependency.
+
+The tests exercise app identities, sample data, room provisioning through the Hami admin API, publish/subscribe role enforcement, media token scope, proxy origin isolation and secret non-disclosure. They use a local fake Hami HTTP server for deterministic tests; they do not claim real network audio/video.
+
+For real devices, the selected Hami Media deployment still needs HTTPS signaling, a publicly reachable ICE UDP range, correct routing/firewall rules, and TURN for restrictive networks. Prove audio and video between devices on separate networks before presenting the app as a working public live service. An HTTP-only preview gateway cannot carry SFU UDP or TURN media traffic.
+
+The Hami Live app API wrapper aborts after 12 seconds. The `hami-media-client` SDK defaults to a 15-second HTTP request deadline (`requestTimeoutMs`, configurable up to 60 seconds). Publish and watch also have finite ICE and remote-track waits, so a signaling response is not shown as a successful live connection. See [`docs/public-media-deployment.md`](../../../docs/public-media-deployment.md) for the SFU UDP deployment contract.

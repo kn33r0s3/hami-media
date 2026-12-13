@@ -2,9 +2,11 @@
   "name": "hami-live-android-webview",
   "version": "1.0.0",
   "private": true,
-  "description": "Android WebView sample importing the Hami Media browser SDK package.",
+  "description": "Independent Hami Live application example using the Hami Media browser SDK package.",
   "scripts": {
-    "check": "node scripts/check-frontend.mjs && node --check app/src/main/js/hami-live-entry.js",
+    "check": "node scripts/check-frontend.mjs && node --check app/src/main/js/hami-live-entry.js && node --check demo-server/server.mjs && npm run test:server",
+    "test:server": "node --test demo-server/server.test.mjs",
+    "start:demo": "node demo-server/server.mjs",
     "build": "esbuild app/src/main/js/hami-live-entry.js --bundle --format=iife --platform=browser --target=es2020 --outfile=app/build/generated/hamiSdkAssets/hami-live-sdk.js"
   },
   "dependencies": {

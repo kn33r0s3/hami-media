@@ -65,7 +65,15 @@ func TestClusterDWHIPFFmpegEncoderAttempt(t *testing.T) {
 	ctxTimeout := 15 * time.Second
 	ffmpegBinary := os.Getenv("HAMI_FFMPEG_BIN")
 	if ffmpegBinary == "" {
-		ffmpegBinary = "ffmpeg"
+		var err error
+		ffmpegBinary, err = exec.LookPath("ffmpeg")
+		if err != nil {
+			t.Skip("FFmpeg WHIP encoder is not installed; CI configures HAMI_FFMPEG_BIN")
+		}
+		muxerOutput, err := exec.Command(ffmpegBinary, "-hide_banner", "-muxers").CombinedOutput()
+		if err != nil || !bytes.Contains(muxerOutput, []byte("whip")) {
+			t.Skip("local FFmpeg does not include the WHIP muxer; CI configures HAMI_FFMPEG_BIN")
+		}
 	}
 	cmd := exec.Command(ffmpegBinary, "-v", "info", "-y",
 		"-f", "lavfi", "-i", "testsrc=duration=2:size=320x180:rate=15",

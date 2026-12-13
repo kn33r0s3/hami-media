@@ -1,0 +1,518 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createDemoServer } from './server.mjs';
+
+async function listen(server) {
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
+async function jsonResponse(response) {
+  const content = await response.text();
+  return content ? JSON.parse(content) : {};
+}
+
+async function fixture(t, options = {}) {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'hami-live-demo-'));
+  const databasePath = path.join(directory, 'database.json');
+  const rooms = new Set();
+  const requests = [];
+  const media = createServer(async (request, response) => {
+    const url = new URL(request.url || '/', 'http://localhost');
+    requests.push({ method: request.method, path: url.pathname, authorization: request.headers.authorization });
+    response.setHeader('Content-Type', 'application/json');
+    if (url.pathname === '/admin/rooms') {
+      if (request.headers.authorization !== 'Bearer demo-admin-secret') {
+        response.writeHead(401).end(JSON.stringify({ error: 'admin authorization required' }));
+        return;
+      }
+      if (request.method === 'GET') {
+        response.end(JSON.stringify({ rooms: [...rooms] }));
+        return;
+      }
+      if (request.method === 'POST') {
+        const chunks = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        rooms.add(body.name);
+        response.writeHead(201).end(JSON.stringify({ room: body.name, participants: 0 }));
+        return;
+      }
+    }
+    if (url.pathname.startsWith('/rooms/') && url.pathname.endsWith('/members')) {
+      if (!url.searchParams.get('token')?.startsWith('signed-subscribe-')) {
+        response.writeHead(401).end(JSON.stringify({ error: 'token required' }));
+        return;
+      }
+      response.end(JSON.stringify({ members: [] }));
+      return;
+    }
+    if (url.pathname.startsWith('/rooms/') && url.pathname.endsWith('/events')) {
+      response.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache'
+      });
+      response.write(': hami event stream ready\\n\\n');
+      const finish = setTimeout(() => {
+        response.end('event: heartbeat\\ndata: {}\\n\\n');
+      }, 60);
+      response.on('close', () => clearTimeout(finish));
+      return;
+    }
+    if (url.pathname.startsWith('/media-smoke')) {
+      response.end(JSON.stringify({ proxied: true }));
+      return;
+    }
+    response.writeHead(404).end(JSON.stringify({ error: 'not found' }));
+  });
+  const mediaURL = await listen(media);
+  const signed = [];
+  const application = await createDemoServer({
+    databasePath,
+    publicIceConfigured: options.publicIceConfigured ?? (options.env ? undefined : false),
+    turnConfigured: options.turnConfigured ?? (options.env ? undefined : false),
+    env: options.env,
+    media: {
+      id: 'primary',
+      publicUrl: mediaURL,
+      adminUrl: mediaURL,
+      adminKey: 'demo-admin-secret',
+      binary: '/test/hami-media',
+      keyFile: '/test/hami-hmac.key'
+    },
+    tokenMinter(parameters) {
+      signed.push({ ...parameters });
+      return 'signed-' + parameters.role + '-' + parameters.room + '-' + parameters.subject;
+    },
+    ...options
+  });
+  const appURL = await listen(application.server);
+  t.after(async () => {
+    await application.close();
+    await new Promise(resolve => media.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  });
+  async function api(url, init = {}, sessionToken = '') {
+    const headers = { ...(init.headers || {}) };
+    if (sessionToken) headers.Authorization = 'Bearer ' + sessionToken;
+    if (init.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+    const response = await fetch(appURL + url, { ...init, headers });
+    return { response, body: await jsonResponse(response) };
+  }
+  async function guest(deviceKey = 'device-key-1234567890123456', displayName = 'Demo Guest') {
+    return api('/api/session/guest', {
+      method: 'POST',
+      body: JSON.stringify({ deviceKey, displayName })
+    });
+  }
+  return { appURL, api, guest, rooms, requests, signed, databasePath };
+}
+
+test('guest sessions persist app identity in JSON without exposing device keys', async t => {
+  const f = await fixture(t);
+  const { response, body } = await f.guest();
+  assert.equal(response.status, 201);
+  assert.match(body.sessionToken, /^[A-Za-z0-9_-]{40,}$/);
+  assert.equal(body.user.displayName, 'Demo Guest');
+  assert.equal(body.user.kind, 'guest');
+  assert.equal(body.user.sample, false);
+
+  const current = await f.api('/api/session', {}, body.sessionToken);
+  assert.equal(current.response.status, 200);
+  assert.equal(current.body.user.id, body.user.id);
+
+  const stored = await readFile(f.databasePath, 'utf8');
+  assert.equal(stored.includes('device-key-1234567890123456'), false);
+  assert.equal(stored.includes(body.sessionToken), false);
+
+  const logout = await f.api('/api/session', { method: 'DELETE' }, body.sessionToken);
+  assert.equal(logout.response.status, 200);
+  assert.equal(logout.body.signedOut, true);
+  const afterLogout = await f.api('/api/session', {}, body.sessionToken);
+  assert.equal(afterLogout.response.status, 401);
+});
+
+test('bootstrap returns sample profiles and real Hami room presence, not seeded live counts', async t => {
+  const f = await fixture(t);
+  const guest = await f.guest();
+  const { response, body } = await f.api('/api/bootstrap', {}, guest.body.sessionToken);
+  assert.equal(response.status, 200);
+  assert.equal(body.demoMode, true);
+  assert.equal(body.sampleProfiles.length, 5);
+  assert.equal(body.rooms.length, 5);
+  assert.ok(body.rooms.every(room => room.live === false));
+  assert.ok(body.rooms.every(room => room.publisherCount === 0));
+  assert.ok(body.rooms.every(room => room.presenceSource === 'hami-media'));
+  assert.ok(body.rooms.every(room => room.sample === true));
+  assert.equal(f.rooms.size, 5);
+  assert.ok(f.signed.some(item => item.subject === 'hami-live-directory' && item.role === 'subscribe'));
+});
+
+test('creating a room provisions it through Hami admin and only host can publish', async t => {
+  const f = await fixture(t);
+  const guest = await f.guest();
+  const created = await f.api('/api/rooms', {
+    method: 'POST', body: JSON.stringify({ title: 'My first live' })
+  }, guest.body.sessionToken);
+  assert.equal(created.response.status, 201);
+  assert.equal(created.body.room.title, 'My first live');
+  assert.equal(created.body.room.id, 'my-first-live');
+  assert.equal(f.rooms.has('my-first-live'), true);
+  assert.ok(f.requests.some(item => item.method === 'POST' && item.path === '/admin/rooms'));
+
+  const publish = await f.api('/api/rooms/my-first-live/token', {
+    method: 'POST', body: JSON.stringify({ role: 'publish' })
+  }, guest.body.sessionToken);
+  assert.equal(publish.response.status, 200);
+  assert.equal(publish.body.token, 'signed-publish,subscribe-my-first-live-' + guest.body.user.id);
+  assert.equal(publish.body.room, 'my-first-live');
+  assert.equal(publish.body.participantId, guest.body.user.id);
+  assert.equal(publish.body.serverUrl, f.appURL + '/media/primary');
+  assert.ok(f.signed.some(item => item.role === 'publish,subscribe' && item.subject === guest.body.user.id));
+});
+
+test('sample host is not impersonated and cannot be published by another guest', async t => {
+  const f = await fixture(t);
+  const guest = await f.guest();
+  const result = await f.api('/api/rooms/hami-lounge/token', {
+    method: 'POST', body: JSON.stringify({ role: 'publish' })
+  }, guest.body.sessionToken);
+  assert.equal(result.response.status, 403);
+  assert.equal(result.body.code, 'PUBLISH_NOT_ALLOWED');
+  assert.equal(f.signed.length, 0);
+});
+
+test('viewer token is scoped to the selected application room and identity', async t => {
+  const f = await fixture(t);
+  const guest = await f.guest();
+  const result = await f.api('/api/rooms/hami-lounge/token', {
+    method: 'POST', body: JSON.stringify({ role: 'subscribe' })
+  }, guest.body.sessionToken);
+  assert.equal(result.response.status, 200);
+  assert.equal(result.body.token, 'signed-subscribe-hami-lounge-' + guest.body.user.id);
+  assert.equal(f.signed.at(-1).room, 'hami-lounge');
+  assert.equal(f.signed.at(-1).subject, guest.body.user.id);
+  assert.equal(f.signed.at(-1).ttl, '10m');
+  assert.equal(f.signed.at(-1).role, 'subscribe');
+});
+
+test('untrusted API requests cannot read the room catalogue or issue tokens', async t => {
+  const f = await fixture(t);
+  const rooms = await f.api('/api/rooms');
+  assert.equal(rooms.response.status, 401);
+  const token = await f.api('/api/rooms/hami-lounge/token', {
+    method: 'POST', body: JSON.stringify({ role: 'subscribe' })
+  });
+  assert.equal(token.response.status, 401);
+});
+
+test('server health reveals readiness booleans but never server endpoints or secrets', async t => {
+  const f = await fixture(t);
+  const { response, body } = await f.api('/api/health');
+  assert.equal(response.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.mediaConfigured, true);
+  assert.equal(body.publicIceConfigured, false);
+  assert.equal(body.turnConfigured, false);
+  assert.equal(body.mediaTransportStatus, 'signaling_only');
+  const serialized = JSON.stringify(body);
+  assert.equal(serialized.includes('demo-admin-secret'), false);
+  assert.equal(serialized.includes('signed-'), false);
+  assert.equal(serialized.includes('127.0.0.1'), false);
+});
+
+test('server health distinguishes public ICE and TURN configuration from signaling readiness', async t => {
+  const f = await fixture(t, { publicIceConfigured: true, turnConfigured: true });
+  const { response, body } = await f.api('/api/health');
+  assert.equal(response.status, 200);
+  assert.equal(body.mediaConfigured, true);
+  assert.equal(body.publicIceConfigured, true);
+  assert.equal(body.turnConfigured, true);
+  assert.equal(body.mediaTransportStatus, 'configured_not_verified');
+});
+
+test('server health rejects an invalid public ICE address even when a UDP range is present', async t => {
+  const f = await fixture(t, {
+    env: {
+      HAMI_SFU_ICE_PUBLIC_IP: 'not-an-ip-address',
+      HAMI_SFU_ICE_PORT_MIN: '40000',
+      HAMI_SFU_ICE_PORT_MAX: '49151'
+    }
+  });
+  const { response, body } = await f.api('/api/health');
+  assert.equal(response.status, 200);
+  assert.equal(body.mediaConfigured, true);
+  assert.equal(body.publicIceConfigured, false);
+  assert.equal(body.mediaTransportStatus, 'signaling_only');
+});
+
+test('guest sign-in validates device IDs and request bodies', async t => {
+  const f = await fixture(t);
+  const invalidDevice = await f.api('/api/session/guest', {
+    method: 'POST',
+    body: JSON.stringify({ deviceKey: 'short' })
+  });
+  assert.equal(invalidDevice.response.status, 400);
+  assert.equal(invalidDevice.body.code, 'INVALID_DEVICE_KEY');
+  const invalidJSON = await f.api('/api/session/guest', { method: 'POST', body: '{' });
+  assert.equal(invalidJSON.response.status, 400);
+  assert.equal(invalidJSON.body.code, 'INVALID_JSON');
+});
+
+
+test('media HTTP API is proxied through the app origin, not exposed to customers', async t => {
+  const f = await fixture(t);
+  const response = await fetch(f.appURL + '/media/primary/rooms/hami-lounge/members?token=signed-subscribe-demo');
+  assert.equal(response.status, 200);
+  assert.deepEqual(await jsonResponse(response), { members: [] });
+});
+
+test('the backend rejects cross-origin browser writes', async t => {
+  const f = await fixture(t);
+  const response = await fetch(f.appURL + '/api/session/guest', {
+    method: 'POST',
+    headers: {
+      Origin: 'https://attacker.example',
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ deviceKey: 'device-key-1234567890123456' })
+  });
+  const body = await jsonResponse(response);
+  assert.equal(response.status, 403);
+  assert.equal(body.code, 'ORIGIN_REJECTED');
+});
+
+test('configured public app origin is used for SDK media routing', async t => {
+  const f = await fixture(t, {publicAppUrl: 'https://live.hami.test'});
+  const guest = await f.guest();
+  const created = await f.api('/api/rooms', {
+    method: 'POST', body: JSON.stringify({title: 'Public app origin'})
+  }, guest.body.sessionToken);
+  assert.equal(created.response.status, 201);
+  const token = await f.api('/api/rooms/public-app-origin/token', {
+    method: 'POST', body: JSON.stringify({role: 'publish'})
+  }, guest.body.sessionToken);
+  assert.equal(token.response.status, 200);
+  assert.equal(token.body.serverUrl, 'https://live.hami.test/media/primary');
+});
+
+
+test('Hami event streams remain streaming through the app media proxy', async t => {
+  const f = await fixture(t);
+  const response = await fetch(f.appURL + '/media/primary/rooms/hami-lounge/events?token=signed-subscribe-demo');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'text/event-stream');
+  const body = await response.text();
+  assert.match(body, /hami event stream ready/);
+  assert.match(body, /event: heartbeat/);
+});
+
+test('unknown app-selected media server routes do not fall through to the configured node', async t => {
+  const f = await fixture(t);
+  const response = await fetch(f.appURL + '/media/other/rooms/hami-lounge/events?token=invalid');
+  const body = await jsonResponse(response);
+  assert.equal(response.status, 404);
+  assert.equal(body.code, 'MEDIA_SERVER_NOT_FOUND');
+});
+
+
+test('media proxy exposes only the HamiClient public API, not admin or stats routes', async t => {
+  const f = await fixture(t);
+  for (const route of [
+    '/media/primary/stats',
+    '/media/primary/admin/rooms',
+    '/media/primary/metrics',
+    '/media/primary/debug/pprof'
+  ]) {
+    const response = await fetch(f.appURL + route);
+    const body = await jsonResponse(response);
+    assert.equal(response.status, 404, route);
+    assert.equal(body.error, 'Hami Media client route not found.');
+  }
+});
+
+
+test('app sign-up stores scrypt credentials and accounts can sign in again', async t => {
+  const f = await fixture(t);
+  const password = 'x'.repeat(32);
+  const signup = await f.api('/api/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify({
+      displayName: 'Account Host',
+      username: 'account-host',
+      email: 'Account.Host@Example.com',
+      password
+    })
+  });
+  assert.equal(signup.response.status, 201);
+  assert.equal(signup.body.user.kind, 'account');
+  assert.equal(signup.body.user.displayName, 'Account Host');
+  assert.equal(signup.body.user.sample, false);
+
+  const database = JSON.parse(await readFile(f.databasePath, 'utf8'));
+  const stored = database.users.find(user => user.id === signup.body.user.id);
+  assert.equal(stored.email, 'account.host@example.com');
+  assert.equal(stored.passwordHash.length, 128);
+  assert.equal(stored.passwordSalt.length, 22);
+  assert.equal(JSON.stringify(stored).includes(password), false);
+  assert.equal(JSON.stringify(signup.body).includes(password), false);
+
+  const login = await f.api('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({email: 'ACCOUNT.HOST@example.com', password})
+  });
+  assert.equal(login.response.status, 200);
+  assert.equal(login.body.user.id, signup.body.user.id);
+  assert.notEqual(login.body.sessionToken, signup.body.sessionToken);
+
+  const current = await f.api('/api/session', {}, login.body.sessionToken);
+  assert.equal(current.response.status, 200);
+  assert.equal(current.body.user.id, signup.body.user.id);
+
+  const created = await f.api('/api/rooms', {
+    method: 'POST', body: JSON.stringify({title: 'Account owned room'})
+  }, login.body.sessionToken);
+  assert.equal(created.response.status, 201);
+  const token = await f.api('/api/rooms/account-owned-room/token', {
+    method: 'POST', body: JSON.stringify({role: 'publish'})
+  }, login.body.sessionToken);
+  assert.equal(token.response.status, 200);
+  assert.equal(f.signed.at(-1).subject, signup.body.user.id);
+  assert.equal(f.signed.at(-1).role, 'publish,subscribe');
+});
+
+test('app sign-up enforces unique email and password policy', async t => {
+  const f = await fixture(t);
+  const password = 'y'.repeat(32);
+  const first = await f.api('/api/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify({displayName: 'First Account', username: 'first-account', email: 'same@example.com', password})
+  });
+  assert.equal(first.response.status, 201);
+
+  const duplicate = await f.api('/api/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify({displayName: 'Another Person', username: 'another-person', email: 'SAME@example.com', password})
+  });
+  assert.equal(duplicate.response.status, 409);
+  assert.equal(duplicate.body.code, 'EMAIL_EXISTS');
+
+  const weak = await f.api('/api/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify({displayName: 'Weak Password', username: 'weak-password', email: 'weak@example.com', password: 'short'})
+  });
+  assert.equal(weak.response.status, 400);
+  assert.equal(weak.body.code, 'INVALID_PASSWORD');
+
+  const invalidEmail = await f.api('/api/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify({displayName: 'Invalid Email', username: 'invalid-email', email: 'not-an-email', password})
+  });
+  assert.equal(invalidEmail.response.status, 400);
+  assert.equal(invalidEmail.body.code, 'INVALID_EMAIL');
+});
+
+test('unknown accounts and incorrect passwords receive the same sign-in error', async t => {
+  const f = await fixture(t);
+  const password = 'z'.repeat(32);
+  const signup = await f.api('/api/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify({displayName: 'Login Test', username: 'login-test', email: 'login@example.com', password})
+  });
+  assert.equal(signup.response.status, 201);
+
+  const wrongPassword = await f.api('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({email: 'login@example.com', password: 'w'.repeat(32)})
+  });
+  assert.equal(wrongPassword.response.status, 401);
+  assert.equal(wrongPassword.body.code, 'INVALID_CREDENTIALS');
+
+  const unknownUser = await f.api('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({email: 'unknown@example.com', password: 'w'.repeat(32)})
+  });
+  assert.equal(unknownUser.response.status, 401);
+  assert.equal(unknownUser.body.code, 'INVALID_CREDENTIALS');
+  assert.equal(unknownUser.body.error, wrongPassword.body.error);
+});
+
+
+test('the Hami Live customer email form can create an account without a developer username field', async t => {
+  const f = await fixture(t);
+  const created = await f.api('/api/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify({
+      displayName: 'Mobile Guest',
+      email: 'mobile.guest@example.test',
+      password: 'private-demo-password'
+    })
+  });
+  assert.equal(created.response.status, 201);
+  assert.equal(created.body.user.displayName, 'Mobile Guest');
+  assert.equal(created.body.user.kind, 'account');
+  assert.equal(created.body.user.handle, '@mobileguest');
+  assert.equal(Object.hasOwn(created.body.user, 'email'), false);
+
+  const secondDevice = await f.api('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({
+      email: 'MOBILE.GUEST@EXAMPLE.TEST',
+      password: 'private-demo-password'
+    })
+  });
+  assert.equal(secondDevice.response.status, 200);
+  assert.equal(secondDevice.body.user.id, created.body.user.id);
+});
+
+test('username account API provides unique handles and accepts username or email on login', async t => {
+  const f = await fixture(t);
+  const password = 'account-password-that-is-long';
+  const created = await f.api('/api/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify({
+      username: 'HamiBuilder',
+      displayName: 'Hami Builder',
+      email: 'hami.builder@example.test',
+      password
+    })
+  });
+  assert.equal(created.response.status, 201);
+  assert.equal(created.body.user.username, 'hamibuilder');
+  assert.equal(created.body.user.handle, '@hamibuilder');
+  assert.equal(created.body.user.kind, 'account');
+  assert.equal(Object.hasOwn(created.body.user, 'email'), false);
+
+  const duplicate = await f.api('/api/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify({
+      username: 'HAMIBUILDER',
+      displayName: 'Duplicate Name',
+      email: 'second@example.test',
+      password
+    })
+  });
+  assert.equal(duplicate.response.status, 409);
+  assert.equal(duplicate.body.code, 'USERNAME_TAKEN');
+
+  const usernameLogin = await f.api('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({username: 'HAMIBUILDER', password})
+  });
+  assert.equal(usernameLogin.response.status, 200);
+  assert.equal(usernameLogin.body.user.id, created.body.user.id);
+
+  const emailLogin = await f.api('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({email: 'HAMI.BUILDER@EXAMPLE.TEST', password})
+  });
+  assert.equal(emailLogin.response.status, 200);
+  assert.equal(emailLogin.body.user.id, created.body.user.id);
+});

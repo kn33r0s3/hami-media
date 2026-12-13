@@ -35,6 +35,12 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
 .chatrow{display:flex;gap:8px;margin-top:9px}.chatrow input{min-width:0;flex:1;min-height:44px;padding:10px 12px;border-radius:11px;border:1px solid #35496f;background:#091324;color:var(--text);font-size:12px}.chatrow button{min-height:44px}
 .foot{padding:13px 4px 3px;text-align:center;color:#657a9f;font-size:10px}.foot strong{color:#a4b7de}.hidden{display:none!important}
 @media(max-width:420px){body{padding-left:12px;padding-right:12px}.panel{padding:14px}.statuslabel{display:none}.controlgrid{grid-template-columns:1fr 1fr}}
+
+.home-heading,.directory-heading,.community-heading{display:flex;align-items:center;justify-content:space-between;gap:14px}.home-heading h2,.directory-heading h2,.community-heading h2{font-size:21px;letter-spacing:-.025em;margin:3px 0}.create-room{margin:18px 0 22px;padding:17px;border:1px solid #354c74;border-radius:17px;background:linear-gradient(140deg,rgba(95,126,221,.16),rgba(17,29,50,.78))}.create-copy strong{font-size:18px}.create-copy p{margin:3px 0 9px}.room-title-field{display:block}.room-title-field input{width:100%;margin-top:5px;border:1px solid #354768;border-radius:11px;background:#0b172a;color:var(--text);padding:12px 13px;min-height:46px;outline:none}.room-title-field input:focus{border-color:#829cff;box-shadow:0 0 0 3px rgba(120,149,255,.13)}.create-room .full{width:100%;margin-top:11px}.create-room>.hint{margin:9px 0 0}.directory-heading{margin:16px 0 12px}.directory-tools{display:flex;align-items:center;gap:7px}.room-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}.room-card{min-width:0;overflow:hidden;border:1px solid #2c4063;border-radius:15px;background:#0c172a}.room-cover{height:104px;padding:10px;display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;background:radial-gradient(circle at 76% 22%,rgba(151,177,255,.5),transparent 30%),linear-gradient(135deg,#263f75,#152747 65%,#0d1a30)}.room-cover[data-category="Music"]{background:radial-gradient(circle at 76% 22%,rgba(255,167,196,.5),transparent 30%),linear-gradient(135deg,#704066,#34294f 65%,#171d34)}.room-cover[data-category="Design"]{background:radial-gradient(circle at 76% 22%,rgba(255,211,150,.5),transparent 30%),linear-gradient(135deg,#795a3c,#3c3545 65%,#182235)}.room-cover[data-category="Creators"]{background:radial-gradient(circle at 76% 22%,rgba(123,231,205,.5),transparent 30%),linear-gradient(135deg,#236c67,#234052 65%,#15263a)}.room-category,.room-state{font-size:9px;font-weight:900;letter-spacing:.11em;text-transform:uppercase;padding:5px 8px;border-radius:7px;background:rgba(6,13,26,.45);color:#e7efff}.room-state{background:rgba(6,13,26,.65)}.room-state.is-live{background:#d64262;color:#fff}.room-content{padding:12px}.room-content h3{font-size:15px;line-height:1.25;margin:0 0 5px;letter-spacing:-.01em}.room-host,.room-description,.room-activity{font-size:10px;color:#9eafce;margin:0 0 7px;line-height:1.4}.room-description{min-height:29px;color:#c1cce1}.room-activity{min-height:14px;color:#8093b5;margin-bottom:10px}.room-content button{width:100%}.community-heading{margin:25px 0 10px}.community-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.community-profile{display:flex;gap:9px;align-items:center;border:1px solid #283d60;border-radius:12px;background:#0d192d;padding:10px;min-width:0}.community-profile strong,.community-profile small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.community-profile strong{font-size:11px}.community-profile small{font-size:9px;color:#899cbf;margin-top:2px}.sample-avatar{flex:0 0 34px;width:34px;height:34px;font-size:11px}.demo-note{display:flex;flex-direction:column;gap:3px;margin-top:18px;padding:12px 13px;border:1px solid #4a4260;border-radius:12px;background:rgba(71,58,89,.2);font-size:10px;color:#aebbd4}.demo-note strong{font-size:11px;color:#e4d9ff}.account-row{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:16px;padding-top:13px;border-top:1px solid #253653}.account-row span{font-size:9px;color:#8095ba;font-weight:800;letter-spacing:.12em}.statusbar[data-state="warn"]{border-color:#6b593d}
+@media(max-width:460px){.room-grid{grid-template-columns:1fr}.room-cover{height:92px}.community-grid{grid-template-columns:1fr}.home-heading{align-items:flex-start}.home-heading>.pill{display:none}}
+
+
+.auth-intro h2{font-size:25px;letter-spacing:-.035em;margin:5px 0 7px}.auth-intro .hint{margin:0 0 18px}.auth-tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:5px;background:#0a1528;border:1px solid #293d60;border-radius:12px;margin-bottom:17px}.auth-tab{min-height:39px;border:0;border-radius:8px;background:transparent;color:#90a3c6;font-size:10px;font-weight:900;letter-spacing:.09em}.auth-tab.active{background:#24385f;color:#f4f7ff;box-shadow:0 3px 12px rgba(0,0,0,.16)}.auth-form{display:grid;gap:12px}.auth-form .field{display:block}.auth-form input{width:100%;margin-top:5px;min-height:46px;padding:11px 12px;border-radius:10px;border:1px solid #35496f;background:#091324;color:var(--text);outline:none}.auth-form input:focus{border-color:#829cff;box-shadow:0 0 0 3px rgba(120,149,255,.13)}.auth-form .full,.auth-divider+.full{width:100%}.auth-divider{display:flex;align-items:center;gap:12px;margin:17px 0;color:#7287aa;font-size:9px;font-weight:900;letter-spacing:.15em}.auth-divider:before,.auth-divider:after{content:"";height:1px;background:#283d60;flex:1}.auth-footnote{font-size:10px;line-height:1.5;color:#8296b8;margin:14px 0 0}.auth-form button{margin-top:3px}
 </style>
 <!-- HAMI_LIVE_BOOTSTRAP -->
 <!-- HAMI_LIVE_SDK -->
@@ -44,40 +50,64 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
   <header class="topbar">
     <div class="brandmark" aria-hidden="true">H</div>
     <div class="brandcopy"><small>HAMI SYSTEMS</small><strong>Hami Live</strong></div>
-    <div class="identity"><span>CONNECTED PROFILE</span><strong id="identity">Loading profile…</strong></div>
+    <div class="identity"><span id="identityKind">GUEST PROFILE</span><strong id="identity">Opening your live space…</strong></div>
   </header>
   <section class="hero">
     <div class="kicker">Real-time media, powered by Hami</div>
     <h1>Go live.<br>Bring people together.</h1>
-    <p>Broadcast through your Hami server or join a live room. HamiClient manages the media session; your application remains the source of user identity.</p>
+    <p>Start your own room, meet a community, or join a live conversation. Everything is ready when you are.</p>
   </section>
   <div id="status" class="statusbar" role="status" aria-live="polite" data-state="info">
     <span class="statusdot" aria-hidden="true"></span>
     <span id="statusText">Preparing HamiClient…</span>
     <span id="statusLabel" class="statuslabel">MEDIA STATUS</span>
   </div>
+  <section id="authGate" class="panel hidden">
+    <div class="auth-intro">
+      <div class="eyebrow">YOUR HAMI IDENTITY</div>
+      <h2>Welcome to Hami Live.</h2>
+      <p class="hint">Sign in to your account, create one in seconds, or enter as a guest. Your app identity is separate from your media connection.</p>
+    </div>
+    <div class="auth-tabs">
+      <button id="loginTab" class="auth-tab active" type="button">SIGN IN</button>
+      <button id="signupTab" class="auth-tab" type="button">CREATE ACCOUNT</button>
+    </div>
+    <div id="loginForm" class="auth-form">
+      <label class="field"><span>Username or email</span><input id="loginEmail" maxlength="254" autocomplete="username" placeholder="Your username or email"></label>
+      <label class="field"><span>Password</span><input id="loginPassword" type="password" maxlength="128" autocomplete="current-password" placeholder="Your password"></label>
+      <button id="signIn" class="button primary full" type="button">SIGN IN</button>
+    </div>
+    <div id="signupForm" class="auth-form hidden">
+      <label class="field"><span>Your name</span><input id="signupName" maxlength="32" autocomplete="name" placeholder="How should people know you?"></label>
+      <label class="field"><span>Choose a username</span><input id="signupUsername" maxlength="32" autocomplete="username" placeholder="yourname"></label>
+      <label class="field"><span>Email address</span><input id="signupEmail" type="email" maxlength="254" autocomplete="email" placeholder="you@example.com"></label>
+      <label class="field"><span>Create a password</span><input id="signupPassword" type="password" minlength="10" maxlength="128" autocomplete="new-password" placeholder="At least 10 characters"></label>
+      <button id="signUp" class="button primary full" type="button">CREATE MY ACCOUNT</button>
+    </div>
+    <div class="auth-divider"><span>OR</span></div>
+    <button id="continueGuest" class="button outline full" type="button">CONTINUE AS GUEST</button>
+    <p class="auth-footnote">Account credentials belong to the Hami Live application. Hami Media only receives your app user ID and a short-lived room permission.</p>
+  </section>
   <section id="setup" class="panel">
-    <div class="panelhead">
-      <div><div class="eyebrow">Start a session</div><h2>Choose how to join</h2></div>
-      <span class="pill"><span class="dot"></span> Hami SFU</span>
+    <div class="home-heading">
+      <div><div class="eyebrow">YOUR LIVE SPACE</div><h2>Find your people.</h2><p class="hint">Join a conversation or start a room of your own.</p></div>
+      <span class="pill"><span class="dot"></span> HAMI LIVE</span>
     </div>
-    <p class="hint">Your room and participant identity come from the app setup. Choose a role and provide authorization for that room.</p>
-    <div id="appAuth" class="authnote hidden">Your signed-in app session will request a scoped Hami token from your backend. Credentials stay in memory and are cleared when you leave.</div>
-    <div id="manualAuth" class="tokenbox">
-      <div class="eyebrow">Media authorization</div>
-      <label class="field">
-        <span>Short-lived Hami token</span>
-        <div class="inputwrap">
-          <input id="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste your publish or subscribe token">
-          <button id="toggleToken" class="reveal" type="button">Show</button>
-        </div>
-      </label>
-      <p class="hint" style="margin-top:8px">Issued by your trusted app backend. Never put Hami HMAC or admin keys in the app.</p>
+    <div class="create-room">
+      <div class="create-copy"><div class="eyebrow">READY WHEN YOU ARE</div><strong>Start a live room</strong><p class="hint">Give your room a name. Your app takes care of the rest.</p></div>
+      <label class="field room-title-field"><span>What are you going live about?</span><input id="newRoomTitle" maxlength="64" placeholder="A conversation, a topic, a moment…" autocomplete="off"></label>
+      <button id="goLive" class="button live full" type="button">GO LIVE <span aria-hidden="true">↗</span></button>
+      <p id="mediaReadiness" class="hint">Checking media availability…</p>
     </div>
-    <div class="rolegrid">
-      <button id="goLive" class="button live" type="button">GO LIVE</button>
-      <button id="watchLive" class="button primary" type="button">WATCH LIVE</button>
+    <div class="directory-heading">
+      <div><div class="eyebrow">DISCOVER</div><h2>Rooms to explore</h2></div>
+      <div class="directory-tools"><span id="roomCount" class="pill">Loading</span><button id="refreshRooms" class="button outline small" type="button">Refresh</button></div>
     </div>
+    <div id="roomCards" class="room-grid"><div class="empty">Loading rooms…</div></div>
+    <div class="community-heading"><div><div class="eyebrow">MEET THE COMMUNITY</div><h2>People around Hami</h2></div></div>
+    <div id="communityProfiles" class="community-grid"></div>
+    <div class="demo-note"><strong>Demo environment</strong><span>Sample profiles and rooms are illustrative catalogue data. A LIVE badge appears only when Hami Media reports a real publisher with media tracks.</span></div>
+    <div class="account-row"><span id="accountLabel">GUEST PROFILE</span><button id="signOut" class="button outline small" type="button">Switch guest</button></div>
   </section>
   <section id="publish" class="panel hidden">
     <div class="panelhead">
@@ -117,44 +147,300 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
 <script>
 (() => {
   'use strict';
-  const cfg = window.__HAMI_LIVE_CONFIG__;
+
+  const cfg = window.__HAMI_LIVE_CONFIG__ || {};
   const HamiClient = window.HamiClient;
   const $ = (id) => document.getElementById(id);
   const statusBar = $('status');
   const statusText = $('statusText');
   const statusLabel = $('statusLabel');
-  const tokenInput = $('token');
+
+  let sessionToken = '';
+  let currentUser = null;
+  let mediaReady = false;
+  let mediaTransportReady = false;
+  let roomCards = [];
+  let currentRoomId = '';
+  let activeMediaServerUrl = '';
+  let currentToken = '';
+  let currentMode = 'idle';
   let client = null;
   let subscriber = null;
   let localStream = null;
   let remoteStream = null;
-  let currentToken = '';
-  let currentMode = 'idle';
   let busy = false;
   let refreshingMembers = false;
   let memberRefreshTimer = null;
   let mediaSessionGeneration = 0;
   let chatMessages = 0;
-  const hasAppAuth = Boolean(cfg && cfg.tokenIssuerUrl && cfg.appSessionToken);
 
   function setStatus(message, state, label) {
     statusText.textContent = message;
     statusBar.dataset.state = state || 'info';
-    statusLabel.textContent = label || 'MEDIA STATUS';
+    statusLabel.textContent = label || 'APP STATUS';
   }
+
   function show(id) { $(id).classList.remove('hidden'); }
   function hide(id) { $(id).classList.add('hidden'); }
+
   function setBusy(value) {
     busy = value;
-    $('goLive').disabled = value;
-    $('watchLive').disabled = value;
-    $('goLive').textContent = value ? 'CONNECTING…' : 'GO LIVE';
-    $('watchLive').textContent = value ? 'CONNECTING…' : 'WATCH LIVE';
+    $('goLive').disabled = value || !mediaReady || !mediaTransportReady;
+    $('refreshRooms').disabled = value;
+    $('goLive').textContent = value ? 'PREPARING…' : 'GO LIVE';
   }
+
   function safeError(error) {
     const detail = error && error.message ? error.message : String(error || 'Unknown error');
     return typeof HamiClient.scrubDetail === 'function' ? HamiClient.scrubDetail(detail) : detail;
   }
+
+  function deviceKey() {
+    const keyName = 'hami-live-demo-device';
+    let value = localStorage.getItem(keyName);
+    if (!value || !/^[A-Za-z0-9_-]{20,96}$/.test(value)) {
+      value = 'device-' + (crypto.randomUUID
+        ? crypto.randomUUID().replace(/-/g, '')
+        : Math.random().toString(36).slice(2) + Date.now().toString(36));
+      localStorage.setItem(keyName, value);
+    }
+    return value;
+  }
+
+  async function api(path, options = {}, authenticated = true) {
+    const headers = new Headers(options.headers || {});
+    if (authenticated && sessionToken) headers.set('Authorization', 'Bearer ' + sessionToken);
+    if (options.body !== undefined && typeof options.body !== 'string') {
+      headers.set('Content-Type', 'application/json');
+      options = Object.assign({}, options, {body: JSON.stringify(options.body)});
+    }
+    const base = cfg.apiBaseUrl || window.location.origin;
+    const timeoutMs = 12000;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+    let response;
+    try {
+      response = await fetch(new URL(path, base), Object.assign({}, options, {
+        headers,
+        signal: controller.signal,
+        cache: 'no-store',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer'
+      }));
+    } catch (cause) {
+      if (cause && cause.name === 'AbortError') {
+        const error = new Error('Hami Live server did not answer within 12 seconds. The preview may have stopped; reopen the app and retry.');
+        error.code = 'API_TIMEOUT';
+        throw error;
+      }
+      throw cause;
+    } finally {
+      window.clearTimeout(timeout);
+    }
+    let payload = {};
+    try { payload = await response.json(); } catch (_) {}
+    if (!response.ok) {
+      const message = payload && payload.error ? String(payload.error) : 'Hami Live request failed (' + response.status + ').';
+      const error = new Error(message);
+      error.status = response.status;
+      error.code = payload && payload.code ? payload.code : 'REQUEST_FAILED';
+      throw error;
+    }
+    return payload;
+  }
+
+  function waitForIceConnection(peerConnection, role, timeoutMs = 15000) {
+    if (!peerConnection) return Promise.reject(new Error('Hami ' + role + ' peer connection was not created.'));
+    const currentState = () => peerConnection.iceConnectionState || 'unknown';
+    const state = currentState();
+    if (state === 'connected' || state === 'completed') return Promise.resolve(state);
+    if (state === 'failed' || state === 'closed') {
+      return Promise.reject(new Error('Hami ' + role + ' ICE connection failed immediately (state: ' + state + '). Check the public SFU UDP ICE range and TURN relay configuration.'));
+    }
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        if (typeof peerConnection.removeEventListener === 'function') {
+          peerConnection.removeEventListener('iceconnectionstatechange', check);
+        } else if (peerConnection.oniceconnectionstatechange === check) {
+          peerConnection.oniceconnectionstatechange = null;
+        }
+      };
+      const finish = (error, value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (error) reject(error);
+        else resolve(value);
+      };
+      const check = () => {
+        const next = currentState();
+        if (next === 'connected' || next === 'completed') finish(null, next);
+        else if (next === 'failed' || next === 'closed') {
+          finish(new Error('Hami ' + role + ' ICE connection failed (state: ' + next + '). The signaling API answered, but media transport did not connect. Verify the public SFU IP, inbound UDP port range 40000–49151, and a reachable TURN relay.'));
+        }
+      };
+      const timer = window.setTimeout(() => {
+        const finalState = currentState();
+        finish(new Error('Hami ' + role + ' ICE timed out after ' + Math.round(timeoutMs / 1000) + ' seconds (state: ' + finalState + '). Signaling is reachable, but the media path is not. Configure a publicly reachable SFU UDP range 40000–49151 and TURN for restrictive networks.'));
+      }, timeoutMs);
+      if (typeof peerConnection.addEventListener === 'function') {
+        peerConnection.addEventListener('iceconnectionstatechange', check);
+      } else {
+        const previous = peerConnection.oniceconnectionstatechange;
+        peerConnection.oniceconnectionstatechange = event => {
+          if (typeof previous === 'function') previous.call(peerConnection, event);
+          check();
+        };
+      }
+      check();
+    });
+  }
+
+  function waitForRemoteTrack(peerConnection, timeoutMs = 12000) {
+    if (!peerConnection) return Promise.reject(new Error('Hami viewer peer connection was not created.'));
+    const hasTrack = () => Boolean(remoteStream && remoteStream.getTracks().some(track => track.readyState === 'live'));
+    if (hasTrack()) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        if (typeof peerConnection.removeEventListener === 'function') peerConnection.removeEventListener('track', check);
+      };
+      const finish = error => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (error) reject(error);
+        else resolve();
+      };
+      const check = () => { if (hasTrack()) finish(); };
+      const timer = window.setTimeout(() => {
+        finish(new Error('Hami viewer ICE connected, but no remote media track arrived within 12 seconds. Confirm the publisher is sending media and retry.'));
+      }, timeoutMs);
+      if (typeof peerConnection.addEventListener === 'function') peerConnection.addEventListener('track', check);
+      check();
+    });
+  }
+
+  function storeAppSession(payload) {
+    if (!payload || typeof payload.sessionToken !== 'string' || !payload.sessionToken || !payload.user) {
+      throw new Error('The Hami Live app backend did not return a valid account session.');
+    }
+    sessionToken = payload.sessionToken;
+    currentUser = payload.user;
+    sessionStorage.setItem('hami-live-demo-session', sessionToken);
+  }
+
+  async function restoreAppSession() {
+    const saved = sessionStorage.getItem('hami-live-demo-session') || '';
+    if (!saved) return false;
+    sessionToken = saved;
+    try {
+      const current = await api('/api/session');
+      currentUser = current.user;
+      return true;
+    } catch (_) {
+      sessionToken = '';
+      currentUser = null;
+      sessionStorage.removeItem('hami-live-demo-session');
+      return false;
+    }
+  }
+
+  function setAuthMode(mode) {
+    const signup = mode === 'signup';
+    $('loginForm').classList.toggle('hidden', signup);
+    $('signupForm').classList.toggle('hidden', !signup);
+    $('loginTab').classList.toggle('active', !signup);
+    $('signupTab').classList.toggle('active', signup);
+    setStatus(signup ? 'Create your own Hami Live identity.' : 'Sign in to continue to Hami Live.', 'info', signup ? 'CREATE ACCOUNT' : 'SIGN IN');
+  }
+
+  async function enterHome() {
+    hide('authGate');
+    show('setup');
+    $('identity').textContent = currentUser.displayName || 'Guest';
+    $('identityKind').textContent = currentUser.kind === 'guest' ? 'GUEST PROFILE' : 'HAMI ACCOUNT';
+    const health = await api('/api/health', {}, false);
+    mediaReady = health.mediaConfigured === true;
+    mediaTransportReady = health.publicIceConfigured === true;
+    const bootstrap = await api('/api/bootstrap');
+    renderRooms(bootstrap.rooms);
+    renderCommunity(bootstrap.sampleProfiles);
+    $('goLive').disabled = !mediaReady || !mediaTransportReady;
+    $('newRoomTitle').disabled = !mediaReady || !mediaTransportReady;
+    $('mediaReadiness').textContent = !mediaReady
+      ? 'The room catalogue is a demo. The app operator still needs to connect the Hami Media server.'
+      : !mediaTransportReady
+        ? 'Hami Media signaling is online, but this server has no public UDP ICE address and port range. Live publish/watch is disabled here to prevent a guaranteed connection timeout. A public UDP-capable SFU host is required.'
+        : 'Public SFU ICE is configured. Audio/video still needs a successful ICE connection and a remote media track. TURN fallback is ' + (health.turnConfigured ? 'configured.' : 'not configured; some networks may fail.');
+    setStatus(!mediaReady ? 'Profiles and rooms are loaded. Media server is not configured.' : !mediaTransportReady
+      ? 'The app and signaling API are online. Public WebRTC media transport is not configured for this preview.'
+      : 'Public ICE is configured. Verify publishing and viewing on separate devices.',
+      mediaReady && mediaTransportReady ? 'info' : 'warn',
+      !mediaReady ? 'MEDIA OFFLINE' : !mediaTransportReady ? 'SIGNALING ONLY' : 'ICE CONFIGURED');
+  }
+
+  async function authenticate(mode) {
+    const signup = mode === 'signup';
+    const button = $(signup ? 'signUp' : 'signIn');
+    const originalText = button.textContent;
+    button.disabled = true;
+    button.textContent = signup ? 'CREATING…' : 'SIGNING IN…';
+    try {
+      setStatus(signup ? 'Creating your Hami Live account…' : 'Checking your Hami Live account…', 'info', 'ACCOUNT');
+      const payload = await api(
+        signup ? '/api/auth/signup' : '/api/auth/login',
+        {
+          method: 'POST',
+          body: signup
+            ? {
+                displayName: $('signupName').value.trim(),
+                username: $('signupUsername').value.trim(),
+                email: $('signupEmail').value.trim(),
+                password: $('signupPassword').value
+              }
+            : {
+                username: $('loginEmail').value.trim(),
+                password: $('loginPassword').value
+              }
+        },
+        false
+      );
+      storeAppSession(payload);
+      $('loginPassword').value = '';
+      $('signupPassword').value = '';
+      $('signupUsername').value = '';
+      await enterHome();
+    } catch (error) {
+      setStatus(safeError(error), 'bad', signup ? 'SIGN-UP FAILED' : 'SIGN-IN FAILED');
+    } finally {
+      button.disabled = false;
+      button.textContent = originalText;
+    }
+  }
+
+  async function continueAsGuest() {
+    const button = $('continueGuest');
+    button.disabled = true;
+    button.textContent = 'OPENING GUEST PROFILE…';
+    try {
+      const payload = await api('/api/session/guest', {
+        method: 'POST',
+        body: {deviceKey: deviceKey()}
+      }, false);
+      storeAppSession(payload);
+      await enterHome();
+    } catch (error) {
+      setStatus(safeError(error), 'bad', 'GUEST ENTRY FAILED');
+    } finally {
+      button.disabled = false;
+      button.textContent = 'CONTINUE AS GUEST';
+    }
+  }
+
   function appendChat(from, message) {
     const row = document.createElement('div');
     row.className = 'chatmsg';
@@ -170,87 +456,217 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
     }
     $('chatLog').scrollTop = $('chatLog').scrollHeight;
   }
-  async function fetchAppHamiToken(role, reason) {
-    if (!hasAppAuth) throw new Error('The app token endpoint is not configured.');
-    const response = await fetch(cfg.tokenIssuerUrl, {
-      method: 'POST', mode: 'cors', credentials: 'omit', cache: 'no-store',
-      referrerPolicy: 'no-referrer',
-      headers: {'Authorization': 'Bearer ' + cfg.appSessionToken, 'Content-Type': 'application/json'},
-      body: JSON.stringify({room: cfg.room, subject: cfg.participantId, role: role, reason: reason})
+
+  function avatar(initials, className = 'avatar') {
+    const element = document.createElement('div');
+    element.className = className;
+    element.textContent = String(initials || 'H').slice(0, 2).toUpperCase();
+    return element;
+  }
+
+  function renderCommunity(profiles) {
+    const root = $('communityProfiles');
+    root.replaceChildren();
+    for (const profile of profiles || []) {
+      const item = document.createElement('div');
+      item.className = 'community-profile';
+      const text = document.createElement('div');
+      const name = document.createElement('strong');
+      name.textContent = profile.displayName;
+      const handle = document.createElement('small');
+      handle.textContent = profile.handle + ' · SAMPLE PROFILE';
+      text.append(name, handle);
+      item.append(avatar(profile.avatarSeed, 'avatar sample-avatar'), text);
+      root.append(item);
+    }
+  }
+
+  function renderRooms(rooms) {
+    const root = $('roomCards');
+    root.replaceChildren();
+    roomCards = Array.isArray(rooms) ? rooms : [];
+    $('roomCount').textContent = String(roomCards.length) + ' rooms';
+    if (!roomCards.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = 'No rooms yet. Start the first live room.';
+      root.append(empty);
+      return;
+    }
+
+    for (const room of roomCards) {
+      const card = document.createElement('article');
+      card.className = 'room-card';
+
+      const cover = document.createElement('div');
+      cover.className = 'room-cover';
+      cover.dataset.category = room.category || 'Community';
+      const category = document.createElement('span');
+      category.className = 'room-category';
+      category.textContent = room.category || 'Community';
+      const live = document.createElement('span');
+      live.className = 'room-state' + (room.live ? ' is-live' : '');
+      if (room.live && room.presenceSource === 'hami-media') {
+        live.textContent = '● LIVE NOW';
+      } else if (room.presenceSource !== 'hami-media') {
+        live.textContent = 'MEDIA OFFLINE';
+      } else {
+        live.textContent = 'ROOM OPEN';
+      }
+      cover.append(category, live);
+
+      const content = document.createElement('div');
+      content.className = 'room-content';
+      const title = document.createElement('h3');
+      title.textContent = room.title;
+      const host = document.createElement('p');
+      host.className = 'room-host';
+      host.textContent = (room.host && room.host.displayName ? room.host.displayName : 'Hami Live host') +
+        (room.sample ? ' · SAMPLE ROOM' : '');
+      const description = document.createElement('p');
+      description.className = 'room-description';
+      description.textContent = room.description || '';
+      const activity = document.createElement('div');
+      activity.className = 'room-activity';
+      activity.textContent = room.presenceSource === 'hami-media'
+        ? (room.live ? String(room.publisherCount) + ' live publisher(s)' : 'Waiting for a real publisher')
+        : 'Media connection is not configured';
+      const join = document.createElement('button');
+      join.type = 'button';
+      join.className = 'button small ' + (room.live ? 'live' : 'primary');
+      join.textContent = room.presenceSource !== 'hami-media'
+        ? 'MEDIA OFFLINE'
+        : (room.live ? 'WATCH LIVE' : 'JOIN ROOM');
+      join.disabled = !mediaReady || !mediaTransportReady || room.presenceSource !== 'hami-media';
+      join.addEventListener('click', () => watchLive(room.id));
+      content.append(title, host, description, activity, join);
+      card.append(cover, content);
+      root.append(card);
+    }
+  }
+
+  async function refreshRooms() {
+    if (!sessionToken) return;
+    $('refreshRooms').disabled = true;
+    $('refreshRooms').textContent = 'REFRESHING…';
+    try {
+      const result = await api('/api/rooms');
+      renderRooms(result.rooms);
+      setStatus(!mediaReady ? 'Room catalogue is available. Media service is not configured.' : !mediaTransportReady ? 'Room catalogue is available. Public WebRTC media transport is not configured on this host.' : 'Your live rooms are ready.', mediaReady && mediaTransportReady ? 'good' : 'warn', !mediaReady ? 'MEDIA OFFLINE' : !mediaTransportReady ? 'SIGNALING ONLY' : 'READY');
+    } catch (error) {
+      setStatus('Could not refresh rooms: ' + safeError(error), 'bad', 'ROOM DIRECTORY');
+    } finally {
+      $('refreshRooms').disabled = false;
+      $('refreshRooms').textContent = 'Refresh';
+    }
+  }
+
+  async function loadApp() {
+    if (!cfg.apiBaseUrl || typeof HamiClient !== 'function') {
+      setStatus('Hami Live is not configured for this build. Please contact the app operator.', 'bad', 'APP CONFIGURATION');
+      $('signIn').disabled = true;
+      $('signUp').disabled = true;
+      $('continueGuest').disabled = true;
+      return;
+    }
+    hide('setup');
+    show('authGate');
+    try {
+      setStatus('Opening your Hami Live identity…', 'info', 'WELCOME');
+      if (await restoreAppSession()) {
+        await enterHome();
+        return;
+      }
+      setAuthMode('login');
+      setStatus('Sign in, create an account, or continue as a guest.', 'info', 'WELCOME');
+    } catch (error) {
+      setStatus('Hami Live could not open: ' + safeError(error), 'bad', 'APP ERROR');
+    }
+  }
+
+  async function issueMediaToken(role, roomId) {
+    const selectedRoom = roomId || currentRoomId;
+    if (!selectedRoom) throw new Error('Choose a room first.');
+    const result = await api('/api/rooms/' + encodeURIComponent(selectedRoom) + '/token', {
+      method: 'POST',
+      body: {role}
     });
-    let payload;
-    try { payload = await response.json(); } catch (_) { payload = null; }
-    if (!response.ok) {
-      const message = payload && payload.error ? String(payload.error) : 'App token endpoint returned HTTP ' + response.status;
-      throw new Error(message);
+    if (!result || typeof result.token !== 'string' || !result.token ||
+        typeof result.serverUrl !== 'string' || !result.serverUrl) {
+      throw new Error('The app backend returned incomplete Hami Media connection details.');
     }
-    if (!payload || typeof payload.token !== 'string' || !payload.token.trim()) {
-      throw new Error('App token endpoint must return JSON with a non-empty token field.');
-    }
-    return payload.token.trim();
+    currentRoomId = result.room;
+    currentToken = result.token;
+    activeMediaServerUrl = result.serverUrl;
+    return result.token;
   }
-  async function initialToken(role) {
-    if (hasAppAuth) return fetchAppHamiToken(role, 'initial');
-    const token = tokenInput.value.trim();
-    if (!token) throw new Error('A short-lived Hami token is required for this role.');
-    return token;
-  }
+
   function clientOptions(token, role, extra) {
-    const sessionGeneration = mediaSessionGeneration;
+    const generation = mediaSessionGeneration;
     const options = {
-      serverUrl: cfg.serverUrl, token: token, room: cfg.room, displayName: cfg.displayName,
+      serverUrl: activeMediaServerUrl,
+      token,
+      room: currentRoomId,
+      displayName: currentUser.displayName,
+      publisherID: currentUser.id,
+      viewerID: currentUser.id,
       autoReconnect: true,
       onConnectionState: (state) => {
-        if (sessionGeneration !== mediaSessionGeneration) return;
+        if (generation !== mediaSessionGeneration) return;
         if (state === 'connected' || state === 'completed') {
-          setStatus(currentMode === 'publish' ? 'Your media connection is live.' : 'Viewer media connection is active.', 'good', 'CONNECTED');
+          setStatus(currentMode === 'publish' ? 'Publisher transport is connected. Check a separate viewer for actual playback.' : 'Viewer transport is connected. Waiting for remote media tracks.', 'warn', 'TRANSPORT CONNECTED');
         } else if (state === 'disconnected') {
-          setStatus('Media connection interrupted. HamiClient is managing recovery.', 'warn', 'RECOVERING');
-        } else if (state === 'failed') {
+          setStatus('Media connection interrupted. HamiClient is recovering.', 'warn', 'RECOVERING');
+        } else if (state === 'failed' || state === 'closed') {
           const failedMode = currentMode;
-          const failureStatus = failedMode === 'publish'
-            ? 'Hami could not reach the SFU over ICE. No media is being broadcast. Check the public ICE address and UDP/TURN route.'
-            : 'Hami could not reach the SFU over ICE. No room media was received. Check the public ICE address and UDP/TURN route.';
-          const failureLabel = failedMode === 'publish' ? 'PUBLISH FAILED' : 'VIEWER FAILED';
-          setStatus(failureStatus, 'bad', failureLabel);
+          const message = failedMode === 'publish'
+            ? 'The publisher connection failed. Your room is not broadcasting.'
+            : 'The viewer connection failed. No remote media is being received.';
+          setStatus(message, 'bad', 'MEDIA CONNECTION FAILED');
           if (failedMode === 'publish' || failedMode === 'watch') {
             window.setTimeout(() => {
-              if (sessionGeneration !== mediaSessionGeneration || currentMode !== failedMode) return;
-              void cleanup(false).then(() => {
-                if (mediaSessionGeneration !== sessionGeneration + 1 || currentMode !== 'idle') return;
-                setStatus(failureStatus, 'bad', failureLabel);
+              if (generation !== mediaSessionGeneration || currentMode !== failedMode) return;
+              void cleanup().then(() => {
+                setStatus(message, 'bad', 'MEDIA CONNECTION FAILED');
+                void refreshRooms();
               });
             }, 0);
           }
         }
       },
       onError: (error) => {
-        if (sessionGeneration === mediaSessionGeneration) setStatus('Hami: ' + safeError(error), 'bad', 'ERROR');
+        if (generation === mediaSessionGeneration) setStatus('Hami Media: ' + safeError(error), 'bad', 'MEDIA ERROR');
       },
       onChat: (message) => appendChat(message.from || 'room', message.text || ''),
-      onMemberJoined: () => { if (currentMode === 'watch') refreshMembers(); },
-      onMemberLeft: () => { if (currentMode === 'watch') refreshMembers(); }
+      onMemberJoined: () => { if (currentMode === 'watch') void refreshMembers(); },
+      onMemberLeft: () => { if (currentMode === 'watch') void refreshMembers(); }
     };
-    if (hasAppAuth) options.tokenProvider = (context) => fetchAppHamiToken(context.role || role, context.reason);
+    options.tokenProvider = async (context) => {
+      // Keep the publisher's dual publish+subscribe grant when HamiClient
+      // refreshes its SSE event-stream token, not a subscribe-only replacement.
+      const refreshRole = currentMode === 'publish' ? 'publish' : ((context && context.role) || role);
+      return issueMediaToken(refreshRole, (context && context.room) || currentRoomId);
+    };
     return Object.assign(options, extra || {});
   }
-  async function cleanup(clearAuth) {
+
+  async function cleanup() {
     mediaSessionGeneration++;
     if (memberRefreshTimer !== null) {
       window.clearInterval(memberRefreshTimer);
       memberRefreshTimer = null;
     }
-    const clients = [subscriber, client].filter(Boolean);
+    const activeClients = [subscriber, client].filter(Boolean);
     subscriber = null;
     client = null;
     currentMode = 'idle';
     const stream = localStream;
     localStream = null;
     remoteStream = null;
-    for (const active of clients) {
+    for (const active of activeClients) {
       try { await active.leave(); } catch (error) { console.warn('Hami leave:', safeError(error)); }
     }
-    if (stream) stream.getTracks().forEach((track) => track.stop());
+    if (stream) stream.getTracks().forEach(track => track.stop());
     $('localVideo').srcObject = null;
     $('remoteVideo').srcObject = null;
     $('chatLog').replaceChildren();
@@ -262,79 +678,108 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
     $('watchingName').textContent = 'No publisher selected';
     $('viewerLabel').textContent = 'Choose a publisher to start watching.';
     $('publisherLabel').textContent = 'Camera preview';
-    hide('publish'); hide('watch'); hide('chat'); show('setup');
+    hide('publish');
+    hide('watch');
+    hide('chat');
+    show('setup');
+    currentRoomId = '';
     currentToken = '';
-    if (clearAuth) {
-      tokenInput.value = '';
-      if (cfg) cfg.appSessionToken = '';
-    }
-    setStatus('Ready to connect to Hami Media.', 'info', 'READY');
+    activeMediaServerUrl = '';
+    busy = false;
+    $('goLive').disabled = !mediaReady || !mediaTransportReady;
+    $('goLive').textContent = 'GO LIVE';
   }
-  function nativeLeave() {
-    if (window.HamiNative && typeof window.HamiNative.onLeave === 'function') window.HamiNative.onLeave();
-  }
+
   window.HamiLiveLeave = async function () {
-    await cleanup(true);
-    nativeLeave();
+    await cleanup();
+    await refreshRooms();
   };
+
   async function goLive() {
-    if (busy) return;
+    if (busy || !mediaReady || !mediaTransportReady) return;
+    const title = $('newRoomTitle').value.trim();
+    if (title.length < 3) {
+      setStatus('Give your live room a name of at least three characters.', 'warn', 'ROOM NAME');
+      $('newRoomTitle').focus();
+      return;
+    }
     setBusy(true);
     try {
-      await cleanup(false);
+      await cleanup();
       currentMode = 'publish';
-      setStatus('Authorizing publisher session…', 'info', 'AUTHORIZING');
-      currentToken = await initialToken('publish');
+      setStatus('Creating your room…', 'info', 'CREATING ROOM');
+      const created = await api('/api/rooms', {method: 'POST', body: {title}});
+      currentRoomId = created.room.id;
+      setStatus('Securing your publisher session…', 'info', 'AUTHORIZING');
+      const token = await issueMediaToken('publish', currentRoomId);
       setStatus('Requesting camera and microphone…', 'info', 'PERMISSIONS');
       localStream = await navigator.mediaDevices.getUserMedia({
         audio: true,
-        video: {facingMode: 'user', width: {ideal: 720}, height: {ideal: 1280}, aspectRatio: {ideal: 9 / 16}, frameRate: {ideal: 30}}
+        video: {
+          facingMode: 'user',
+          width: {ideal: 720},
+          height: {ideal: 1280},
+          aspectRatio: {ideal: 9 / 16},
+          frameRate: {ideal: 30}
+        }
       });
       $('localVideo').srcObject = localStream;
-      client = new HamiClient(clientOptions(currentToken, 'publish', {
-        publisherID: cfg.participantId, viewerID: cfg.participantId
-      }));
-      setStatus('Starting your publisher session…', 'info', 'PUBLISHING');
+      client = new HamiClient(clientOptions(token, 'publish'));
+      setStatus('Registering your publisher with Hami Media…', 'info', 'PUBLISHING');
       await client.publish(localStream);
-      client.connectEvents(cfg.room);
-      hide('setup'); show('publish'); show('chat');
-      setStatus('Publisher registered with Hami. Waiting for media connection…', 'warn', 'PUBLISHER CONNECTING');
-      tokenInput.value = '';
+      await waitForIceConnection(client.publishPC, 'publisher');
+      client.connectEvents(currentRoomId);
+      hide('setup');
+      show('publish');
+      show('chat');
+      $('newRoomTitle').value = '';
+      setStatus('Publisher ICE is connected. Open another device and watch this room to verify remote playback.', 'warn', 'PUBLISHER CONNECTED');
     } catch (error) {
       const message = safeError(error);
-      await cleanup(false);
+      await cleanup();
       setStatus('Could not go live: ' + message, 'bad', 'PUBLISH FAILED');
-    } finally { setBusy(false); }
+      void refreshRooms();
+    } finally {
+      busy = false;
+      if (currentMode === 'idle') $('goLive').disabled = !mediaReady || !mediaTransportReady;
+    }
   }
-  async function watchLive() {
-    if (busy) return;
+
+  async function watchLive(roomId) {
+    if (busy || !mediaReady || !mediaTransportReady) return;
     setBusy(true);
     try {
-      await cleanup(false);
+      await cleanup();
       currentMode = 'watch';
-      setStatus('Authorizing viewer session…', 'info', 'AUTHORIZING');
-      currentToken = await initialToken('subscribe');
-      client = new HamiClient(clientOptions(currentToken, 'subscribe', {viewerID: cfg.participantId}));
-      client.connectEvents(cfg.room);
-      hide('setup'); show('watch'); show('chat');
-      tokenInput.value = '';
+      currentRoomId = roomId;
+      setStatus('Securing your viewer session…', 'info', 'AUTHORIZING');
+      const token = await issueMediaToken('subscribe', roomId);
+      client = new HamiClient(clientOptions(token, 'subscribe'));
+      client.connectEvents(currentRoomId);
+      hide('setup');
+      show('watch');
+      show('chat');
       await refreshMembers();
       if (memberRefreshTimer === null) {
         memberRefreshTimer = window.setInterval(() => {
           if (currentMode === 'watch') void refreshMembers();
         }, 1500);
       }
+      setStatus('You joined ' + roomCards.find(room => room.id === roomId)?.title + '. Waiting for publishers…', 'warn', 'IN ROOM');
     } catch (error) {
-      const message = safeError(error);
-      await cleanup(false);
-      setStatus('Could not join room: ' + message, 'bad', 'JOIN FAILED');
-    } finally { setBusy(false); }
+      await cleanup();
+      setStatus('Could not join this room: ' + safeError(error), 'bad', 'JOIN FAILED');
+      void refreshRooms();
+    } finally {
+      busy = false;
+    }
   }
+
   async function refreshMembers() {
     if (!client || currentMode !== 'watch' || refreshingMembers) return;
     refreshingMembers = true;
     try {
-      const response = await client.getMembers(cfg.room);
+      const response = await client.getMembers(currentRoomId);
       const members = Array.isArray(response.members) ? response.members : [];
       const list = $('members');
       list.replaceChildren();
@@ -343,57 +788,49 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
         empty.className = 'empty';
         empty.textContent = 'No publishers in this room yet. This list refreshes automatically.';
         list.append(empty);
-        setStatus('Connected to the room. Waiting for a publisher.', 'info', 'WAITING');
+        setStatus('Connected to the room. Waiting for a real publisher.', 'info', 'WAITING');
         return;
       }
-      let readyPublishers = 0;
-      let waitingPublishers = 0;
-      members.forEach((member) => {
+      let ready = 0;
+      let waiting = 0;
+      for (const member of members) {
         const row = document.createElement('div');
         row.className = 'member';
-        const avatar = document.createElement('div');
-        avatar.className = 'avatar';
-        const label = member.displayName || member.name || member.id || 'H';
-        avatar.textContent = String(label).trim().charAt(0).toUpperCase() || 'H';
+        const tracks = Array.isArray(member.tracks) ? member.tracks : [];
+        const hasVideo = tracks.some(track => track && track.kind === 'video' && track.id);
+        const hasAudio = tracks.some(track => track && track.kind === 'audio' && track.id);
+        const nameText = member.displayName || member.name || member.id || 'Hami Live host';
         const info = document.createElement('div');
         info.className = 'memberinfo';
         const name = document.createElement('strong');
-        name.textContent = label;
-        const sub = document.createElement('small');
-        const tracks = Array.isArray(member.tracks) ? member.tracks : [];
-        const trackCount = tracks.length;
-        const hasVideoTrack = tracks.some((track) => track && track.kind === 'video' && track.id);
-        const hasAudioTrack = tracks.some((track) => track && track.kind === 'audio' && track.id);
-        if (hasVideoTrack) {
-          readyPublishers++;
-          sub.textContent = trackCount + ' published track(s) · video ready';
+        name.textContent = nameText;
+        const detail = document.createElement('small');
+        if (hasVideo) {
+          ready++;
+          detail.textContent = tracks.length + ' media track(s) · video ready';
         } else {
-          waitingPublishers++;
-          sub.textContent = hasAudioTrack
-            ? 'Audio ready · waiting for video track'
-            : 'Connecting · waiting for audio/video tracks';
+          waiting++;
+          detail.textContent = hasAudio ? 'Audio track ready · waiting for video' : 'Publisher connected · media is starting';
         }
-        info.append(name, sub);
-        const watchButton = document.createElement('button');
-        watchButton.className = 'button primary small';
-        watchButton.type = 'button';
-        watchButton.textContent = hasVideoTrack ? 'Watch' : 'Waiting for video';
-        watchButton.disabled = !hasVideoTrack;
-        watchButton.setAttribute('aria-disabled', String(!hasVideoTrack));
-        if (hasVideoTrack) watchButton.addEventListener('click', () => subscribe(member.id));
-        row.append(avatar, info, watchButton);
+        info.append(name, detail);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'button small primary';
+        button.textContent = 'WATCH';
+        button.disabled = !hasVideo;
+        button.addEventListener('click', () => subscribe(member.id));
+        row.append(avatar(nameText.slice(0, 2)), info, button);
         list.append(row);
-      });
-      if (readyPublishers > 0) {
-        const pending = waitingPublishers ? ' · ' + waitingPublishers + ' still connecting' : '';
-        setStatus(readyPublishers + ' publisher(s) ready to watch' + pending + '.', 'good', 'ROOM ACTIVE');
-      } else {
-        setStatus(members.length + ' publisher(s) joined · waiting for media tracks.', 'warn', 'WAITING FOR MEDIA');
       }
+      if (ready > 0) setStatus(ready + ' publisher(s) have video ready.', 'good', 'MEDIA READY');
+      else setStatus(waiting + ' publisher(s) joined · waiting for media tracks.', 'warn', 'WAITING FOR MEDIA');
     } catch (error) {
       setStatus('Publisher discovery failed: ' + safeError(error), 'bad', 'DISCOVERY ERROR');
-    } finally { refreshingMembers = false; }
+    } finally {
+      refreshingMembers = false;
+    }
   }
+
   async function subscribe(publisherID) {
     if (!client || currentMode !== 'watch') return;
     try {
@@ -405,37 +842,40 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
       $('remoteVideo').srcObject = null;
       $('watchingName').textContent = 'Connecting…';
       $('viewerLabel').textContent = 'Discovering current publisher tracks.';
-      const latest = await client.getMembers(cfg.room);
-      const member = (latest.members || []).find((item) => item.id === publisherID);
+      const latest = await client.getMembers(currentRoomId);
+      const member = (latest.members || []).find(item => item.id === publisherID);
       if (!member) throw new Error('This publisher is no longer active.');
-      const tracks = (member.tracks || []).filter((track) => track && track.id && (track.kind === 'audio' || track.kind === 'video'));
+      const tracks = (member.tracks || []).filter(track => track && track.id && (track.kind === 'audio' || track.kind === 'video'));
       const name = member.displayName || member.name || member.id;
-      if (!tracks.some((track) => track.kind === 'video')) {
+      if (!tracks.some(track => track.kind === 'video')) {
         $('watchingName').textContent = name;
-        $('viewerLabel').textContent = 'Publisher joined; waiting for its video track. The room roster will refresh automatically.';
+        $('viewerLabel').textContent = 'Publisher joined; waiting for its video track.';
         setStatus('The publisher is still establishing media. Try again when video is ready.', 'warn', 'WAITING FOR MEDIA');
         return;
       }
       remoteStream = new MediaStream();
       subscriber = new HamiClient(clientOptions(currentToken, 'subscribe', {
-        viewerID: cfg.participantId,
-        subscriberID: cfg.participantId + ':' + publisherID,
+        viewerID: currentUser.id,
+        subscriberID: currentUser.id + ':' + publisherID,
         viewerLeavePath: '/viewer/leave',
         onTrack: (track, streams) => {
-          const suppliedStream = streams && streams.length ? streams[0] : null;
-          if (suppliedStream) remoteStream = suppliedStream;
-          else if (!remoteStream.getTracks().some((existing) => existing.id === track.id)) remoteStream.addTrack(track);
+          if (streams && streams.length) remoteStream = streams[0];
+          else if (!remoteStream.getTracks().some(item => item.id === track.id)) remoteStream.addTrack(track);
           $('remoteVideo').srcObject = remoteStream;
-          $('remoteVideo').play().catch(() => setStatus('Media arrived. Tap play to begin viewing.', 'info', 'PLAY REQUIRED'));
           $('viewerLabel').textContent = 'Receiving Hami audio/video tracks.';
+          setStatus('Remote media track received from publisher.', 'good', 'MEDIA RECEIVED');
         }
       }));
-      await subscriber.subscribeTracks(tracks.map((track) => ({
-        publisherID: member.id, trackID: track.id, kind: track.kind
+      await subscriber.subscribeTracks(tracks.map(track => ({
+        publisherID: member.id,
+        trackID: track.id,
+        kind: track.kind
       })));
+      await waitForIceConnection(subscriber.pc, 'viewer');
+      await waitForRemoteTrack(subscriber.pc);
       $('watchingName').textContent = name;
       $('viewerLabel').textContent = 'Subscription requested. Waiting for decoded media…';
-      setStatus('Subscribed to ' + name + '. Waiting for media…', 'good', 'SUBSCRIBED');
+      setStatus('Subscribed to ' + name + '. Waiting for media…', 'warn', 'SUBSCRIBED');
     } catch (error) {
       if (subscriber) {
         const failed = subscriber;
@@ -446,60 +886,92 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
       setStatus('Subscription failed: ' + safeError(error), 'bad', 'SUBSCRIBE FAILED');
     }
   }
-  async function endSession(returnToNative) {
-    await cleanup(returnToNative);
-    if (returnToNative) nativeLeave();
-  }
-  function toggleMute(kind) {
+
+  async function toggleMute(kind) {
     if (!client || currentMode !== 'publish') return;
     const button = kind === 'audio' ? $('muteAudio') : $('muteVideo');
     const muted = button.dataset.muted !== 'true';
-    if (kind === 'audio') client.muteAudio(muted); else client.muteVideo(muted);
+    if (kind === 'audio') client.muteAudio(muted);
+    else client.muteVideo(muted);
     button.dataset.muted = String(muted);
     button.textContent = kind === 'audio'
       ? (muted ? 'Unmute microphone' : 'Mute microphone')
       : (muted ? 'Unmute camera' : 'Mute camera');
   }
+
   async function sendChat() {
     const text = $('chatText').value.trim();
     if (!client || !text) return;
-    try { await client.sendChat(text); $('chatText').value = ''; }
-    catch (error) { setStatus('Chat send failed: ' + safeError(error), 'bad', 'CHAT ERROR'); }
+    try {
+      await client.sendChat(text);
+      $('chatText').value = '';
+    } catch (error) {
+      setStatus('Chat send failed: ' + safeError(error), 'bad', 'CHAT ERROR');
+    }
   }
-  if (!cfg || typeof HamiClient !== 'function') {
+
+  async function signOut() {
+    try { await api('/api/session', {method: 'DELETE'}); } catch (_) {}
+    sessionStorage.removeItem('hami-live-demo-session');
+    localStorage.removeItem('hami-live-demo-device');
+    sessionToken = '';
+    currentUser = null;
+    currentRoomId = '';
+    mediaReady = false;
+    hide('setup');
+    show('authGate');
+    setAuthMode('login');
+  }
+
+  if (typeof HamiClient !== 'function') {
     setStatus('The Hami Media package could not be loaded. Rebuild the app assets.', 'bad', 'SDK ERROR');
     $('goLive').disabled = true;
-    $('watchLive').disabled = true;
+    $('refreshRooms').disabled = true;
     return;
   }
-  $('identity').textContent = cfg.displayName || cfg.participantId;
-  $('toggleToken').addEventListener('click', () => {
-    const reveal = tokenInput.type === 'password';
-    tokenInput.type = reveal ? 'text' : 'password';
-    $('toggleToken').textContent = reveal ? 'Hide' : 'Show';
+
+  $('loginTab').addEventListener('click', () => setAuthMode('login'));
+  $('signupTab').addEventListener('click', () => setAuthMode('signup'));
+  $('signIn').addEventListener('click', () => authenticate('login'));
+  $('signUp').addEventListener('click', () => authenticate('signup'));
+  $('continueGuest').addEventListener('click', continueAsGuest);
+  $('loginPassword').addEventListener('keydown', event => {
+    if (event.key === 'Enter') void authenticate('login');
   });
-  if (hasAppAuth) { hide('manualAuth'); show('appAuth'); }
+  $('signupPassword').addEventListener('keydown', event => {
+    if (event.key === 'Enter') void authenticate('signup');
+  });
   $('goLive').addEventListener('click', goLive);
-  $('watchLive').addEventListener('click', watchLive);
-  $('refresh').addEventListener('click', refreshMembers);
+  $('refreshRooms').addEventListener('click', refreshRooms);
   $('muteAudio').addEventListener('click', () => toggleMute('audio'));
   $('muteVideo').addEventListener('click', () => toggleMute('video'));
-  $('stopLive').addEventListener('click', () => endSession(false));
-  $('leavePublish').addEventListener('click', () => endSession(true));
-  $('leaveViewer').addEventListener('click', () => endSession(true));
+  $('stopLive').addEventListener('click', () => {
+    void cleanup().then(refreshRooms);
+  });
+  $('leavePublish').addEventListener('click', () => {
+    void cleanup().then(refreshRooms);
+  });
+  $('leaveViewer').addEventListener('click', () => {
+    void cleanup().then(refreshRooms);
+  });
+  $('signOut').addEventListener('click', signOut);
   $('sendChat').addEventListener('click', sendChat);
-  $('chatText').addEventListener('keydown', (event) => { if (event.key === 'Enter') sendChat(); });
+  $('chatText').addEventListener('keydown', event => {
+    if (event.key === 'Enter') void sendChat();
+  });
   window.addEventListener('pagehide', () => {
     const active = [subscriber, client].filter(Boolean);
     subscriber = null;
     client = null;
-    if (localStream) localStream.getTracks().forEach((track) => track.stop());
-    active.forEach((connection) => connection.leave().catch(() => {}));
-    cfg.appSessionToken = '';
+    if (localStream) localStream.getTracks().forEach(track => track.stop());
+    active.forEach(connection => connection.leave().catch(() => {}));
+    sessionToken = '';
     currentToken = '';
   });
-  setStatus('Ready to connect to ' + new URL(cfg.serverUrl).host + '.', 'info', 'READY');
+
+  void loadApp();
 })();
+
 </script>
 </body>
 </html>
