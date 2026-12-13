@@ -3714,8 +3714,16 @@ async function main() {
     await publisher.cdp.evalScript(`(() => {
       window.__t02PublisherTokenRefreshCalls = 0;
       client.autoReconnect = true;
+      window.__t02PublisherRefreshContext = null;
+      window.__t02PublisherRefreshResponse = null;
       client.tokenProvider = async context => {
         window.__t02PublisherTokenRefreshCalls++;
+        window.__t02PublisherRefreshContext = {
+          room: context.room,
+          subject: context.subject,
+          role: context.role,
+          reason: context.reason
+        };
         const response = await fetch('/browser-token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -3725,16 +3733,44 @@ async function main() {
             role: context.role
           })
         });
-        if (!response.ok) throw new Error('browser token refresh failed');
-        return (await response.json()).token;
+        let payload = null;
+        try { payload = await response.json(); } catch (_) {}
+        window.__t02PublisherRefreshResponse = {
+          status: response.status,
+          ok: response.ok,
+          claims: payload && payload.token ? window.inspectHamiToken(payload.token) : null,
+          error: payload && typeof payload.error === 'string' ? payload.error : null
+        };
+        if (!response.ok || typeof payload?.token !== 'string') {
+          throw new Error('browser token refresh failed: HTTP ' + response.status);
+        }
+        return payload.token;
       };
       window.__t02PublisherPCBeforeExpiry = client.publishPC;
-      return true;
+      window.__t02PublisherPreExpiryState = {
+        providerType: typeof client.tokenProvider,
+        providerIsFunction: typeof client.tokenProvider === 'function',
+        publisherID: client.publisherID,
+        room: client.room,
+        autoReconnect: client.autoReconnect,
+        state: client.getState(),
+        active: client._publisherActive,
+        tokenClaims: window.inspectHamiToken(client.token)
+      };
+      return window.__t02PublisherPreExpiryState;
     })()`);
     await viewer.cdp.evalScript(`(() => {
       window.__t02ViewerTokenRefreshCalls = 0;
-      client.tokenProvider = async context => {
+      window.__t02ViewerRefreshContext = null;
+      window.__t02ViewerRefreshResponse = null;
+      window.__t02TokenViewerClient.tokenProvider = async context => {
         window.__t02ViewerTokenRefreshCalls++;
+        window.__t02ViewerRefreshContext = {
+          room: context.room,
+          subject: context.subject,
+          role: context.role,
+          reason: context.reason
+        };
         const response = await fetch('/browser-token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -3744,8 +3780,18 @@ async function main() {
             role: context.role
           })
         });
-        if (!response.ok) throw new Error('browser token refresh failed');
-        return (await response.json()).token;
+        let payload = null;
+        try { payload = await response.json(); } catch (_) {}
+        window.__t02ViewerRefreshResponse = {
+          status: response.status,
+          ok: response.ok,
+          claims: payload && payload.token ? window.inspectHamiToken(payload.token) : null,
+          error: payload && typeof payload.error === 'string' ? payload.error : null
+        };
+        if (!response.ok || typeof payload?.token !== 'string') {
+          throw new Error('browser token refresh failed: HTTP ' + response.status);
+        }
+        return payload.token;
       };
       window.__t02ViewerPCBeforeExpiry = window.__t02TokenViewerClient.pc;
       return true;
@@ -3766,7 +3812,28 @@ async function main() {
       'publisher to rejoin with a refreshed token',
       30000
     );
-    const viewerReattached = await waitUntil(
+    const publisherRefreshDiagnostics = await publisher.cdp.evalScript(`(() => ({
+      providerType: typeof client.tokenProvider,
+      providerIsFunction: typeof client.tokenProvider === 'function',
+      providerCalls: window.__t02PublisherTokenRefreshCalls,
+      providerContext: window.__t02PublisherRefreshContext,
+      providerResponse: window.__t02PublisherRefreshResponse,
+      preExpiryState: window.__t02PublisherPreExpiryState,
+      currentState: client.getState(),
+      currentPublisherID: client.publisherID,
+      currentRoom: client.room,
+      currentTokenClaims: window.inspectHamiToken(client.token),
+      peer: client.publishPC ? {
+        connectionState: client.publishPC.connectionState,
+        iceConnectionState: client.publishPC.iceConnectionState
+      } : null
+    }))()`);
+    recordTelemetry('token-refresh-diagnostic', {
+      type: 'publisher',
+      publisherRejoined,
+      ...publisherRefreshDiagnostics
+    });
+    const viewerReattached = await waitUntil(`
       async () => viewer.cdp.evalScript(`(() => {
         const subClient = members.get('t02-token-publisher')?.subClients?.[0];
         if (!subClient?.pc || subClient.pc === window.__t02ViewerPCBeforeExpiry ||
@@ -3824,6 +3891,7 @@ async function main() {
       viewerReattached,
       publisherTokenRefreshed,
       viewerTokenRefreshed,
+      publisherRefreshDiagnostics,
       publisherIdentityPreserved,
       viewerIdentityPreserved,
       refreshedEndpoints,
