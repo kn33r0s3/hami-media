@@ -13,6 +13,10 @@ new Script(scripts[0][1], { filename: 'app/src/main/assets/index.html' });
 if (!html.includes('HamiClient') || !html.includes('subscribeTracks')) {
   throw new Error('The app page is missing the HamiClient publish/subscribe integration.');
 }
+if (!html.includes('aspect-ratio:9/16') || !html.includes('width: {ideal: 720}') ||
+    !html.includes('height: {ideal: 1280}')) {
+  throw new Error('Hami Live must preserve its portrait 9:16 capture and viewing layout.');
+}
 if (/new\s+RTCPeerConnection\s*\(/.test(html)) {
   throw new Error('The app must not create its own WebRTC PeerConnection.');
 }

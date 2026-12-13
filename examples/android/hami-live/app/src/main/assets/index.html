@@ -25,7 +25,7 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
 .reveal{position:absolute;right:7px;top:7px;min-height:34px;padding:4px 9px;border:0;border-radius:8px;background:#1b2b48;color:#b8c8e6;font-size:10px;font-weight:750}
 .tokenbox{margin-top:15px;padding:13px;border:1px solid #2d4164;border-radius:14px;background:rgba(8,17,31,.58)}.tokenbox .field{margin-top:8px}.authnote{margin-top:9px;padding:10px 11px;border-radius:11px;background:#172743;color:#b9c9e5;font-size:11px}
 .rolegrid{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:16px}.button{border:1px solid #3a4f77;border-radius:12px;min-height:48px;padding:11px 13px;color:#edf2ff;background:#243653;font-size:12px;font-weight:800;letter-spacing:.02em}.button.primary{border-color:transparent;color:#081226;background:linear-gradient(135deg,#95adff,#6e8bf3)}.button.live{border-color:transparent;color:#fff;background:linear-gradient(135deg,#fb7188,#e64e6e)}.button.outline{background:transparent;color:#cbd8ef}.button.small{min-height:37px;padding:7px 11px;font-size:11px}.button.full{width:100%;margin-top:13px}.button:active{transform:translateY(1px)}
-.video{display:block;width:100%;aspect-ratio:16/9;max-height:56vh;object-fit:cover;border-radius:15px;background:#030711;border:1px solid #293a58}.video.remote{max-height:62vh}.videowrap{position:relative}
+.video{display:block;height:min(72vh,760px);width:auto;max-width:100%;aspect-ratio:9/16;object-fit:contain;margin:0 auto;border-radius:15px;background:#030711;border:1px solid #293a58}.video.remote{height:min(74vh,780px)}.videowrap{position:relative;display:flex;justify-content:center}
 .livebadge{position:absolute;left:12px;top:12px;display:flex;align-items:center;gap:6px;padding:5px 9px;border-radius:8px;background:rgba(225,65,94,.92);color:white;font-size:9px;font-weight:900;letter-spacing:.12em}.livebadge:before{content:"";width:6px;height:6px;border-radius:50%;background:#fff}
 .videohint{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;color:var(--muted);font-size:11px}.controlgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:13px}
 .memberlist{display:flex;flex-direction:column;gap:8px;margin-top:12px}.member{display:flex;align-items:center;gap:11px;padding:11px;border:1px solid #304362;border-radius:13px;background:#0b1628;min-width:0}
@@ -263,7 +263,7 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
       setStatus('Requesting camera and microphone…', 'info', 'PERMISSIONS');
       localStream = await navigator.mediaDevices.getUserMedia({
         audio: true,
-        video: {facingMode: 'user', width: {ideal: 1280}, height: {ideal: 720}, frameRate: {ideal: 30}}
+        video: {facingMode: 'user', width: {ideal: 720}, height: {ideal: 1280}, aspectRatio: {ideal: 9 / 16}, frameRate: {ideal: 30}}
       });
       $('localVideo').srcObject = localStream;
       client = new HamiClient(clientOptions(currentToken, 'publish', {

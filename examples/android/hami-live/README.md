@@ -1,6 +1,6 @@
 # Hami Live — Android client of Hami Media
 
-Hami Live is an Android application shell around the repository's existing **Hami Media browser SDK package**. It is not another media server, WebRTC stack, signaling implementation, or SFU.
+Hami Live is an Android application shell around the repository's existing **Hami Media browser SDK package**. It is not another media server, WebRTC stack, signaling implementation, or SFU. The interface is portrait-first (9:16) for vertical live video.
 
 ## Package boundary
 
