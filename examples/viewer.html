@@ -224,6 +224,9 @@ async function subscribeToMember(pubId, videoEl) {
       serverUrl: window.parseHamiServerURI($('server').value),
       token: roomClient.token,
       room: $('room').value,
+      // Each publisher subscription is its own HamiClient media session.
+      // Enable the package's bounded reconnect on that actual subscriber.
+      autoReconnect: true,
       viewerID: $('viewer-id').value,
       subscriberID: `${$('viewer-id').value}-${pubId}`,
       viewerLeavePath: '/viewer/leave',

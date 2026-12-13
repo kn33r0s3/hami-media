@@ -3793,8 +3793,21 @@ async function main() {
         }
         return payload.token;
       };
+      window.__t02ViewerPreExpiryState = {
+        providerType: typeof window.__t02TokenViewerClient.tokenProvider,
+        providerIsFunction: typeof window.__t02TokenViewerClient.tokenProvider === 'function',
+        autoReconnect: window.__t02TokenViewerClient.autoReconnect,
+        viewerID: window.__t02TokenViewerClient.viewerID,
+        subscriberID: window.__t02TokenViewerClient.subscriberID,
+        room: window.__t02TokenViewerClient.room,
+        active: window.__t02TokenViewerClient._viewerActive,
+        tokenClaims: window.inspectHamiToken(window.__t02TokenViewerClient.token)
+      };
+      if (!window.__t02ViewerPreExpiryState.autoReconnect) {
+        throw new Error('viewer subscriber must enable HamiClient autoReconnect');
+      }
       window.__t02ViewerPCBeforeExpiry = window.__t02TokenViewerClient.pc;
-      return true;
+      return window.__t02ViewerPreExpiryState;
     })()`);
 
     await new Promise(resolve => setTimeout(resolve, 2500));
@@ -3844,6 +3857,33 @@ async function main() {
       'viewer to reattach with a refreshed token',
       30000
     );
+    const viewerRefreshDiagnostics = await viewer.cdp.evalScript(`(() => {
+      const subClient = window.__t02TokenViewerClient ||
+        members.get('t02-token-publisher')?.subClients?.[0];
+      return {
+        preExpiryState: window.__t02ViewerPreExpiryState,
+        providerType: typeof subClient?.tokenProvider,
+        providerIsFunction: typeof subClient?.tokenProvider === 'function',
+        providerCalls: window.__t02ViewerTokenRefreshCalls,
+        providerContext: window.__t02ViewerRefreshContext,
+        providerResponse: window.__t02ViewerRefreshResponse,
+        viewerID: subClient?.viewerID,
+        subscriberID: subClient?.subscriberID,
+        room: subClient?.room,
+        state: subClient?.getState(),
+        active: subClient?._viewerActive,
+        tokenClaims: window.inspectHamiToken(subClient?.token),
+        peer: subClient?.pc ? {
+          connectionState: subClient.pc.connectionState,
+          iceConnectionState: subClient.pc.iceConnectionState
+        } : null
+      };
+    })()`);
+    recordTelemetry('token-refresh-diagnostic', {
+      type: 'viewer',
+      viewerReattached,
+      ...viewerRefreshDiagnostics
+    });
     const publisherTokenRefreshed = publisherRejoined &&
       await publisher.cdp.evalScript(`client.token !== ${JSON.stringify(initialPublisherToken)} &&
         window.__t02PublisherTokenRefreshCalls > 0`);
@@ -3892,6 +3932,7 @@ async function main() {
       publisherTokenRefreshed,
       viewerTokenRefreshed,
       publisherRefreshDiagnostics,
+      viewerRefreshDiagnostics,
       publisherIdentityPreserved,
       viewerIdentityPreserved,
       refreshedEndpoints,
