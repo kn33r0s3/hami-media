@@ -157,3 +157,5 @@ or the remote-network gate. Details are in `docs/session-log.md`.
 ## Important reading boundary
 
 The atlas is a source-pinned architecture and inventory, not a guarantee that every prototype is production-wired or that Hami has beaten LiveKit. The exact source at the pinned commit remains authoritative for statement-level behavior. No runtime code, tests, configuration, or benchmark protocol is modified by these documentation chapters.
+
+**Incremental Hami Live app note (13 December 2026):** Chapter 11 now inventories `examples/android/hami-live` as an Android WebView consumer of the root `hami-media-client` npm package. The generated SDK bundle is an APK build output; the app does not copy the SDK, embed the Hami Go server, or implement a second WebRTC stack. The Android debug APK build passed on main commit `8181e7b61a0e9e14988df078b86e6cd5d9c466a3`; a physical-device/second-network media run is still required before calling the app streaming-validated.
