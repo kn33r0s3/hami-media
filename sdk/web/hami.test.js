@@ -684,6 +684,66 @@ test('persistent disconnection triggers publisher recovery after the grace timer
   await client.leave();
 });
 
+test('aggregate disconnection waits for grace while ICE remains connected', async () => {
+  const { client, peers } = newClient({ autoReconnect: true });
+  const timers = new Map();
+  let nextTimerID = 0;
+  client._setTimer = (callback, delayMs) => {
+    const id = ++nextTimerID;
+    timers.set(id, { callback, delayMs });
+    return id;
+  };
+  client._clearTimer = id => timers.delete(id);
+
+  await client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+  const peer = client.publishPC;
+  peer.setICEState('connected');
+  peer.setConnectionState('connected');
+  peer.setConnectionState('disconnected');
+
+  assert.equal(timers.size, 1, 'aggregate disconnection must start the grace timer');
+  assert.equal(Array.from(timers.values())[0].delayMs, 16000);
+
+  // ICE recovery alone must not cancel grace while the aggregate peer state
+  // remains disconnected.
+  peer.setICEState('connected');
+  assert.equal(timers.size, 1);
+  peer.setConnectionState('connected');
+  assert.equal(timers.size, 0, 'both peer state machines must recover to cancel grace');
+  assert.equal(peers.length, 1);
+  await client.leave();
+});
+
+test('persistent aggregate disconnection reconnects publisher after grace with connected ICE', async () => {
+  const { client, peers, posts } = newClient({ autoReconnect: true });
+  const timers = new Map();
+  let nextTimerID = 0;
+  client._setTimer = (callback, delayMs) => {
+    const id = ++nextTimerID;
+    timers.set(id, { callback, delayMs });
+    return id;
+  };
+  client._clearTimer = id => timers.delete(id);
+  client._reconnectDelay = async () => {};
+
+  await client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+  const firstPeer = client.publishPC;
+  firstPeer.setICEState('connected');
+  firstPeer.setConnectionState('connected');
+  firstPeer.setConnectionState('disconnected');
+  const disconnectTimer = Array.from(timers.values())[0];
+
+  assert.ok(disconnectTimer, 'aggregate disconnection must schedule recovery');
+  assert.equal(disconnectTimer.delayMs, 16000);
+  disconnectTimer.callback();
+  await client._publisherReconnectPromise;
+
+  assert.equal(peers.length, 2);
+  assert.notEqual(client.publishPC, firstPeer);
+  assert.equal(client.publisherID, 'publisher-1');
+  assert.equal(posts.filter(call => call.path === '/publisher').length, 2);
+  await client.leave();
+});
 test('explicit leave suppresses automatic reconnect after peer closure', async () => {
   const { client, peers } = newClient({ autoReconnect: true });
   client._reconnectDelay = async () => {};
