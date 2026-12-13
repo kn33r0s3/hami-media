@@ -363,7 +363,7 @@
     "srtp_replay_disable.go": "2d3d22abe00d743f66ed2a4e236cbedd10302d0f5d0896ef856440fc47f472c7",
     "stallgate.go": "1f3be4b1fbe9df07812bc60f20cabb5ceb520ecadfeb71edba237e966b297e3e",
     "stallgate_test.go": "955e900b43d306b36ce59e61fee7a620c9b01e10fb5c00dd5b080490b918d2d4",
-    "test/browser_e2e.mjs": "a2a2eacdd029f37df4665e1a4fdd70cdfa603a4e4e5afe0708b059faa02dd560",
+    "test/browser_e2e.mjs": "7998470583124811b1cd9149e1b1cd6f4ba0e4dc64e88af994b91b30f8284bac",
     "test/encoded_payload_passthrough_results.txt": "1192306dd753b283a0c161de03f33d957caed305f8c439c25fdd56a9c4bbc13a",
     "test/get_default_offer_sdp.mjs": "40e7f8f28a36fe71dcfcac04549b34f7e87f0618bf00bbbc8aa54b9348c27078",
     "test/get_offer_sdp.mjs": "0753eaeabd14bfd3de45791f35f578e2eba49b464391b0be3abd266bba97eb37",

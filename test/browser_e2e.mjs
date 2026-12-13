@@ -3833,7 +3833,7 @@ async function main() {
       publisherRejoined,
       ...publisherRefreshDiagnostics
     });
-    const viewerReattached = await waitUntil(`
+    const viewerReattached = await waitUntil(
       async () => viewer.cdp.evalScript(`(() => {
         const subClient = members.get('t02-token-publisher')?.subClients?.[0];
         if (!subClient?.pc || subClient.pc === window.__t02ViewerPCBeforeExpiry ||
