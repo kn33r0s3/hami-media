@@ -52,7 +52,7 @@
     "deploy/hami-media.service": "47b2483e243e663c287109c3108c93222d733f33c9256d0bcdfe9c118987551c",
     "deploy/hami-media.socket": "1f361510d4c41e518b7c0411a1141e3ec6e16fb2c3587bd41402e39958a5e573",
     "deploy/launch/main.go": "0e3a0dfda2046cc8fa2c8f66dfa377335606c49547229e0640631724e36bd2b9",
-    "deploy/serve.env.example": "cee6e8b396b054096e95b44236ba29dfea2d35f7226b128b34b076ac02819990",
+    "deploy/serve.env.example": "e475a42fb2a0c9dff5fb24bb0523609bc3cbefa6b31b5f94d8281145d0388565",
     "determinism_test.go": "4998de394e961b85917c5b6938b0accfaee251e8f6ae5016e8c5a9a3e525edd3",
     "direct_media_test.go": "98ec9d3731b1e091d289f86940c60aacd394975ee8c3a1de7f7dc645f50e03f0",
     "docs/MASTER-TRACK.md": "134a0591108ab04a3097c70a81d983317eb98cfcff6b943740013e5c431f5060",
