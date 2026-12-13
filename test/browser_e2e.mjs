@@ -1497,6 +1497,21 @@ async function main() {
   };
   const serverReady = await waitForServerReady();
   if (!serverReady) throw new Error('serve mode did not become ready on loopback');
+  // Chrome 136+ requires a non-default profile for remote debugging.
+  // Keep each test run isolated and remove the profile after Chrome exits.
+  const chromeUserDataDirectory = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'hami-chrome-profile-')
+  );
+  const removeChromeUserDataDirectory = () => {
+    try {
+      fs.rmSync(chromeUserDataDirectory, { recursive: true, force: true });
+    } catch (error) {
+      recordTelemetry('browser-process', {
+        type: 'profile-cleanup-error',
+        message: scrubDiagnosticText(error && error.message || error)
+      });
+    }
+  };
   // 3. Launch Chrome with CDP
   const chromeProc = spawnTracked(chromePath, [
     '--headless=new',
@@ -1507,6 +1522,7 @@ async function main() {
     '--disable-backgrounding-occluded-windows',
     '--use-fake-device-for-media-stream',
     '--use-fake-ui-for-media-stream',
+    `--user-data-dir=${chromeUserDataDirectory}`,
     '--remote-debugging-address=127.0.0.1',
     `--remote-debugging-port=${CDP_PORT}`,
     'about:blank'
@@ -1514,11 +1530,13 @@ async function main() {
   chromeProc.once('close', (code, signal) => {
     cdpBrowserDiagnostics.exitCode = code;
     cdpBrowserDiagnostics.exitSignal = signal;
+    removeChromeUserDataDirectory();
     recordTelemetry('browser-process', { type: 'closed', exitCode: code, exitSignal: signal });
     console.error(`[CDP] Chrome process closed: exitCode=${code ?? 'null'} signal=${signal ?? 'none'}`);
   });
   chromeProc.once('error', error => {
     cdpBrowserDiagnostics.error = error.message;
+    removeChromeUserDataDirectory();
     recordTelemetry('browser-process', { type: 'error', message: scrubDiagnosticText(error.message) });
     console.error(`[CDP] Chrome process error: ${error.message}`);
   });
@@ -1535,7 +1553,14 @@ async function main() {
     } catch {}
     await new Promise(r => setTimeout(r, 100));
   }
-  if (!cdpReady) throw new Error('Chromium CDP endpoint did not become ready');
+  if (!cdpReady) {
+    throw new Error(
+      'Chromium CDP endpoint did not become ready (exitCode=' +
+      String(cdpBrowserDiagnostics.exitCode) + ', exitSignal=' +
+      String(cdpBrowserDiagnostics.exitSignal) + ', processError=' +
+      String(cdpBrowserDiagnostics.error) + ')'
+    );
+  }
 
   async function cdpFetch(endpoint, method = 'GET', body = null) {
     const res = await fetch(`http://127.0.0.1:${CDP_PORT}${endpoint}`, {
