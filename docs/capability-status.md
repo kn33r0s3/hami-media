@@ -1,19 +1,10 @@
 # Hami Media capability status
 
-**Reviewed:** 9 December 2026
-**Reviewed code commit:** `ead1aa9536abf7e0508b30c9c55704ec53a2ccea` (based on `c0cb0b91160676894d4459c2f3c60a2b0f9f7bab`).
-**Exact-head CI:** [run 48158911440](https://github.com/kn33r0s3/hami-media/actions/runs/48158911440) completed successfully for the reviewed code commit. The previously recorded [run 47557097787](https://github.com/kn33r0s3/hami-media/actions/runs/47557097787) covered `5c6282ec15f74003d35832cfc9bd0730e92116a1` and is historical.
+**Reviewed:** 13 December 2026
+**Reviewed code commit:** `4207559bdf27683a65ec5286beac52169e9799f0`.
+**Exact-head CI:** [run 49105699772](https://github.com/kn33r0s3/hami-media/actions/runs/49105699772) completed successfully for this commit. It passed standard check, loopback integration, and four headless-Chrome browser-recovery scenarios.
 
-Local validation on an Apple M5 / macOS arm64 host with Go 1.27.4 passed
-`go vet ./...`, full Go tests, full Go race tests, production `go build`,
-46 browser SDK tests, and source-manifest checks. Browser E2E stopped at
-preflight because the configured Chrome executable was missing; no browser
-scenarios ran. No VM, remote-network, external load-generator, 5,000-viewer,
-or matched LiveKit run was performed. The latest focused run measured 5,000
-empty room identities with zero runtime creations and a 733,456-byte post-GC
-heap delta (~146.7 bytes/identity); a 100-router check measured 1/3 us p50/p95
-creation latency, 159,456-byte post-GC heap delta, and 0 ms cleanup. The owner
-approved a one-time sync exception without a fresh VM run; see [stop rules](./stop-rules.md).
+The earlier Apple M5 / macOS arm64 measurements below remain historical and were not repeated for this review. At the reviewed main commit, GitHub Actions on Ubuntu 26.04.1 / Go 1.26.11 passed the browser SDK suite (73/73), full Go tests, full Go race tests, five 10-second fuzz targets, source-manifest checks, atlas coverage, and leak scan. The dedicated headless-Chrome job passed token refresh, full `serve` restart, UDP interruption, and aggregate terminal-failure recovery using synthetic media through production browser-serving handlers. Viewer decoded video in the recovery scenarios was 320x180. No VM, remote-network, external load-generator, 5,000-viewer, or matched LiveKit run was performed. The prior M5 run measured 5,000 empty room identities with zero runtime creations and a 733,456-byte post-GC heap delta (~146.7 bytes/identity); a 100-router check measured 1/3 us p50/p95 creation latency, 159,456-byte post-GC heap delta, and 0 ms cleanup. The owner approved a one-time sync exception without a fresh VM run; see [stop rules](./stop-rules.md).
 
 This matrix separates code presence from evidence maturity. A component may be implemented and unit-tested without being a working, remotely reachable or production-ready service.
 
@@ -42,7 +33,7 @@ This matrix separates code presence from evidence maturity. A component may be i
 | STUN configuration | PARTIAL | TESTED_LOCAL / NOT TESTED_REMOTE | Browser applications may supply STUN URLs through `HamiClient.rtcConfiguration`; no Hami-managed STUN service or production STUN URL is wired. Candidate classification/request construction is tested, but no public srflx candidate or remote STUN path is verified. |
 | Public ICE configuration | IMPLEMENTED | TESTED_LOCAL / NOT TESTED_REMOTE | Address and bounded UDP range are production-wired; a local Pion gather now verifies the advertised host candidate and port range. Remote reachability is unverified. |
 | TLS termination / hardened public edge | NOT IMPLEMENTED in the media server | BLOCKED / external boundary required | Place signaling behind a separately configured HTTPS reverse proxy. Production deployment is not established. |
-| Browser client | IMPLEMENTED (experimental) | TESTED_LOCAL / partial; remote gate BLOCKED | Focused SDK tests and real-Chromium runs cover opt-in bounded publisher/viewer rejoin, room-event reconnect and membership rehydration, old-endpoint release, identity preservation, decoded-frame recovery, endpoint counts, explicit leave after user-space UDP impairment, application-supplied token refresh, and full `serve` process restart. In addition to prior same-host Codespaces/Linux evidence, one macOS Chrome for Testing 156.0.8078.4 run each passed for terminal/disconnected-grace recovery, server restart, and UDP interruption; browser-reported recovered video was 320x180. This is local loopback validation, not 720p or remote-network proof. The second-device/separate-network gate is blocked by missing devices, independent networks, public HTTPS/ICE/TURN infrastructure, and owner approval for real-phone/mobile-data field testing. A full browser matrix is also not established. It is not a production-certified SDK. |
+| Browser client | IMPLEMENTED (experimental) | TESTED_LOCAL / partial; remote gate BLOCKED | Exact-main CI #320 passed 73/73 SDK tests and four headless-Chrome production-path scenarios: publisher/viewer token refresh, `serve` restart, UDP interruption (8-second recovery plus 18-second publisher replacement), and aggregate terminal-failure recovery. A new HamiClient regression fix keeps the 16-second reconnect grace active while either ICE or aggregate PeerConnection state is disconnected, and cancels only after both recover. Same-host synthetic-media viewer decode was 320x180. Terminal recovery was triggered by aggregate `connectionState=failed`; native `iceConnectionState=failed` was not observed. This is local loopback validation, not remote-network proof, 720p, mobile-device support, or a production-certified SDK. The second-device/separate-network gate remains NOT TESTED/BLOCKED; owner approval 7.9 for real-phone/mobile-data field testing is still absent. A full browser/device matrix is not established. |
 | Native iOS / Android / Flutter / React Native SDKs | NOT_IMPLEMENTED | NOT_IMPLEMENTED | No platform SDKs. |
 | Simulcast / RID selection | IMPLEMENTED (experimental) | TESTED_LOCAL | REMB-based H.264 path has deterministic tests; browser decode continuity and TWCC adaptation are not verified. |
 | WHIP handler | IMPLEMENTED (prototype) | TESTED_LOCAL handshake only | SDP handler exists, but it is not wired into the room router; no end-to-end WHIP media ingest. |
