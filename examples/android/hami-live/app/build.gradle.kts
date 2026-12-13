@@ -45,7 +45,9 @@ android {
         versionName = "0.3.0"
     }
 
-    sourceSets.getByName("main").assets.srcDir(generatedHamiAssets)
+    // The package bundle is generated before preBuild; register the concrete directory
+    // because AGP 9.5 no longer accepts Provider<Directory> in SourceSet.srcDir().
+    sourceSets.getByName("main").assets.srcDir(generatedHamiAssets.get().asFile)
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

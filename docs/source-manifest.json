@@ -1,5 +1,4 @@
 {
-  "schema": "hami-media-source-manifest/v1",
   "files": {
     ".devcontainer/devcontainer.json": "61e9d418d100ed6bdd12612146d62335d3a625712b4b14f821b0bf8e1a3c58bb",
     ".githooks/pre-commit": "64b152b8d6a0f500d11b60fee8492181eb807ec440a9d4891affe0279296773a",
@@ -191,7 +190,7 @@
     "examples/android/hami-live/.gitignore": "640a958e2236ce90d42a46cfd9d4bd2ac9bdd0503228901ad85e9bf20dd195ed",
     "examples/android/hami-live/README.md": "720fe17fe58480c19a0186f16d5dc0f70ebc601fde873985a9d4ff3314703215",
     "examples/android/hami-live/TASK-ANCHOR.md": "16b2b016705900677a594424c6def04337cb7c993d832eaf4c35ebc5b1955e53",
-    "examples/android/hami-live/app/build.gradle.kts": "43496ee5cf443b04198142233877ddda138dd000dc5aaa40e00de3d6a0b7786e",
+    "examples/android/hami-live/app/build.gradle.kts": "55fcf3a82ff2ef0b12219136d74565a37f8e5bae6763cdfd46a5da05f2e5814e",
     "examples/android/hami-live/app/src/main/AndroidManifest.xml": "d7c8fc74f5b5e9b95d67cda121a0487cef3d4fec7f40f63843c0dc3bd043fd7f",
     "examples/android/hami-live/app/src/main/assets/index.html": "86da3638c106c5388648f2a47e8864fa09bd5d32be9cdd9ae3fe627b8d975705",
     "examples/android/hami-live/app/src/main/java/org/hamisystems/hamilive/MainActivity.java": "724f4eb07e9cd9139c97eb9a001fd156c8f47e89019e0f683dfa54d41f259efb",
@@ -388,5 +387,6 @@
     "turn_test.go": "dd9e05e71d0e3a531e804443332262817ccd902c5821729db87c58f72176b98c",
     "udp_impairment_test.go": "e7db8a1d06a3ffe970cd21f951d03a50aa6c9432e5eb05205ec5357de992aef1",
     "whip_prototype_test.go": "5a27708390c6271ca4f7458dec58400858c0f760e52714f3b4cc9cdfa0d88c61"
-  }
+  },
+  "schema": "hami-media-source-manifest/v1"
 }
