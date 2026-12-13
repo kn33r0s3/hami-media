@@ -851,6 +851,84 @@ func waitForServeLifecycleCondition(t *testing.T, condition func() bool) {
 	t.Fatal("timed out waiting for browser media endpoint cleanup")
 }
 
+func TestServePeerLifecycleConnectTimeoutCleansUnestablishedPeer(t *testing.T) {
+	api := webrtc.NewAPI()
+	peer, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("create peer: %v", err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+
+	cleanupCalls := make(chan struct{}, 2)
+	watchServePeerLifecycleWithTimeout(peer, 25*time.Millisecond, 25*time.Millisecond, func() {
+		cleanupCalls <- struct{}{}
+	})
+
+	select {
+	case <-cleanupCalls:
+	case <-time.After(time.Second):
+		t.Fatal("unestablished peer was not cleaned after its connection deadline")
+	}
+
+	_ = peer.Close()
+	select {
+	case <-cleanupCalls:
+		t.Fatal("peer lifecycle invoked cleanup more than once")
+	case <-time.After(40 * time.Millisecond):
+	}
+}
+
+func TestServePublisherConnectTimeoutReleasesPublisherAndRoomPresence(t *testing.T) {
+	api := webrtc.NewAPI()
+	router, err := newSFURouter(api)
+	if err != nil {
+		t.Fatalf("create router: %v", err)
+	}
+	t.Cleanup(func() { _ = router.close() })
+
+	peer, err := router.registerPublisher(api, "publisher-timeout")
+	if err != nil {
+		t.Fatalf("register publisher peer: %v", err)
+	}
+	admission := &sfuProcessAdmission{maxPublishers: 1}
+	if !admission.reservePublisher() {
+		t.Fatal("could not reserve publisher admission")
+	}
+	server := &m7hRemoteSFUServer{
+		router:    router,
+		admission: admission,
+		publishers: map[string]m7hRemotePublisherState{
+			"publisher-timeout": {peer: peer},
+		},
+		viewers: make(map[string]viewerEndpoint),
+	}
+	state := newServeState()
+	state.openRoom("room-timeout")
+	state.addMember(&serveMember{ID: "publisher-timeout", Room: "room-timeout"})
+
+	watchServePeerLifecycleWithTimeout(peer, 25*time.Millisecond, 25*time.Millisecond, func() {
+		cleanupServePublisherPeer(server, state, "room-timeout", "publisher-timeout", peer)
+	})
+	waitForServeLifecycleCondition(t, func() bool {
+		server.mu.RLock()
+		_, registered := server.publishers["publisher-timeout"]
+		server.mu.RUnlock()
+		router.mu.RLock()
+		_, routed := router.publishers["publisher-timeout"]
+		router.mu.RUnlock()
+		publishers, _ := admission.counts()
+		return !registered && !routed && publishers == 0 && len(state.listMembers("room-timeout")) == 0
+	})
+
+	if !admission.reservePublisher() {
+		t.Fatal("publisher admission slot was not released after connection timeout")
+	}
+	defer admission.releasePublisher()
+	if _, err := router.registerPublisher(api, "publisher-timeout"); err != nil {
+		t.Fatalf("same publisher ID could not register after timeout cleanup: %v", err)
+	}
+}
+
 func TestServePublisherPeerCloseReleasesPublisherAndRoomPresence(t *testing.T) {
 	api := webrtc.NewAPI()
 	router, err := newSFURouter(api)

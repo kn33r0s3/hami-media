@@ -13,6 +13,16 @@ new Script(scripts[0][1], { filename: 'app/src/main/assets/index.html' });
 if (!html.includes('HamiClient') || !html.includes('subscribeTracks')) {
   throw new Error('The app page is missing the HamiClient publish/subscribe integration.');
 }
+if (!html.includes('memberRefreshTimer = window.setInterval') ||
+    !html.includes('watchButton.disabled = !hasVideoTrack') ||
+    !html.includes("'WAITING FOR MEDIA'")) {
+  throw new Error('The viewer must wait for real publisher video tracks and refresh room media readiness.');
+}
+if (!html.includes('mediaSessionGeneration') ||
+    !html.includes("'PUBLISH FAILED' : 'VIEWER FAILED'") ||
+    !html.includes('void cleanup(false).then')) {
+  throw new Error('Terminal ICE failure must release the failed media session and return the user to setup.');
+}
 if (!html.includes('aspect-ratio:9/16') || !html.includes('width: {ideal: 720}') ||
     !html.includes('height: {ideal: 1280}')) {
   throw new Error('Hami Live must preserve its portrait 9:16 capture and viewing layout.');

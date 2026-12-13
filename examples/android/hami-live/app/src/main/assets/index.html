@@ -132,6 +132,8 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
   let currentMode = 'idle';
   let busy = false;
   let refreshingMembers = false;
+  let memberRefreshTimer = null;
+  let mediaSessionGeneration = 0;
   let chatMessages = 0;
   const hasAppAuth = Boolean(cfg && cfg.tokenIssuerUrl && cfg.appSessionToken);
 
@@ -194,19 +196,37 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
     return token;
   }
   function clientOptions(token, role, extra) {
+    const sessionGeneration = mediaSessionGeneration;
     const options = {
       serverUrl: cfg.serverUrl, token: token, room: cfg.room, displayName: cfg.displayName,
       autoReconnect: true,
       onConnectionState: (state) => {
+        if (sessionGeneration !== mediaSessionGeneration) return;
         if (state === 'connected' || state === 'completed') {
           setStatus(currentMode === 'publish' ? 'Your media connection is live.' : 'Viewer media connection is active.', 'good', 'CONNECTED');
         } else if (state === 'disconnected') {
           setStatus('Media connection interrupted. HamiClient is managing recovery.', 'warn', 'RECOVERING');
         } else if (state === 'failed') {
-          setStatus('Media connection failed. Check ICE routing and TURN configuration.', 'bad', 'FAILED');
+          const failedMode = currentMode;
+          const failureStatus = failedMode === 'publish'
+            ? 'Hami could not reach the SFU over ICE. No media is being broadcast. Check the public ICE address and UDP/TURN route.'
+            : 'Hami could not reach the SFU over ICE. No room media was received. Check the public ICE address and UDP/TURN route.';
+          const failureLabel = failedMode === 'publish' ? 'PUBLISH FAILED' : 'VIEWER FAILED';
+          setStatus(failureStatus, 'bad', failureLabel);
+          if (failedMode === 'publish' || failedMode === 'watch') {
+            window.setTimeout(() => {
+              if (sessionGeneration !== mediaSessionGeneration || currentMode !== failedMode) return;
+              void cleanup(false).then(() => {
+                if (mediaSessionGeneration !== sessionGeneration + 1 || currentMode !== 'idle') return;
+                setStatus(failureStatus, 'bad', failureLabel);
+              });
+            }, 0);
+          }
         }
       },
-      onError: (error) => setStatus('Hami: ' + safeError(error), 'bad', 'ERROR'),
+      onError: (error) => {
+        if (sessionGeneration === mediaSessionGeneration) setStatus('Hami: ' + safeError(error), 'bad', 'ERROR');
+      },
       onChat: (message) => appendChat(message.from || 'room', message.text || ''),
       onMemberJoined: () => { if (currentMode === 'watch') refreshMembers(); },
       onMemberLeft: () => { if (currentMode === 'watch') refreshMembers(); }
@@ -215,6 +235,11 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
     return Object.assign(options, extra || {});
   }
   async function cleanup(clearAuth) {
+    mediaSessionGeneration++;
+    if (memberRefreshTimer !== null) {
+      window.clearInterval(memberRefreshTimer);
+      memberRefreshTimer = null;
+    }
     const clients = [subscriber, client].filter(Boolean);
     subscriber = null;
     client = null;
@@ -273,7 +298,7 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
       await client.publish(localStream);
       client.connectEvents(cfg.room);
       hide('setup'); show('publish'); show('chat');
-      setStatus('Publisher registered with Hami. Waiting for media connection…', 'good', 'PUBLISHER READY');
+      setStatus('Publisher registered with Hami. Waiting for media connection…', 'warn', 'PUBLISHER CONNECTING');
       tokenInput.value = '';
     } catch (error) {
       const message = safeError(error);
@@ -294,6 +319,11 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
       hide('setup'); show('watch'); show('chat');
       tokenInput.value = '';
       await refreshMembers();
+      if (memberRefreshTimer === null) {
+        memberRefreshTimer = window.setInterval(() => {
+          if (currentMode === 'watch') void refreshMembers();
+        }, 1500);
+      }
     } catch (error) {
       const message = safeError(error);
       await cleanup(false);
@@ -311,11 +341,13 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
       if (!members.length) {
         const empty = document.createElement('div');
         empty.className = 'empty';
-        empty.textContent = 'No active publishers yet. This list refreshes when room members change.';
+        empty.textContent = 'No publishers in this room yet. This list refreshes automatically.';
         list.append(empty);
         setStatus('Connected to the room. Waiting for a publisher.', 'info', 'WAITING');
         return;
       }
+      let readyPublishers = 0;
+      let waitingPublishers = 0;
       members.forEach((member) => {
         const row = document.createElement('div');
         row.className = 'member';
@@ -328,18 +360,36 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
         const name = document.createElement('strong');
         name.textContent = label;
         const sub = document.createElement('small');
-        const trackCount = Array.isArray(member.tracks) ? member.tracks.length : 0;
-        sub.textContent = trackCount + ' published track(s)';
+        const tracks = Array.isArray(member.tracks) ? member.tracks : [];
+        const trackCount = tracks.length;
+        const hasVideoTrack = tracks.some((track) => track && track.kind === 'video' && track.id);
+        const hasAudioTrack = tracks.some((track) => track && track.kind === 'audio' && track.id);
+        if (hasVideoTrack) {
+          readyPublishers++;
+          sub.textContent = trackCount + ' published track(s) · video ready';
+        } else {
+          waitingPublishers++;
+          sub.textContent = hasAudioTrack
+            ? 'Audio ready · waiting for video track'
+            : 'Connecting · waiting for audio/video tracks';
+        }
         info.append(name, sub);
         const watchButton = document.createElement('button');
         watchButton.className = 'button primary small';
         watchButton.type = 'button';
-        watchButton.textContent = 'Watch';
-        watchButton.addEventListener('click', () => subscribe(member.id));
+        watchButton.textContent = hasVideoTrack ? 'Watch' : 'Waiting for video';
+        watchButton.disabled = !hasVideoTrack;
+        watchButton.setAttribute('aria-disabled', String(!hasVideoTrack));
+        if (hasVideoTrack) watchButton.addEventListener('click', () => subscribe(member.id));
         row.append(avatar, info, watchButton);
         list.append(row);
       });
-      setStatus(members.length + ' active publisher(s) found.', 'good', 'ROOM ACTIVE');
+      if (readyPublishers > 0) {
+        const pending = waitingPublishers ? ' · ' + waitingPublishers + ' still connecting' : '';
+        setStatus(readyPublishers + ' publisher(s) ready to watch' + pending + '.', 'good', 'ROOM ACTIVE');
+      } else {
+        setStatus(members.length + ' publisher(s) joined · waiting for media tracks.', 'warn', 'WAITING FOR MEDIA');
+      }
     } catch (error) {
       setStatus('Publisher discovery failed: ' + safeError(error), 'bad', 'DISCOVERY ERROR');
     } finally { refreshingMembers = false; }
@@ -358,8 +408,14 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
       const latest = await client.getMembers(cfg.room);
       const member = (latest.members || []).find((item) => item.id === publisherID);
       if (!member) throw new Error('This publisher is no longer active.');
-      const tracks = (member.tracks || []).filter((track) => track.kind === 'audio' || track.kind === 'video');
-      if (!tracks.some((track) => track.kind === 'video')) throw new Error('The selected publisher has not registered a video track.');
+      const tracks = (member.tracks || []).filter((track) => track && track.id && (track.kind === 'audio' || track.kind === 'video'));
+      const name = member.displayName || member.name || member.id;
+      if (!tracks.some((track) => track.kind === 'video')) {
+        $('watchingName').textContent = name;
+        $('viewerLabel').textContent = 'Publisher joined; waiting for its video track. The room roster will refresh automatically.';
+        setStatus('The publisher is still establishing media. Try again when video is ready.', 'warn', 'WAITING FOR MEDIA');
+        return;
+      }
       remoteStream = new MediaStream();
       subscriber = new HamiClient(clientOptions(currentToken, 'subscribe', {
         viewerID: cfg.participantId,
@@ -377,7 +433,6 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
       await subscriber.subscribeTracks(tracks.map((track) => ({
         publisherID: member.id, trackID: track.id, kind: track.kind
       })));
-      const name = member.displayName || member.name || member.id;
       $('watchingName').textContent = name;
       $('viewerLabel').textContent = 'Subscription requested. Waiting for decoded media…';
       setStatus('Subscribed to ' + name + '. Waiting for media…', 'good', 'SUBSCRIBED');

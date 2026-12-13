@@ -46,57 +46,92 @@ import (
 //go:embed examples sdk/web
 var browserAssets embed.FS
 
+const servePeerConnectTimeout = 30 * time.Second
 const servePeerDisconnectGrace = 15 * time.Second
 
-// watchServePeerLifecycle removes a browser media endpoint after a terminal
-// PeerConnection state. A transient Disconnected state gets a grace window;
-// Connecting/Connected cancels that timer. This prevents short network
-// transitions from tearing down a healthy session while ensuring dead peers
-// cannot hold room admission slots forever.
+// watchServePeerLifecycle removes a browser media endpoint when connection
+// establishment stalls, after a terminal PeerConnection state, or after a
+// disconnected grace window. A peer that remains New/Connecting cannot hold
+// room admission forever; Connected cancels the establishment deadline.
 func watchServePeerLifecycle(peer *webrtc.PeerConnection, cleanup func()) {
+	watchServePeerLifecycleWithTimeout(peer, servePeerConnectTimeout, servePeerDisconnectGrace, cleanup)
+}
+
+// watchServePeerLifecycleWithTimeout keeps the lifecycle policy independently
+// testable with short deadlines. Re-entering Connecting after a disconnect
+// starts a fresh establishment deadline; Connected cancels both timers.
+func watchServePeerLifecycleWithTimeout(
+	peer *webrtc.PeerConnection,
+	connectTimeout, disconnectGrace time.Duration,
+	cleanup func(),
+) {
 	if peer == nil || cleanup == nil {
 		return
 	}
 	var timerMu sync.Mutex
-	var disconnectTimer *time.Timer
+	var connectTimer, disconnectTimer *time.Timer
 	var cleanupOnce sync.Once
 	triggerCleanup := func() {
 		cleanupOnce.Do(func() {
 			go cleanup()
 		})
 	}
-	stopDisconnectTimer := func() {
-		timerMu.Lock()
-		if disconnectTimer != nil {
-			disconnectTimer.Stop()
-			disconnectTimer = nil
+	stopTimer := func(timer **time.Timer) {
+		if *timer != nil {
+			(*timer).Stop()
+			*timer = nil
 		}
-		timerMu.Unlock()
+	}
+	startConnectTimer := func() {
+		if connectTimeout <= 0 || connectTimer != nil {
+			return
+		}
+		connectTimer = time.AfterFunc(connectTimeout, func() {
+			timerMu.Lock()
+			connectTimer = nil
+			state := peer.ConnectionState()
+			timerMu.Unlock()
+			if state == webrtc.PeerConnectionStateNew || state == webrtc.PeerConnectionStateConnecting {
+				triggerCleanup()
+			}
+		})
 	}
 	handleState := func(state webrtc.PeerConnectionState) {
+		terminal := false
+		timerMu.Lock()
 		switch state {
-		case webrtc.PeerConnectionStateNew,
-			webrtc.PeerConnectionStateConnecting,
-			webrtc.PeerConnectionStateConnected:
-			stopDisconnectTimer()
+		case webrtc.PeerConnectionStateNew, webrtc.PeerConnectionStateConnecting:
+			stopTimer(&disconnectTimer)
+			startConnectTimer()
+		case webrtc.PeerConnectionStateConnected:
+			stopTimer(&connectTimer)
+			stopTimer(&disconnectTimer)
 		case webrtc.PeerConnectionStateDisconnected:
-			timerMu.Lock()
-			if disconnectTimer == nil {
-				disconnectTimer = time.AfterFunc(servePeerDisconnectGrace, func() {
-					if peer.ConnectionState() == webrtc.PeerConnectionStateDisconnected {
+			stopTimer(&connectTimer)
+			if disconnectGrace > 0 && disconnectTimer == nil {
+				disconnectTimer = time.AfterFunc(disconnectGrace, func() {
+					timerMu.Lock()
+					disconnectTimer = nil
+					stillDisconnected := peer.ConnectionState() == webrtc.PeerConnectionStateDisconnected
+					timerMu.Unlock()
+					if stillDisconnected {
 						triggerCleanup()
 					}
 				})
 			}
-			timerMu.Unlock()
 		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
-			stopDisconnectTimer()
+			stopTimer(&connectTimer)
+			stopTimer(&disconnectTimer)
+			terminal = true
+		}
+		timerMu.Unlock()
+		if terminal {
 			triggerCleanup()
 		}
 	}
 	peer.OnConnectionStateChange(handleState)
-	// Cover a terminal/disconnected transition that happened immediately
-	// before the callback was installed.
+	// Cover a state transition that happened immediately before the callback
+	// was installed, including a peer already stuck in New/Connecting.
 	handleState(peer.ConnectionState())
 }
 
@@ -653,10 +688,21 @@ func validateServeICEConfig(config serveICEConfig) error {
 }
 
 func loadServeICEConfig() (serveICEConfig, error) {
+	requirePublicICE := false
+	if value := strings.TrimSpace(os.Getenv("HAMI_SFU_REQUIRE_PUBLIC_ICE")); value != "" {
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			return serveICEConfig{}, fmt.Errorf("HAMI_SFU_REQUIRE_PUBLIC_ICE must be a boolean: %w", err)
+		}
+		requirePublicICE = parsed
+	}
 	ipText := strings.TrimSpace(os.Getenv("HAMI_SFU_ICE_PUBLIC_IP"))
 	minText := strings.TrimSpace(os.Getenv("HAMI_SFU_ICE_PORT_MIN"))
 	maxText := strings.TrimSpace(os.Getenv("HAMI_SFU_ICE_PORT_MAX"))
 	if ipText == "" && minText == "" && maxText == "" {
+		if requirePublicICE {
+			return serveICEConfig{}, errors.New("public ICE is required: set HAMI_SFU_ICE_PUBLIC_IP, HAMI_SFU_ICE_PORT_MIN, and HAMI_SFU_ICE_PORT_MAX; loopback-only ICE cannot serve remote clients")
+		}
 		return serveICEConfig{}, nil
 	}
 	if ipText == "" || minText == "" || maxText == "" {
