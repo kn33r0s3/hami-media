@@ -175,3 +175,36 @@ jobs:
             ${{ runner.temp }}/hami-t02-*-telemetry.jsonl
           if-no-files-found: warn
           retention-days: 14
+
+  # Build the Android sample which imports the root hami-media-client package.
+  # This verifies the app shell and generated WebView bundle; it is not a
+  # physical-device media acceptance test.
+  hami-live-android:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - name: install Android SDK platform
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "9.9.4"
+      - name: assemble Hami Live debug APK
+        working-directory: examples/android/hami-live
+        run: gradle --no-daemon --stacktrace assembleDebug
+      - name: upload Hami Live APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: hami-live-android-debug-${{ github.sha }}
+          path: examples/android/hami-live/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14

@@ -1,46 +1,87 @@
-# Hami Live — Android Hami-media client
+# Hami Live — Android client of Hami Media
 
-Hami Live is an Android vessel for the existing Hami-media platform, not a standalone streaming implementation. It does not ship another media server, signaling protocol, WebRTC engine, or cloned streamer/viewer page.
+Hami Live is an Android application shell around the repository's existing **Hami Media browser SDK package**. It is not another media server, WebRTC stack, signaling implementation, or SFU.
 
-## Hami-media integration
+## Package boundary
 
-The Android UI runs the repository's **actual `HamiClient` SDK**. Gradle copies `sdk/web/hami.js` from the repository root into generated app assets before packaging; there is no maintained SDK fork.
+The app's JavaScript entrypoint imports `hami-media-client` from the root npm package:
 
-The app uses the existing SDK and Go/Pion SFU for all media operations:
+```js
+import HamiClient from 'hami-media-client';
+```
 
-- Camera and microphone capture through WebView media APIs after Android runtime permission.
-- Publishing through `HamiClient.publish()` and Hami's `/publisher` path.
-- Room membership and presence through `getMembers()` and `connectEvents()`.
-- Publisher track discovery followed by `subscribeTracks()` for both audio and video through `/viewer`.
-- Existing SDK `autoReconnect`, `muteAudio()`, `muteVideo()`, `sendChat()` and `leave()` APIs.
-- Local capture tracks are stopped when leaving.
+The Android build resolves that package from the repository root using the local npm dependency `file:../../..`, then bundles the package entrypoint into generated WebView assets. It does not copy or maintain a fork of `sdk/web/hami.js`. The generated bundle lives under `app/build/` and is not committed.
 
-No LiveKit, Agora, Twilio, alternate SFU or custom WebRTC peer is included.
+All media operations use the package's `HamiClient` and the deployed Hami Media SFU:
+
+- Publisher media uses `HamiClient.publish()`.
+- Room presence and publisher discovery use `getMembers()` and `connectEvents()`.
+- Viewer subscriptions discover actual publisher audio/video track IDs and use `subscribeTracks()`.
+- Mute, chat, reconnect and session cleanup use the existing SDK methods.
+- Camera/microphone permissions are requested by Android only when a publisher starts capture. A viewer does not need capture permissions.
+
+No LiveKit, Agora, Twilio, custom RTCPeerConnection, alternate SFU, or embedded Hami server is included.
+
+## What Hami provides — and what the embedding app provides
+
+Hami Media provides the media service, WebRTC signaling/media lifecycle, room-scoped media authorization and the browser client SDK. The deployed `hami-media -mode serve` server remains a separate process; the npm browser package is not a copy of that server and is not a native Kotlin SDK.
+
+The embedding app owns account creation, sign-in, persistent user identity, application room policy and its trusted token-issuer backend. Hami Live can use either:
+1. A short-lived Hami publish/subscribe token pasted into the demo; or
+2. An existing app session token plus an app-owned HTTPS token endpoint.
+
+The optional token endpoint contract used by this sample is:
+
+```http
+POST /api/hami-token
+Authorization: Bearer <application-session-token>
+Content-Type: application/json
+
+{
+  "room": "demo",
+  "subject": "app-user-id",
+  "role": "publish",
+  "reason": "initial"
+}
+```
+
+Return `200 application/json` with `{"token":"<short-lived Hami token>"}`. For SDK refresh calls, `reason` is `expired` or `unauthorized`; publisher authorization may use the Hami role claim `publish|subscribe`. The backend must authenticate the application session, derive or validate the subject from that session, authorize the requested room/role, and sign the Hami token with the server-side HMAC key. Do not trust a client-supplied subject by itself. Because the WebView document uses the Hami server origin, a separate app token endpoint must explicitly allow that origin through CORS for `POST`, `Authorization`, and `Content-Type`. The app session token is held in memory only and is cleared on leave.
+
+This sample does not create its own account database or pretend that a Hami media token is a user login. Connect your real app authentication before production use.
 
 ## Build
 
-Requirements: Android Studio compatible with Android Gradle Plugin 9.5.0, JDK 17, Android SDK Platform 36 and Build Tools 36.0.0, Gradle 9.6 or newer (wrapper properties pin 9.9.4).
+Requirements:
 
-Open `examples/android/hami-live` as an Android Studio project. It is intentionally nested inside the repository so its build can consume `../../../sdk/web/hami.js`. Build the `app` debug variant; output is `app/build/outputs/apk/debug/app-debug.apk`.
+- JDK 17 or newer.
+- Android SDK Platform 36 and Build Tools 36.0.0.
+- Android Gradle Plugin 9.5.0 and Gradle 9.9.4 or newer.
+- Node.js 18 or newer and npm.
 
-The wrapper distribution properties are included, but the wrapper JAR and launcher scripts are not. Use Android Studio Gradle integration or a locally installed Gradle 9.9.4+.
+Open `examples/android/hami-live` in Android Studio, or run from that directory:
+
+```sh
+gradle --no-daemon assembleDebug
+```
+
+The Gradle build verifies the page JavaScript, installs the local `hami-media-client` package, bundles the package entrypoint with esbuild, and packages that generated bundle into the APK. Output:
+
+```
+app/build/outputs/apk/debug/app-debug.apk
+```
+
+The repository currently includes Gradle distribution properties but not the wrapper JAR/launcher scripts; use Android Studio's Gradle integration or an installed Gradle 9.9.4+.
 
 ## Run a real session
 
-1. Deploy `hami-media -mode serve` behind a trusted HTTPS reverse proxy.
-2. Configure publicly reachable ICE addressing and route the configured UDP range; configure TURN for restrictive networks as required.
-3. Use a trusted application backend to authenticate the person and issue short-lived room/subject/role-scoped Hami tokens. Never put HMAC/admin keys in the APK.
+1. Deploy the Hami Media server using `hami-media -mode serve` behind trusted HTTPS.
+2. Configure public ICE addressing and the Hami UDP media port range. Configure TURN for restrictive client networks.
+3. Connect your application's existing sign-in/token endpoint, or use a short-lived Hami token for the demo.
 4. Enter the Hami HTTPS origin, room, participant ID and display name.
-5. Tap **Go Live**, paste a publish token and grant camera/microphone access.
-6. On another device, enter the same server/room, use a distinct viewer participant ID, tap **Watch Live**, paste a subscribe token, and select the publisher. The app discovers the real audio/video track IDs and subscribes using HamiClient.
-7. Use mute/chat and stop or leave to release Hami sessions and local capture.
+5. Tap **Go Live**, grant Android camera/microphone permission when prompted, and start publishing.
+6. On a second device, join the same server and room with a distinct participant ID, then tap **Watch Live** and select the publisher.
+7. Verify real decoded audio/video, chat, mute, reconnection and leave. A health endpoint or HTTPS-only tunnel is not proof that UDP media is reachable.
 
-Tokens remain in memory only; the sample does not implement product login or a production token issuer. Those belong to the embedding app backend.
+## Verification limits
 
-## Limits and evidence
-
-This is an Android WebView client of Hami's browser JavaScript SDK, not a native Kotlin WebRTC SDK. Real-device verification is still required for WebView permissions, camera/mic selection, encoding, lifecycle, audio routing and vendor behavior. The first demo is foreground-only. A health check or HTTPS-only tunnel is not proof of WebRTC media connectivity; test a publisher and viewer on separate devices/networks and verify decoded audio/video over ICE/TURN.
-
-No APK build, emulator test or physical-device media test is claimed for this source change.
-
-See `TASK-ANCHOR.md` for T06 scope and acceptance evidence.
+This is an Android WebView client of the Hami browser JavaScript SDK, not a native Kotlin WebRTC SDK. No APK, emulator, or physical-device media test is claimed until the Android CI build and real-device run complete. Physical-device camera, microphone, audio route, WebView version and separate-network ICE/TURN behavior still need field validation; public/mobile testing is subject to approval 7.9.

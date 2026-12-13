@@ -2,12 +2,35 @@ plugins {
     id("com.android.application")
 }
 
-// Build the mobile app against the repository's real HamiClient source.
-// Do not vendor or fork another copy of the media SDK into this project.
+val frontendProjectDir = rootProject.projectDir
 val generatedHamiAssets = layout.buildDirectory.dir("generated/hamiSdkAssets")
-val syncHamiSdkAssets = tasks.register<Copy>("syncHamiSdkAssets") {
-    from(rootProject.file("../../../sdk/web/hami.js"))
-    into(generatedHamiAssets)
+
+val verifyHamiFrontend = tasks.register<Exec>("verifyHamiFrontend") {
+    workingDir(frontendProjectDir)
+    commandLine("npm", "run", "check")
+    inputs.file(frontendProjectDir.resolve("package.json"))
+    inputs.file(frontendProjectDir.resolve("scripts/check-frontend.mjs"))
+    inputs.file(frontendProjectDir.resolve("app/src/main/assets/index.html"))
+    inputs.file(frontendProjectDir.resolve("app/src/main/js/hami-live-entry.js"))
+}
+
+val installHamiClientPackage = tasks.register<Exec>("installHamiClientPackage") {
+    workingDir(frontendProjectDir)
+    commandLine("npm", "install", "--no-audit", "--no-fund", "--package-lock=false")
+    inputs.file(frontendProjectDir.resolve("package.json"))
+    inputs.file(rootProject.file("../../../package.json"))
+    inputs.files(fileTree(rootProject.file("../../../sdk/web")))
+    outputs.dir(frontendProjectDir.resolve("node_modules"))
+}
+
+val bundleHamiClientPackage = tasks.register<Exec>("bundleHamiClientPackage") {
+    dependsOn(verifyHamiFrontend, installHamiClientPackage)
+    workingDir(frontendProjectDir)
+    inputs.file(frontendProjectDir.resolve("app/src/main/js/hami-live-entry.js"))
+    inputs.file(frontendProjectDir.resolve("package.json"))
+    outputs.file(generatedHamiAssets.map { it.file("hami-live-sdk.js") })
+    doFirst { generatedHamiAssets.get().asFile.mkdirs() }
+    commandLine("npm", "run", "build")
 }
 
 android {
@@ -18,8 +41,8 @@ android {
         applicationId = "org.hamisystems.hamilive"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.2.0"
+        versionCode = 2
+        versionName = "0.3.0"
     }
 
     sourceSets.getByName("main").assets.srcDir(generatedHamiAssets)
@@ -37,5 +60,5 @@ android {
 }
 
 tasks.named("preBuild").configure {
-    dependsOn(syncHamiSdkAssets)
+    dependsOn(bundleHamiClientPackage)
 }
