@@ -49,8 +49,10 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -154,6 +156,69 @@ func loadSFUTURNPassword() (string, error) {
 	return "", errors.New("no TURN password configured: set HAMI_SFU_TURN_PASSWORD_FILE or HAMI_SFU_TURN_PASSWORD")
 }
 
+// validatePublicSFUTURNURL rejects TURN endpoints that remote clients cannot
+// reach. REST credentials are issued to browsers, so localhost, private,
+// loopback, link-local, and unspecified endpoints are never valid in REST
+// mode. Classic static credentials remain available for local development.
+func validatePublicSFUTURNURL(raw string) error {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("invalid TURN client URL: %w", err)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "turn" && scheme != "turns" {
+		return errors.New("TURN client URL must use turn: or turns:")
+	}
+
+	address := parsed.Host
+	if address == "" {
+		address = parsed.Opaque
+	}
+	address = strings.TrimPrefix(address, "//")
+	address = strings.SplitN(address, "?", 2)[0]
+	if address == "" || parsed.User != nil || parsed.Path != "" {
+		return errors.New("TURN client URL must contain a host and must not contain userinfo or a path")
+	}
+
+	host := parsed.Hostname()
+	if splitHost, port, splitErr := net.SplitHostPort(address); splitErr == nil {
+		host = splitHost
+		parsedPort, portErr := strconv.ParseUint(port, 10, 16)
+		if portErr != nil || parsedPort == 0 {
+			return errors.New("TURN client URL has an invalid port")
+		}
+	} else if host == "" {
+		if strings.HasPrefix(address, "[") {
+			if end := strings.IndexByte(address, ']'); end > 1 {
+				host = address[1:end]
+			} else {
+				return errors.New("TURN client URL has an invalid host")
+			}
+		} else if ip := net.ParseIP(address); ip != nil {
+			host = address
+		} else if strings.Contains(address, ":") {
+			return errors.New("TURN client URL has an invalid host or port")
+		} else {
+			host = address
+		}
+	}
+	host = strings.Trim(host, "[]")
+	if host == "" || strings.ContainsAny(host, " \t\r\n/@") {
+		return errors.New("TURN client URL has an invalid host")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsPrivate() || ip.IsUnspecified() {
+			return errors.New("TURN client URL must use a globally reachable address")
+		}
+		return nil
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return errors.New("TURN client URL must not point to localhost")
+	}
+	return nil
+}
+
 // sfuTURNConfigFromEnv builds the TURN config from the environment. It
 // reports configured=false when no username/password is set, so callers
 // can run without TURN. The URL and realm always have defaults.
@@ -178,8 +243,10 @@ func sfuTURNConfigFromEnv() (sfuTURNConfig, bool, error) {
 	}
 	if relayIP := strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_RELAY_IP")); relayIP != "" {
 		config.RelayIP = net.ParseIP(relayIP)
-		if config.RelayIP == nil || !config.RelayIP.IsGlobalUnicast() || config.RelayIP.IsLoopback() {
-			return config, false, errors.New("HAMI_SFU_TURN_RELAY_IP must be a valid unicast address and not loopback")
+		if config.RelayIP == nil || !config.RelayIP.IsGlobalUnicast() ||
+			config.RelayIP.IsLoopback() || config.RelayIP.IsLinkLocalUnicast() ||
+			config.RelayIP.IsPrivate() || config.RelayIP.IsUnspecified() {
+			return config, false, errors.New("HAMI_SFU_TURN_RELAY_IP must be a globally reachable unicast address")
 		}
 	}
 	var err error
@@ -195,6 +262,9 @@ func sfuTURNConfigFromEnv() (sfuTURNConfig, bool, error) {
 		}
 		if strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_URL")) == "" {
 			return config, false, errors.New("HAMI_SFU_TURN_URL is required in TURN REST mode")
+		}
+		if err := validatePublicSFUTURNURL(config.URL); err != nil {
+			return config, false, fmt.Errorf("TURN REST mode requires a publicly reachable HAMI_SFU_TURN_URL: %w", err)
 		}
 		if config.ListenAddr == "" {
 			return config, false, errors.New("HAMI_SFU_TURN_LISTEN is required in TURN REST mode")

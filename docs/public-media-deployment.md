@@ -15,13 +15,22 @@ HAMI_SFU_ICE_PORT_MAX=41000
 
 The UDP range is an example; choose a range sized for the deployment and open the entire configured range inbound in the host firewall, cloud security group, and any upstream NAT. The advertised IP must actually route to this host. The server uses the configured address and range for ICE host candidates; configuration does not open firewall ports or create NAT mappings.
 
-`HAMI_SFU_REQUIRE_PUBLIC_ICE=true` makes startup fail when public ICE address/range settings are absent or incomplete. This prevents a public signaling deployment from silently using the development default, which is loopback-only and cannot connect clients on other devices. Leave the flag unset only for local same-machine development and tests.
+Any serve listener other than an explicit numeric loopback address automatically requires public ICE configuration. That includes wildcard binds such as `0.0.0.0`, `::`, an empty host, and hostname binds. Startup fails when the advertised address/range is absent or incomplete, even when `HAMI_SFU_REQUIRE_PUBLIC_ICE` is unset or set to `false`. `HAMI_SFU_REQUIRE_PUBLIC_ICE=true` also enables this requirement for loopback listeners, which is useful for deployment checks. This prevents a public signaling deployment from silently using the development default, which is loopback-only and cannot connect clients on other devices.
 
 The `-serve-public-ip` flag sets the advertised IP, but the UDP port range still must be configured and reachable. Do not set a guessed address: use the actual public address assigned or routed to the SFU host.
 
 ## TURN fallback
 
-When clients may be behind networks that block direct UDP, configure a separately reachable TURN service and provide Hami with the TURN URL and REST shared secret. Hami issues short-lived TURN credentials from the server-side secret; the secret itself must never be sent to clients. The TURN listener and relay UDP port range must be exposed on the TURN host. The Hami `-mode=turn-server` process is a separate service and is not automatically exposed by an HTTP reverse proxy.
+When clients may be behind networks that block direct UDP, configure a separately reachable TURN service and provide Hami with the TURN URL and REST shared secret. For example:
+
+~~~sh
+HAMI_SFU_TURN_URL=turn:turn.example.com:3478?transport=udp
+HAMI_SFU_TURN_REST_SECRET_FILE=/run/secrets/hami-turn-rest
+HAMI_SFU_TURN_LISTEN=0.0.0.0:3478
+HAMI_SFU_TURN_RELAY_IP=<public-ip-of-turn-host>
+~~~
+
+Use the same REST shared-secret file on both the Hami SFU and TURN-server processes. The URL clients receive must be externally reachable; REST mode rejects loopback, localhost, private, link-local, unspecified, and malformed TURN endpoints. Hami issues short-lived TURN credentials from the server-side secret; the secret itself must never be sent to clients. Open inbound UDP 3478 and the TURN relay allocation range UDP 49152-59152 on the TURN host. The Hami -mode=turn-server process is a separate service and is not automatically exposed by an HTTP reverse proxy.
 
 A TURN URL in a token is not proof that relay works. Verify an actual TURN allocation, a nominated `relay` candidate on both endpoints, and media packets flowing through the relay.
 

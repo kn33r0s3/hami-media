@@ -21,6 +21,82 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
+func TestSFUTURNConfigRejectsNonPublicRelayIP(t *testing.T) {
+	t.Setenv("HAMI_SFU_TURN_REST_SECRET_FILE", "")
+	t.Setenv("HAMI_SFU_TURN_REST_SECRET", "rest-secret-test-value-long-enough-123456")
+	t.Setenv("HAMI_SFU_TURN_USERNAME", "")
+	t.Setenv("HAMI_SFU_TURN_PASSWORD", "")
+	t.Setenv("HAMI_SFU_TURN_PASSWORD_FILE", "")
+	t.Setenv("HAMI_SFU_TURN_URL", "turn:turn.example.invalid:3478")
+	t.Setenv("HAMI_SFU_TURN_LISTEN", "0.0.0.0:3478")
+	t.Setenv("HAMI_SFU_ICE_PUBLIC_IP", "1.1.1.1")
+	t.Setenv("HAMI_SFU_ICE_PORT_MIN", "40000")
+	t.Setenv("HAMI_SFU_ICE_PORT_MAX", "41000")
+
+	for _, address := range []string{"10.0.0.1", "172.16.0.1", "192.168.1.1", "127.0.0.1", "169.254.1.1", "0.0.0.0", "fd00::1", "fe80::1", "::1"} {
+		t.Run(address, func(t *testing.T) {
+			t.Setenv("HAMI_SFU_TURN_RELAY_IP", address)
+			_, _, err := sfuTURNConfigFromEnv()
+			if err == nil || !strings.Contains(err.Error(), "globally reachable unicast address") {
+				t.Fatalf("TURN REST config accepted non-public relay IP %q: %v", address, err)
+			}
+		})
+	}
+}
+
+func TestValidatePublicSFUTURNURL(t *testing.T) {
+	tests := []struct {
+		name    string
+		url     string
+		wantErr bool
+	}{
+		{name: "public TURN UDP hostname", url: "turn:turn.example.invalid:3478?transport=udp"},
+		{name: "public TURN TLS hostname", url: "turns:turn.example.invalid:5349?transport=tcp"},
+		{name: "public IPv4", url: "turn:8.8.8.8:3478"},
+		{name: "public IPv6", url: "turn:[2606:4700:4700::1111]:3478"},
+		{name: "loopback IPv4", url: "turn:127.0.0.1:3478", wantErr: true},
+		{name: "localhost", url: "turn:localhost:3478", wantErr: true},
+		{name: "localhost subdomain", url: "turn:turn.localhost:3478", wantErr: true},
+		{name: "private IPv4", url: "turn:10.0.0.4:3478", wantErr: true},
+		{name: "private IPv6", url: "turn:[fd00::4]:3478", wantErr: true},
+		{name: "loopback IPv6", url: "turn:[::1]:3478", wantErr: true},
+		{name: "link local IPv4", url: "turn:169.254.1.2:3478", wantErr: true},
+		{name: "wrong scheme", url: "https://turn.example.invalid:3478", wantErr: true},
+		{name: "malformed port", url: "turn:turn.example.invalid:bad", wantErr: true},
+		{name: "embedded credentials", url: "turn:user@turn.example.invalid:3478", wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := validatePublicSFUTURNURL(test.url)
+			if test.wantErr && err == nil {
+				t.Fatalf("validatePublicSFUTURNURL(%q) unexpectedly succeeded", test.url)
+			}
+			if !test.wantErr && err != nil {
+				t.Fatalf("validatePublicSFUTURNURL(%q): %v", test.url, err)
+			}
+		})
+	}
+}
+
+func TestSFUTURNRESTConfigRejectsLoopbackClientURL(t *testing.T) {
+	t.Setenv("HAMI_SFU_TURN_REST_SECRET_FILE", "")
+	t.Setenv("HAMI_SFU_TURN_REST_SECRET", "rest-secret-test-value-long-enough-123456")
+	t.Setenv("HAMI_SFU_TURN_USERNAME", "")
+	t.Setenv("HAMI_SFU_TURN_PASSWORD", "")
+	t.Setenv("HAMI_SFU_TURN_PASSWORD_FILE", "")
+	t.Setenv("HAMI_SFU_TURN_URL", "turn:127.0.0.1:3478")
+	t.Setenv("HAMI_SFU_TURN_LISTEN", "0.0.0.0:3478")
+	t.Setenv("HAMI_SFU_TURN_RELAY_IP", "8.8.8.8")
+	t.Setenv("HAMI_SFU_ICE_PUBLIC_IP", "1.0.0.1")
+	t.Setenv("HAMI_SFU_ICE_PORT_MIN", "40000")
+	t.Setenv("HAMI_SFU_ICE_PORT_MAX", "41000")
+
+	_, _, err := sfuTURNConfigFromEnv()
+	if err == nil || !strings.Contains(err.Error(), "publicly reachable HAMI_SFU_TURN_URL") {
+		t.Fatalf("TURN REST config must reject a loopback client URL; got %v", err)
+	}
+}
+
 func TestSFUTURNConfigFromEnv(t *testing.T) {
 	t.Setenv("HAMI_SFU_TURN_URL", "turn:127.0.0.1:3478")
 	t.Setenv("HAMI_SFU_TURN_USERNAME", "alice")
@@ -91,8 +167,8 @@ func TestSFUTURNRESTConfigRequiresPublicRelayAndICE(t *testing.T) {
 	t.Setenv("HAMI_SFU_TURN_PASSWORD_FILE", "")
 	t.Setenv("HAMI_SFU_TURN_URL", "turn:turn.example.invalid:3478")
 	t.Setenv("HAMI_SFU_TURN_LISTEN", "0.0.0.0:3478")
-	t.Setenv("HAMI_SFU_TURN_RELAY_IP", "203.0.113.10")
-	t.Setenv("HAMI_SFU_ICE_PUBLIC_IP", "203.0.113.10")
+	t.Setenv("HAMI_SFU_TURN_RELAY_IP", "8.8.8.8")
+	t.Setenv("HAMI_SFU_ICE_PUBLIC_IP", "1.1.1.1")
 	t.Setenv("HAMI_SFU_ICE_PORT_MIN", "40000")
 	t.Setenv("HAMI_SFU_ICE_PORT_MAX", "45000")
 
@@ -108,7 +184,7 @@ func TestSFUTURNRESTConfigRequiresPublicRelayAndICE(t *testing.T) {
 	if _, _, err := sfuTURNConfigFromEnv(); err == nil {
 		t.Fatal("TURN REST config accepted without relay IP")
 	}
-	t.Setenv("HAMI_SFU_TURN_RELAY_IP", "203.0.113.10")
+	t.Setenv("HAMI_SFU_TURN_RELAY_IP", "8.8.8.8")
 	t.Setenv("HAMI_SFU_ICE_PUBLIC_IP", "")
 	if _, _, err := sfuTURNConfigFromEnv(); err == nil {
 		t.Fatal("TURN REST config accepted without SFU public ICE IP")

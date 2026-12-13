@@ -688,13 +688,21 @@ func validateServeICEConfig(config serveICEConfig) error {
 }
 
 func loadServeICEConfig() (serveICEConfig, error) {
-	requirePublicICE := false
+	return loadServeICEConfigForListenAddress("127.0.0.1:8080")
+}
+
+// loadServeICEConfigForListenAddress prevents an externally reachable signaling
+// listener from silently advertising loopback-only ICE candidates. Public
+// listeners must provide the advertised address and bounded UDP media range;
+// local loopback development keeps the safe same-machine default.
+func loadServeICEConfigForListenAddress(listenAddr string) (serveICEConfig, error) {
+	requirePublicICE := !isLoopbackListenAddress(listenAddr)
 	if value := strings.TrimSpace(os.Getenv("HAMI_SFU_REQUIRE_PUBLIC_ICE")); value != "" {
 		parsed, err := strconv.ParseBool(value)
 		if err != nil {
 			return serveICEConfig{}, fmt.Errorf("HAMI_SFU_REQUIRE_PUBLIC_ICE must be a boolean: %w", err)
 		}
-		requirePublicICE = parsed
+		requirePublicICE = requirePublicICE || parsed
 	}
 	ipText := strings.TrimSpace(os.Getenv("HAMI_SFU_ICE_PUBLIC_IP"))
 	minText := strings.TrimSpace(os.Getenv("HAMI_SFU_ICE_PORT_MIN"))
@@ -798,7 +806,7 @@ func runServeMode(
 		allowManagedRuntimeControls: managedRuntimeControls,
 	}
 
-	iceConfig, err := loadServeICEConfig()
+	iceConfig, err := loadServeICEConfigForListenAddress(listenAddr)
 	if err != nil {
 		return fmt.Errorf("load serve ICE config: %w", err)
 	}
