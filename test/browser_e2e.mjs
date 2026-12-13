@@ -1543,24 +1543,35 @@ async function main() {
   recordTelemetry('browser-process', { type: 'started', pid: chromeProc.pid });
 
   let cdpReady = false;
-  for (let attempt = 0; attempt < 50; attempt++) {
+  const cdpStartedAt = Date.now();
+  let cdpLastError = '';
+  // Headless Chrome can take more than five seconds to initialise on a busy
+  // hosted runner. Allow 15 seconds, but fail immediately if the child exits.
+  for (let attempt = 0; attempt < 150; attempt++) {
+    if (chromeProc.exitCode !== null || chromeProc.signalCode !== null) break;
     try {
       const response = await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`);
       if (response.ok) {
         cdpReady = true;
         break;
       }
-    } catch {}
+      cdpLastError = 'HTTP ' + response.status;
+    } catch (error) {
+      cdpLastError = String(error && error.message || error);
+    }
     await new Promise(r => setTimeout(r, 100));
   }
+  const cdpStartupMs = Date.now() - cdpStartedAt;
   if (!cdpReady) {
     throw new Error(
-      'Chromium CDP endpoint did not become ready (exitCode=' +
-      String(cdpBrowserDiagnostics.exitCode) + ', exitSignal=' +
-      String(cdpBrowserDiagnostics.exitSignal) + ', processError=' +
-      String(cdpBrowserDiagnostics.error) + ')'
+      'Chromium CDP endpoint did not become ready within ' + cdpStartupMs +
+      'ms (exitCode=' + String(chromeProc.exitCode) +
+      ', exitSignal=' + String(chromeProc.signalCode) +
+      ', processError=' + String(cdpBrowserDiagnostics.error) +
+      ', lastCDPError=' + cdpLastError + ')'
     );
   }
+  recordTelemetry('browser-process', { type: 'cdp-ready', startupMs: cdpStartupMs });
 
   async function cdpFetch(endpoint, method = 'GET', body = null) {
     const res = await fetch(`http://127.0.0.1:${CDP_PORT}${endpoint}`, {
