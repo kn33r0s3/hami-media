@@ -42,7 +42,10 @@ func TestBrowserServeTokenRefreshReconnect(t *testing.T) {
 	))
 	t.Cleanup(httpServer.Close)
 
-	resultsPath := filepath.Join(t.TempDir(), "token-refresh-results.json")
+	resultsPath := os.Getenv("HAMI_E2E_RESULTS")
+	if resultsPath == "" {
+		resultsPath = filepath.Join(t.TempDir(), "token-refresh-results.json")
+	}
 	command := exec.Command(nodePath, "test/browser_e2e.mjs")
 	command.Dir = "."
 	command.Env = append(os.Environ(),
