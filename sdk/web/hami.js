@@ -190,8 +190,42 @@
       var connState = peer.connectionState;
       if (connState === 'failed' || connState === 'closed') {
         self._handleMediaPeerState(kind, peer, connState);
+      } else {
+        self._syncMediaPeerDisconnectGrace(kind, peer);
       }
     };
+  };
+
+  // ICE and aggregate PeerConnection state are separate state machines. A
+  // DTLS/transport disconnect can make connectionState disconnected while ICE
+  // remains connected, so grace must remain active until neither is down.
+  HamiClient.prototype._syncMediaPeerDisconnectGrace = function (kind, peer) {
+    var isPublisher = kind === 'publisher';
+    var peerField = isPublisher ? 'publishPC' : 'pc';
+    var activeField = isPublisher ? '_publisherActive' : '_viewerActive';
+    var timerField = isPublisher ? '_publisherDisconnectTimer' : '_viewerDisconnectTimer';
+    if (this[peerField] !== peer) return;
+    if (!this.autoReconnect || !this[activeField] || this._state === 'left') return;
+
+    var disconnected = peer.iceConnectionState === 'disconnected' ||
+      peer.connectionState === 'disconnected';
+    if (disconnected) {
+      if (this[timerField] === null) {
+        var self = this;
+        this[timerField] = this._setTimer(function () {
+          self[timerField] = null;
+          if (self._state !== 'left' && self[activeField] &&
+              self[peerField] === peer &&
+              (peer.iceConnectionState === 'disconnected' ||
+               peer.connectionState === 'disconnected')) {
+            self._beginMediaReconnect(kind, peer);
+          }
+        }, RECONNECT_GRACE_MS);
+      }
+    } else if (this[timerField] !== null) {
+      this._clearTimer(this[timerField]);
+      this[timerField] = null;
+    }
   };
 
   HamiClient.prototype._handleMediaPeerState = function (kind, peer, state) {
@@ -202,29 +236,14 @@
     if (this[peerField] !== peer) return;
 
     if (this.autoReconnect && this[activeField] && this._state !== 'left') {
-      if (state === 'disconnected') {
-        if (this[timerField] === null) {
-          var self = this;
-          this[timerField] = this._setTimer(function () {
-            self[timerField] = null;
-            if (self._state !== 'left' && self[activeField] &&
-                self[peerField] === peer && peer.iceConnectionState === 'disconnected') {
-              self._beginMediaReconnect(kind, peer);
-            }
-          }, RECONNECT_GRACE_MS);
-        }
-      } else if (state === 'new' || state === 'checking' || state === 'connecting' ||
-                 state === 'connected' || state === 'completed') {
-        if (this[timerField] !== null) {
-          this._clearTimer(this[timerField]);
-          this[timerField] = null;
-        }
-      } else if (state === 'failed' || state === 'closed') {
+      if (state === 'failed' || state === 'closed') {
         if (this[timerField] !== null) {
           this._clearTimer(this[timerField]);
           this[timerField] = null;
         }
         this._beginMediaReconnect(kind, peer);
+      } else {
+        this._syncMediaPeerDisconnectGrace(kind, peer);
       }
     }
 
