@@ -117,9 +117,13 @@ npm install github:kn33r0s3/hami-media#main
 import HamiClient from 'hami-media-client';
 ```
 
-The package supports CommonJS, ESM and TypeScript declarations. It is
-currently a browser SDK; native iOS, Android, React Native and Flutter clients
-are not part of this release.
+The package supports CommonJS, ESM and TypeScript declarations. External apps can install from the public Git repository (pin an immutable commit for release builds):
+
+```sh
+npm install github:kn33r0s3/hami-media#<commit-sha>
+```
+
+The repository's CI packs the actual npm artifact, installs it into a clean temporary consumer, and verifies ESM, CommonJS and TypeScript imports. Hami Live is the Android WebView sample that imports this package; it is not a native Kotlin SDK. Native iOS, native Android, React Native and Flutter clients are not part of this release.
 
 ## 4. Publish a live session
 

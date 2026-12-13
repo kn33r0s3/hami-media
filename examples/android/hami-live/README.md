@@ -12,6 +12,14 @@ import HamiClient from 'hami-media-client';
 
 The Android build resolves that package from the repository root using the local npm dependency `file:../../..`, then bundles the package entrypoint into generated WebView assets. It does not copy or maintain a fork of `sdk/web/hami.js`. The generated bundle lives under `app/build/` and is not committed.
 
+External applications can install the same package from the public repository with an immutable commit pin:
+
+```sh
+npm install github:kn33r0s3/hami-media#<commit-sha>
+```
+
+The package exposes CommonJS, ESM and TypeScript entrypoints. Repository CI validates the packed npm artifact from a clean consumer project; the Android sample uses a local file dependency only to ensure it builds against the exact checkout being tested.
+
 All media operations use the package's `HamiClient` and the deployed Hami Media SFU:
 
 - Publisher media uses `HamiClient.publish()`.

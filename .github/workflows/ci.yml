@@ -45,6 +45,46 @@ jobs:
           node-version: "22"
       - name: browser SDK tests
         run: node --test sdk/web/hami.test.js sdk/web/livestate.test.js sdk/web/hami-direct.test.js sdk/web/peertree.test.js sdk/web/index.test.js
+      - name: clean external npm consumer (ESM, CommonJS, TypeScript)
+        shell: bash
+        run: |
+          set -euo pipefail
+          PACK_DIR="$RUNNER_TEMP/hami-media-package"
+          CONSUMER_DIR="$RUNNER_TEMP/hami-media-consumer"
+          mkdir -p "$PACK_DIR" "$CONSUMER_DIR"
+          npm pack --pack-destination "$PACK_DIR"
+          TARBALL="$(find "$PACK_DIR" -maxdepth 1 -type f -name 'hami-media-client-*.tgz' -print -quit)"
+          test -n "$TARBALL"
+          cd "$CONSUMER_DIR"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund "$TARBALL" typescript@7.0.2
+          node --input-type=module <<'NODE'
+          import HamiClient, { HamiClient as NamedHamiClient, HamiDirectPeer } from 'hami-media-client';
+          if (typeof HamiClient !== 'function' || HamiClient !== NamedHamiClient) {
+            throw new Error('ESM default and named HamiClient exports do not agree');
+          }
+          if (typeof HamiDirectPeer !== 'function') throw new Error('ESM HamiDirectPeer export missing');
+          NODE
+          node <<'NODE'
+          const HamiClient = require('hami-media-client');
+          if (typeof HamiClient !== 'function' || HamiClient.HamiClient !== HamiClient) {
+            throw new Error('CommonJS HamiClient export is invalid');
+          }
+          if (typeof HamiClient.HamiDirectPeer !== 'function') throw new Error('CommonJS HamiDirectPeer export missing');
+          NODE
+          cat > consumer.ts <<'EOF'
+          import HamiClient, { HamiClient as NamedHamiClient, type HamiClientOptions } from 'hami-media-client';
+          const options: HamiClientOptions = {
+            serverUrl: 'https://media.example.com',
+            token: 'test-token',
+            room: 'consumer-test'
+          };
+          const client = new HamiClient(options);
+          const named: typeof HamiClient = NamedHamiClient;
+          void client;
+          void named;
+          EOF
+          ./node_modules/.bin/tsc --noEmit --strict --target ES2020 --module ESNext --moduleResolution Bundler --lib DOM,ES2020 consumer.ts
       - name: evidence summary
         run: python3 scripts/test_write_test_summary.py
       - name: gofmt
