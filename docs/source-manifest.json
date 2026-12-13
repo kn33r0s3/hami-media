@@ -212,7 +212,7 @@
     "examples/feed.html": "e4617f9b48157ddf25c6fe04a5d70cce34c08a484619cdbfbfd04f4c4a56f1c1",
     "examples/relay-tree.html": "b2d0434a6f7ad8e4f0e2614b4964b7a06da911c813a6e24cf95569a40f8cc0c8",
     "examples/streamer.html": "ca22c544bb9e072c43fa64e58539e07ca47d438899698803e54b171479e2f754",
-    "examples/viewer.html": "4a6c3d6341a7fc23b892726ae5f6c977ddf83bd4c215379e50b711cbdb12a766",
+    "examples/viewer.html": "a336a347afac06c5970671d08ad24aaf97444f31c9c2f30399dc0005596ea452",
     "faultinject.go": "2e72cc23c2533bf19fdaf96f582c1757063f22f0ae2dc7a490539792665f7271",
     "faultinject_test.go": "c077b086c8149831b341e475c390e1cdb2b646a3f76282ac87109f2ed9ab5882",
     "forwarding_audio_test.go": "679899956bd0af91cc244cf2b2a81c29ed0b7582b6e023596944e61d2d657eb6",
