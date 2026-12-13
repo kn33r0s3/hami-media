@@ -10,10 +10,10 @@ For a public deployment, set the following on the Hami SFU process:
 HAMI_SFU_REQUIRE_PUBLIC_ICE=true
 HAMI_SFU_ICE_PUBLIC_IP=<public-ip-of-this-sfu>
 HAMI_SFU_ICE_PORT_MIN=40000
-HAMI_SFU_ICE_PORT_MAX=41000
+HAMI_SFU_ICE_PORT_MAX=49151
 ```
 
-The UDP range is an example; choose a range sized for the deployment and open the entire configured range inbound in the host firewall, cloud security group, and any upstream NAT. The advertised IP must actually route to this host. The server uses the configured address and range for ICE host candidates; configuration does not open firewall ports or create NAT mappings.
+The example SFU range is UDP 40000-49151 (9,152 ports). In browser serve mode, Pion allocates ICE UDP sockets from this range; no shared UDP mux is configured. Size the range for the expected concurrent publisher and subscriber PeerConnections, with headroom for the host's local interfaces. Keep it separate from the built-in TURN relay range (UDP 49152-59152). Open the entire configured range inbound in the host firewall, cloud security group, and any upstream NAT. The advertised IP must actually route to this host. Configuration does not open firewall ports or create NAT mappings.
 
 Any serve listener other than an explicit numeric loopback address automatically requires public ICE configuration. That includes wildcard binds such as `0.0.0.0`, `::`, an empty host, and hostname binds. Startup fails when the advertised address/range is absent or incomplete, even when `HAMI_SFU_REQUIRE_PUBLIC_ICE` is unset or set to `false`. `HAMI_SFU_REQUIRE_PUBLIC_ICE=true` also enables this requirement for loopback listeners, which is useful for deployment checks. This prevents a public signaling deployment from silently using the development default, which is loopback-only and cannot connect clients on other devices.
 

@@ -49,14 +49,15 @@ proof harness.
 
 - TCP 443: HTTPS reverse proxy for HTTP signaling, SSE and web assets.
 - TCP 80: optional ACME HTTP challenge / redirect, depending on proxy setup.
-- UDP 40000–41000: the example Hami ICE range. Open the exact range configured
+- UDP 40000–49151: the example Hami ICE range (9,152 ports). Open the exact range configured
   in `serve.env` and route it to this host.
 - The configured public IP must be globally routable and assigned or routed
   to this server. A private LAN address, CGNAT address, or HTTP tunnel URL is
   not a public ICE address.
-- If clients require TURN, separately deploy and verify the TURN listener and
-  allocation range. The remote NAT-restricted TURN path is not certified by
-  the current repository evidence.
+- If clients require TURN, separately deploy and verify the TURN listener on
+  UDP 3478 and its relay allocation range UDP 49152–59152. Keep that relay
+  range separate from the SFU ICE range. The remote NAT-restricted TURN path
+  is not certified by the current repository evidence.
 
 The reverse proxy does not forward UDP. A green HTTPS `/health` response
 does not prove that WebRTC media can connect. Before public use, test from a
