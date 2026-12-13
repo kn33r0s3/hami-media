@@ -26,6 +26,23 @@ does not participate in the SFU media path or set production defaults.
 the VM before it is synced anywhere else. See [docs/change-log.md](docs/change-log.md)
 and [docs/stop-rules.md](docs/stop-rules.md).
 
+
+## Repository map
+
+| Area | What belongs here |
+|---|---|
+| Root Go files | The current Hami SFU executable, browser-serving handlers, shared package code, and the Go tests for that same root package. They are co-located because they currently build as one Go package; moving them is a package/API refactor, not a folder-only cleanup. |
+| `sdk/web/` | The importable JavaScript/TypeScript client package (`hami-media-client`), its public ESM/CommonJS/type entrypoints, and SDK tests. It connects to a separately deployed Hami SFU. |
+| `examples/` and `sample-apps/` | Browser demos and small consuming applications. `examples/android/hami-live/` is an Android WebView client that imports the SDK; it does not contain another SFU or WebRTC implementation. |
+| `internal/hamicore/` and `internal/livestate/` | Adjacent internal packages. Hami Core is an experimental observer/operator tool; neither package is a replacement for the default SFU forwarding path. |
+| `cmd/` and `outputs/` | Separate command entrypoints and optional media-output/packaging code. |
+| `deploy/` and `observability/` | Operator-facing service, proxy, dashboard, and alert configuration. |
+| `scripts/` and `test/` | Build, verification, measurement, browser harnesses, and reproducible test support. |
+| `docs/` | The single master track, developer/operator contracts, capability evidence, and the numbered source/function/test architecture atlas. |
+| `results/` | Retained run evidence. These files are records, not runtime inputs. |
+
+**Source of truth:** [the master track](docs/MASTER-TRACK.md) defines the only execution order; [the architecture atlas](docs/current-code-architecture-atlas/README.md) maps source files, functions, tests, scripts, and evidence; [the source manifest](docs/source-manifest.json) hashes the tracked source/documentation set. A prototype or test fixture is not a production capability merely because it is present in the repository.
+
 ## What it does
 
 - One room, many viewers. A publisher sends one video stream. The server copies it to every viewer.
