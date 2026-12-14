@@ -253,6 +253,45 @@ test('server health rejects an invalid public ICE address even when a UDP range 
   assert.equal(body.mediaTransportStatus, 'signaling_only');
 });
 
+test('server health rejects non-public IPv4 and IPv6 ICE addresses', async t => {
+  const addresses = [
+    '0.0.0.0', '10.0.0.8', '100.64.0.8', '127.0.0.1',
+    '169.254.1.2', '172.16.0.1', '192.168.1.2', '192.0.2.10',
+    '198.18.0.1', '198.51.100.2', '203.0.113.2', '224.0.0.1',
+    '::', '::1', '::ffff:192.0.2.1', '64:ff9b::192.0.2.1',
+    '100::1', '2001:db8::1', '2002::1', '3fff::1', '5f00::1', 'fc00::1', 'fe80::1', 'fec0::1', 'ff02::1'
+  ];
+  for (const address of addresses) {
+    const f = await fixture(t, {
+      env: {
+        HAMI_SFU_ICE_PUBLIC_IP: address,
+        HAMI_SFU_ICE_PORT_MIN: '40000',
+        HAMI_SFU_ICE_PORT_MAX: '49151'
+      }
+    });
+    const { response, body } = await f.api('/api/health');
+    assert.equal(response.status, 200, address);
+    assert.equal(body.publicIceConfigured, false, address);
+    assert.equal(body.mediaTransportStatus, 'signaling_only', address);
+  }
+});
+
+test('server health accepts globally routable IPv4 and IPv6 ICE addresses', async t => {
+  for (const address of ['8.8.8.8', '2606:4700:4700::1111']) {
+    const f = await fixture(t, {
+      env: {
+        HAMI_SFU_ICE_PUBLIC_IP: address,
+        HAMI_SFU_ICE_PORT_MIN: '40000',
+        HAMI_SFU_ICE_PORT_MAX: '49151'
+      }
+    });
+    const { response, body } = await f.api('/api/health');
+    assert.equal(response.status, 200, address);
+    assert.equal(body.publicIceConfigured, true, address);
+    assert.equal(body.mediaTransportStatus, 'configured_not_verified', address);
+  }
+});
+
 test('guest sign-in validates device IDs and request bodies', async t => {
   const f = await fixture(t);
   const invalidDevice = await f.api('/api/session/guest', {

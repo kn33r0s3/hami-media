@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { createServer as createHttpServer } from 'node:http';
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import { promises as fs } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -410,11 +410,48 @@ function makeRoomCard(room, database, presence, viewerId = '') {
   };
 }
 
+// ICE candidates advertised as public must use globally routable addresses.
+// Treat private, shared, loopback, link-local, documentation, benchmarking,
+// multicast and reserved ranges as misconfiguration rather than readiness.
+const NON_PUBLIC_IPV4 = new BlockList();
+for (const [subnet, prefix] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10],
+  ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
+  ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24],
+  ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24],
+  ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4]
+]) {
+  NON_PUBLIC_IPV4.addSubnet(subnet, prefix, 'ipv4');
+}
+
+const GLOBAL_UNICAST_IPV6 = new BlockList();
+GLOBAL_UNICAST_IPV6.addSubnet('2000::', 3, 'ipv6');
+
+const NON_PUBLIC_IPV6 = new BlockList();
+for (const [subnet, prefix] of [
+  ['::', 128], ['::1', 128], ['::ffff:0:0', 96],
+  ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['100::', 64],
+  ['2001::', 23], ['2001:db8::', 32], ['2002::', 16], ['3fff::', 20], ['5f00::', 16],
+  ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]
+]) {
+  NON_PUBLIC_IPV6.addSubnet(subnet, prefix, 'ipv6');
+}
+
+function isPublicIPAddress(address) {
+  const family = isIP(address);
+  if (family === 4) return !NON_PUBLIC_IPV4.check(address, 'ipv4');
+  if (family === 6) {
+    return GLOBAL_UNICAST_IPV6.check(address, 'ipv6') &&
+      !NON_PUBLIC_IPV6.check(address, 'ipv6');
+  }
+  return false;
+}
+
 function hasPublicICEConfiguration(env = process.env) {
   const address = String(env.HAMI_SFU_ICE_PUBLIC_IP || '').trim();
   const min = Number(env.HAMI_SFU_ICE_PORT_MIN);
   const max = Number(env.HAMI_SFU_ICE_PORT_MAX);
-  return Boolean(isIP(address) !== 0 && Number.isInteger(min) && min >= 1 &&
+  return Boolean(isPublicIPAddress(address) && Number.isInteger(min) && min >= 1 &&
     Number.isInteger(max) && max >= min && max <= 65535);
 }
 
