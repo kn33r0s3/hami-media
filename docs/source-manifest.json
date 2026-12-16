@@ -361,7 +361,7 @@
     "sdk/web/hami-direct.js": "984477f84237ef0787f1aefd1ab167cdd4977d0f21266437ab4f990391042ee7",
     "sdk/web/hami-direct.test.js": "71084b1e9e667f55d0b83b20dc51fa3196271b84b59b6ccc3ccce433ca5b712b",
     "sdk/web/hami.js": "49e5ef05e6552e7cc389ccb8be1bb9d27618308a449092363f461d90cd2ab8c0",
-    "sdk/web/hami.test.js": "34418ecf0d0260f2b7ae95fa0bd6619eb0c6c8e50fa63a0731a2dd2d8277da64",
+    "sdk/web/hami.test.js": "9cc6e931aea9f994d30c30b24819c94022d776778d340ab43f024a90fa38bf51",
     "sdk/web/index.cjs": "18e7fe857225cbd32df06348178baf11039bd7661be0673cc14f223797a004a9",
     "sdk/web/index.d.ts": "b1aa0f46436e02b267a58defd845b9a7abe5bd57bff1141cbcc67f52a3218fdc",
     "sdk/web/index.mjs": "4edff018425c96780d936b26f68312cac298f9daa8ba75e30a0728a71e04440f",
