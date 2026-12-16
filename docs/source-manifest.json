@@ -5,7 +5,7 @@
     ".github/FUNDING.yml": "eef168f149f09f1814f3e0471d6be7b941978d138af648b9f1726002c729f31e",
     ".github/copilot-instructions.md": "11ec1bdd9fe69080d9376f18a520046643c82a2b6e6920e6b56f63ba5d45d4e1",
     ".github/prompts/hami-session-1.prompt.md": "3de307033644ac042ed7d54fd89d9e4863b1713214f7e750f4476a3a59345fdb",
-    ".github/workflows/ci.yml": "7bf651d7075d834273d287340cd5b2660606e4e34f18112df26edbf528ca76c4",
+    ".github/workflows/ci.yml": "fe30fc44e54215262d77dc3689d1d1b2b49cfe0f756ac3aeff8d5f1326f1afec",
     ".github/workflows/hami-live-preview-apk.yml": "2a19efb2d3582f046997b43fbc430382fea420209fa6b4fe1f1f4a4c4720bfaf",
     ".gitignore": "57642a92bbcdeeae1731ee44d62dddecbf35eb77e7f105a0ce3e29dca2a6a173",
     "AGENTS.md": "694c39cdf5e8a85f024969ef23ebce9a9bd059846b3f6411447631680bd6f441",
@@ -388,7 +388,7 @@
     "srtp_replay_disable.go": "2d3d22abe00d743f66ed2a4e236cbedd10302d0f5d0896ef856440fc47f472c7",
     "stallgate.go": "1f3be4b1fbe9df07812bc60f20cabb5ceb520ecadfeb71edba237e966b297e3e",
     "stallgate_test.go": "955e900b43d306b36ce59e61fee7a620c9b01e10fb5c00dd5b080490b918d2d4",
-    "test/browser_e2e.mjs": "df33b76f26a45e5f4f75c0727358935a44f1199221d59aa2224c6dacf062a836",
+    "test/browser_e2e.mjs": "8a1546b71f47f4d3302c7172fc68940237920aca6a4338901fe8582f4469f1ed",
     "test/encoded_payload_passthrough_results.txt": "1192306dd753b283a0c161de03f33d957caed305f8c439c25fdd56a9c4bbc13a",
     "test/get_default_offer_sdp.mjs": "40e7f8f28a36fe71dcfcac04549b34f7e87f0618bf00bbbc8aa54b9348c27078",
     "test/get_offer_sdp.mjs": "0753eaeabd14bfd3de45791f35f578e2eba49b464391b0be3abd266bba97eb37",
@@ -410,7 +410,7 @@
     "token_refresh_test.go": "316b1b18280f0cb280aa5f4daea93f5f74c7cde0a917527bcdb3fe724000f56f",
     "turn.go": "dbeb11200c862b92a728ca37f8acde1affd5fbc23af5898c9baebe9310521441",
     "turn_test.go": "a75e67578bf36ebff5eb8cf746b77d502337e1b6c5858c006b147533f4402a4c",
-    "udp_impairment_test.go": "1e989581308d1760bd692bf40cdf7fb590e705106232dcb3b3ce3b83ba2421de",
+    "udp_impairment_test.go": "8fc5071ea2bf9dcf1fc173bd568c99ffe457ddc32adc015f472e563f3d8e9560",
     "whip_prototype_test.go": "5a27708390c6271ca4f7458dec58400858c0f760e52714f3b4cc9cdfa0d88c61"
   },
   "schema": "hami-media-source-manifest/v1"
