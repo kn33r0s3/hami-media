@@ -4245,11 +4245,11 @@ async function main() {
       publisher.cdp, 'client.publishPC', publisherPeerBefore
     );
     const publisherUfragBefore = publisherServerICECredentials.ufrag;
-    const publisherServerICEPassword = publisherServerICECredentials.password;
+    const publisherServerICECredential = publisherServerICECredentials.password;
     const viewerUfragBefore = await getPeerRemoteAnswerUfrag(
       viewer.cdp, 'window.__t02TerminalViewerClient.pc', viewerPeerBefore
     );
-    if (impairmentMode === 'binding-reject' && !publisherServerICEPassword) {
+    if (impairmentMode === 'binding-reject' && !publisherServerICECredential) {
       throw new Error('server ICE password is required for authenticated Binding rejection');
     }
     if (publisherUfragBefore === viewerUfragBefore) {
@@ -4538,7 +4538,7 @@ async function main() {
     const firstImpairmentSnapshot = await setUDPImpairment(
       publisherUfragBefore,
       true,
-      impairmentMode === 'binding-reject' ? publisherServerICEPassword : null
+      impairmentMode === 'binding-reject' ? publisherServerICECredential : null
     );
     recordTelemetry('udp-impairment', {
       type: 'enabled',
