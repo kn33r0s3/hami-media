@@ -66,7 +66,7 @@ public final class MainActivity extends Activity {
     private boolean isDebugLoopbackOrigin(Uri uri) {
         if (!BuildConfig.DEBUG || uri == null || !"http".equalsIgnoreCase(uri.getScheme())) return false;
         String host = uri.getHost();
-        return "10.0.2.2".equals(host) || "localhost".equals(host) || "127.0.0.1".equals(host);
+        return "10.0.2.2".equalsIgnoreCase(host) || "localhost".equalsIgnoreCase(host) || "127.0.0.1".equalsIgnoreCase(host);
     }
 
     private boolean isTrustedHTTPSOrigin(Uri uri) {
@@ -243,14 +243,18 @@ public final class MainActivity extends Activity {
     }
 
     private boolean sameOrigin(Uri uri) {
-        if (uri == null || trustedOrigin == null || !"https".equalsIgnoreCase(uri.getScheme())) return false;
+        if (uri == null || trustedOrigin == null) return false;
         Uri base = Uri.parse(trustedOrigin);
+        String scheme = uri.getScheme();
+        if (scheme == null || !scheme.equalsIgnoreCase(base.getScheme())) return false;
+        if (!"https".equalsIgnoreCase(scheme) && !isDebugLoopbackOrigin(uri)) return false;
         return base.getHost() != null && base.getHost().equalsIgnoreCase(uri.getHost()) &&
             effectivePort(base) == effectivePort(uri);
     }
 
     private int effectivePort(Uri uri) {
-        return uri.getPort() == -1 ? 443 : uri.getPort();
+        if (uri.getPort() != -1) return uri.getPort();
+        return "http".equalsIgnoreCase(uri.getScheme()) ? 80 : 443;
     }
 
     private String readAsset(String name) throws Exception {
