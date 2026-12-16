@@ -331,7 +331,7 @@ func testUDPImpairmentAuthenticatedBindingReject(t *testing.T) {
 	t.Helper()
 	const publisherUfrag = "ServerUfrag1234"
 	const viewerUfrag = "ViewerUfrag123456"
-	const serverICEPassword = "0123456789abcdefghijkl"
+	const serverICECredential = "0123456789abcdefghijkl"
 	remote := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 50002}
 	underlying := newUDPImpairmentTestPacketConn()
 	controller := newUDPImpairmentController()
@@ -882,8 +882,8 @@ type udpImpairmentAgent struct {
 }
 
 var (
-	errInvalidUDPImpairmentUfrag = errors.New("invalid ICE ufrag")
-	errUnknownUDPImpairmentUfrag = errors.New("unknown ICE ufrag")
+	errInvalidUDPImpairmentUfrag    = errors.New("invalid ICE ufrag")
+	errUnknownUDPImpairmentUfrag    = errors.New("unknown ICE ufrag")
 	errInvalidUDPImpairmentMode     = errors.New("invalid UDP impairment mode")
 	errInvalidUDPImpairmentPassword = errors.New("invalid ICE password for binding-reject mode")
 )
