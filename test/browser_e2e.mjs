@@ -94,6 +94,31 @@ async function getPeerRemoteAnswerUfrag(cdp, peerExpression, expectedPeerId) {
   return peer.ufrag;
 }
 
+async function getPeerRemoteAnswerICECredentials(cdp, peerExpression, expectedPeerId) {
+  const peer = await cdp.evalScript(`(() => {
+    const pc = ${peerExpression};
+    if (!pc || !pc.remoteDescription || pc.remoteDescription.type !== 'answer') return null;
+    const peerID = Array.from(window.__hamiT02PeerConnections.entries())
+      .find(([, candidate]) => candidate === pc)?.[0] || null;
+    const ufrags = [...new Set(
+      [...pc.remoteDescription.sdp.matchAll(/^a=ice-ufrag:([A-Za-z0-9+/]{4,256})[ \\t]*\\r?$/gm)]
+        .map(match => match[1])
+    )];
+    const passwords = [...new Set(
+      [...pc.remoteDescription.sdp.matchAll(/^a=ice-pwd:([A-Za-z0-9+/]{22,256})[ \\t]*\\r?$/gm)]
+        .map(match => match[1])
+    )];
+    return ufrags.length === 1 && passwords.length === 1
+      ? { peerID, ufrag: ufrags[0], password: passwords[0] }
+      : null;
+  })()`);
+  if (!peer || peer.peerID !== expectedPeerId ||
+      typeof peer.ufrag !== 'string' || typeof peer.password !== 'string') {
+    throw new Error('server ICE credentials were not available from the expected remote answer');
+  }
+  return { ufrag: peer.ufrag, password: peer.password };
+}
+
 function recordTelemetry(source, detail = {}) {
   if (!telemetryStream || telemetryFinalized) return;
   if (telemetryEventCount >= telemetryEventLimit) {
@@ -3988,11 +4013,16 @@ async function main() {
       })();
       return transportObservationStopPromise;
     };
-    const setUDPImpairment = async (ufrag, enabled) => {
+    const setUDPImpairment = async (ufrag, enabled, icePassword = null) => {
       const response = await fetch(impairmentControlURL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(ufrag ? { ice_ufrag: ufrag, enabled, mode: impairmentMode } : { enabled })
+        body: JSON.stringify(ufrag ? {
+          ice_ufrag: ufrag,
+          enabled,
+          mode: impairmentMode,
+          ...(icePassword ? { ice_pwd: icePassword } : {})
+        } : { enabled })
       });
       const body = await response.json();
       if (!response.ok) throw new Error(`UDP impairment control failed: HTTP ${response.status}`);
@@ -4211,12 +4241,17 @@ async function main() {
     })`);
     const publisherPeerBefore = publisher.cdp.events.filter(event => event.type === 'pc.created').at(-1)?.peerId;
     const viewerPeerBefore = viewer.cdp.events.filter(event => event.type === 'pc.created').at(-1)?.peerId;
-    const publisherUfragBefore = await getPeerRemoteAnswerUfrag(
+    const publisherServerICECredentials = await getPeerRemoteAnswerICECredentials(
       publisher.cdp, 'client.publishPC', publisherPeerBefore
     );
+    const publisherUfragBefore = publisherServerICECredentials.ufrag;
+    const publisherServerICEPassword = publisherServerICECredentials.password;
     const viewerUfragBefore = await getPeerRemoteAnswerUfrag(
       viewer.cdp, 'window.__t02TerminalViewerClient.pc', viewerPeerBefore
     );
+    if (impairmentMode === 'binding-reject' && !publisherServerICEPassword) {
+      throw new Error('server ICE password is required for authenticated Binding rejection');
+    }
     if (publisherUfragBefore === viewerUfragBefore) {
       throw new Error('publisher and viewer remote answers used the same server ICE ufrag');
     }
@@ -4500,7 +4535,11 @@ async function main() {
     }
 
     const faultStartedAt = Date.now();
-    const firstImpairmentSnapshot = await setUDPImpairment(publisherUfragBefore, true);
+    const firstImpairmentSnapshot = await setUDPImpairment(
+      publisherUfragBefore,
+      true,
+      impairmentMode === 'binding-reject' ? publisherServerICEPassword : null
+    );
     recordTelemetry('udp-impairment', {
       type: 'enabled',
       scenario: 'terminal-ice-failure',
