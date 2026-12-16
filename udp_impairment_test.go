@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -322,6 +323,102 @@ func TestUDPImpairmentMuxSTUNBindingOnlyFiltersSelectedUfrag(t *testing.T) {
 	}
 	if controller.activeCount() != 0 {
 		t.Fatalf("active agents after close = %d, want 0", controller.activeCount())
+	}
+	testUDPImpairmentAuthenticatedBindingReject(t)
+}
+
+func testUDPImpairmentAuthenticatedBindingReject(t *testing.T) {
+	t.Helper()
+	const publisherUfrag = "ServerUfrag1234"
+	const viewerUfrag = "ViewerUfrag123456"
+	const serverICEPassword = "0123456789abcdefghijkl"
+	remote := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 50002}
+	underlying := newUDPImpairmentTestPacketConn()
+	controller := newUDPImpairmentController()
+	mux := newUDPImpairmentMux(&udpImpairmentTestMux{conn: underlying}, controller)
+	publisherConn, err := mux.GetConn(publisherUfrag, underlying.LocalAddr())
+	if err != nil {
+		t.Fatalf("GetConn publisher: %v", err)
+	}
+	viewerConn, err := mux.GetConn(viewerUfrag, underlying.LocalAddr())
+	if err != nil {
+		t.Fatalf("GetConn viewer: %v", err)
+	}
+	if _, err := controller.setModeEnabledWithICEPassword(
+		publisherUfrag, true, udpImpairmentModeBindingReject, ""); !errors.Is(err, errInvalidUDPImpairmentPassword) {
+		t.Fatalf("binding-reject accepted an empty ICE password: %v", err)
+	}
+	if _, err := controller.setModeEnabledWithICEPassword(
+		publisherUfrag, true, udpImpairmentModeBindingReject, serverICEPassword); err != nil {
+		t.Fatalf("enable authenticated Binding rejection: %v", err)
+	}
+
+	request, err := stun.Build(
+		stun.TransactionID,
+		stun.BindingRequest,
+		stun.NewShortTermIntegrity(serverICEPassword),
+	)
+	if err != nil {
+		t.Fatalf("build authenticated Binding request: %v", err)
+	}
+	media := []byte("forward after rejected Binding request")
+	got := readUDPImpairmentSequence(t, publisherConn, underlying,
+		udpImpairmentTestDatagram{data: append([]byte(nil), request.Raw...), addr: remote},
+		udpImpairmentTestDatagram{data: media, addr: remote},
+	)
+	if string(got.data) != string(media) || got.addr.String() != remote.String() {
+		t.Fatalf("ReadFrom after authenticated Binding rejection = %q from %v, want media packet", got.data, got.addr)
+	}
+
+	writes := underlying.queuedWrites()
+	if len(writes) != 1 || writes[0].addr.String() != remote.String() {
+		t.Fatalf("underlying writes after rejection = %+v, want one signed error response", writes)
+	}
+	var response stun.Message
+	if err := stun.Decode(writes[0].data, &response); err != nil {
+		t.Fatalf("decode STUN Binding error response: %v", err)
+	}
+	if response.Type != stun.NewType(stun.MethodBinding, stun.ClassErrorResponse) {
+		t.Fatalf("STUN response type = %s, want Binding Error Response", response.Type)
+	}
+	if response.TransactionID != request.TransactionID {
+		t.Fatalf("STUN response transaction ID = %x, want %x", response.TransactionID, request.TransactionID)
+	}
+	var errorCode stun.ErrorCodeAttribute
+	if err := errorCode.GetFrom(&response); err != nil {
+		t.Fatalf("decode STUN error code: %v", err)
+	}
+	if errorCode.Code != stun.CodeBadRequest {
+		t.Fatalf("STUN error code = %d, want %d", errorCode.Code, stun.CodeBadRequest)
+	}
+	if err := stun.NewShortTermIntegrity(serverICEPassword).Check(&response); err != nil {
+		t.Fatalf("STUN Binding error response integrity: %v", err)
+	}
+
+	if n, err := publisherConn.WriteTo(request.Raw, remote); err != nil || n != len(request.Raw) {
+		t.Fatalf("publisher outbound Binding request: n=%d err=%v", n, err)
+	}
+	if n, err := viewerConn.WriteTo(request.Raw, remote); err != nil || n != len(request.Raw) {
+		t.Fatalf("viewer Binding request: n=%d err=%v", n, err)
+	}
+	writes = underlying.queuedWrites()
+	if len(writes) != 2 || !bytes.Equal(writes[1].data, request.Raw) {
+		t.Fatalf("writes after outbound checks = %+v, want only viewer Binding request forwarded", writes)
+	}
+	snapshot := snapshotForAgent(t, controller.snapshotAll(), agentIDForUfrag(publisherUfrag))
+	if snapshot.RejectedBindingRequestsRead != 1 ||
+		snapshot.DroppedBindingRequestsWritten != 1 ||
+		snapshot.DroppedBindingRequestsRead != 1 {
+		t.Fatalf("binding-reject counters = %+v, want one authenticated rejection and one outbound request drop", snapshot)
+	}
+	if err := publisherConn.Close(); err != nil {
+		t.Fatalf("close publisher conn: %v", err)
+	}
+	if err := viewerConn.Close(); err != nil {
+		t.Fatalf("close viewer conn: %v", err)
+	}
+	if controller.activeCount() != 0 {
+		t.Fatalf("active impairment agents after cleanup = %d, want 0", controller.activeCount())
 	}
 }
 
