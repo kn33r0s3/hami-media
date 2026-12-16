@@ -206,7 +206,7 @@ jobs:
           HAMI_E2E_BINARY: ${{ runner.temp }}/hami-media-browser
           HAMI_E2E_RESULTS: ${{ runner.temp }}/hami-t02-terminal-failure-results.json
           HAMI_E2E_TELEMETRY: ${{ runner.temp }}/hami-t02-terminal-failure-telemetry.jsonl
-        run: go test -run '^TestBrowserServeTerminalFailureReconnect
+        run: go test -run TestBrowserServeTerminalFailureReconnect -count=1 -v -timeout=5m .
       - name: upload browser recovery evidence
         if: always()
         uses: actions/upload-artifact@v4
