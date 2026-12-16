@@ -2,7 +2,7 @@
 
 **Repository:** [kn33r0s3/hami-media](https://github.com/kn33r0s3/hami-media)  
 **Branch:** `main`  
-**Source snapshot:** `09dbce11c64e37d5589286e61c6b3eff0b0736b5`
+**Source snapshot:** `1fac5e3eafd43e00296c9699d91a899a9735f41c`
 **Snapshot date:** 11 December 2026
 
 This snapshot reconciles the complete tracked-file and Go test inventories
