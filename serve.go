@@ -21,6 +21,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -288,6 +289,7 @@ type serveState struct {
 	peerPresence map[serveMemberKey]map[chan sseEvent]servePeerPresence
 	chatLimiter  *rateLimiter
 	joinLimits   *joinRateLimits
+	sessions     map[serveMemberKey]string
 }
 
 type serveMemberKey struct {
@@ -343,6 +345,7 @@ func publisherMediaTracks(router *sfuRouter, publisherID string) []serveMediaTra
 }
 
 type serveChatMessage struct {
+	ID   string    `json:"id"`
 	From string    `json:"from"`
 	Text string    `json:"text"`
 	At   time.Time `json:"at"`
@@ -355,8 +358,9 @@ func newServeState() *serveState {
 		chat:         make(map[string][]serveChatMessage),
 		closedRooms:  make(map[string]bool),
 		peerPresence: make(map[serveMemberKey]map[chan sseEvent]servePeerPresence),
-		chatLimiter:  newRateLimiter(joinLimitPerIPPerMin, time.Minute),
+		chatLimiter:  newRateLimiter(chatLimitPerIPPerMin, time.Minute),
 		joinLimits:   newJoinRateLimits(),
+		sessions:     make(map[serveMemberKey]string),
 	}
 }
 
@@ -1265,6 +1269,7 @@ func serveHandlePublisher(server *m7hRemoteSFUServer, state *serveState) http.Ha
 			Renditions  []string `json:"renditions,omitempty"`
 			Token       string   `json:"token"`
 			DisplayName string   `json:"display_name"`
+			SessionID   string   `json:"session_id,omitempty"`
 		}
 		if err := decodeM7HJSON(w, r, &request); err != nil {
 			writeM7HJSONError(w, http.StatusBadRequest, err)
@@ -1290,12 +1295,34 @@ func serveHandlePublisher(server *m7hRemoteSFUServer, state *serveState) http.Ha
 		defer server.stateOps.RUnlock()
 		unlockEndpoint := server.lockEndpoint("publisher", request.PublisherID)
 		defer unlockEndpoint()
-		server.mu.Lock()
-		if _, exists := server.publishers[request.PublisherID]; exists {
+		// Replace-fencing: the same authenticated identity publishing again
+		// (second device, reconnect after a stale session) evicts the old
+		// connection instead of trapping the human behind a 409. Pointer
+		// checks in cleanupServePublisherPeer fence the old peer's delayed
+		// callbacks from deleting this replacement.
+		server.mu.RLock()
+		_, publisherExists := server.publishers[request.PublisherID]
+		server.mu.RUnlock()
+		if publisherExists {
+			for _, key := range server.router.trackKeysForPublisher(request.PublisherID) {
+				_ = server.router.unregisterTrack(key)
+			}
+			_ = server.router.unregisterPublisher(request.PublisherID)
+			server.mu.Lock()
+			if old, exists := server.publishers[request.PublisherID]; exists {
+				if old.peer != nil {
+					_ = old.peer.Close()
+				}
+				delete(server.publishers, request.PublisherID)
+				server.admission.releasePublisher()
+			}
+			server.router.mu.Lock()
+			delete(server.router.m7hPublisherReceiveStats, request.PublisherID)
+			server.router.mu.Unlock()
 			server.mu.Unlock()
-			writeM7HJSONError(w, http.StatusConflict, fmt.Errorf("publisher %q already exists", request.PublisherID))
-			return
+			state.removeMember(roomID, request.PublisherID)
 		}
+		server.mu.Lock()
 		if server.publisherLimitReached() {
 			server.mu.Unlock()
 			writeM7HJSONError(w, http.StatusServiceUnavailable, fmt.Errorf("publisher limit reached"))
@@ -1348,6 +1375,11 @@ func serveHandlePublisher(server *m7hRemoteSFUServer, state *serveState) http.Ha
 			JoinedAt: time.Now(),
 			Tracks:   []serveMediaTrack{},
 		})
+		if request.SessionID != "" {
+			state.mu.Lock()
+			state.sessions[serveMemberKey{room: roomID, id: request.PublisherID}] = request.SessionID
+			state.mu.Unlock()
+		}
 		watchServePeerLifecycle(peer, func() {
 			cleanupServePublisherPeer(server, state, roomID, request.PublisherID, peer)
 		})
@@ -1367,6 +1399,7 @@ func serveHandlePublisherLeave(server *m7hRemoteSFUServer, state *serveState) ht
 			RoomID      string `json:"room_id,omitempty"`
 			PublisherID string `json:"publisher_id"`
 			Token       string `json:"token"`
+			SessionID   string `json:"session_id,omitempty"`
 		}
 		if err := decodeM7HJSON(w, r, &request); err != nil {
 			writeM7HJSONError(w, http.StatusBadRequest, err)
@@ -1389,6 +1422,17 @@ func serveHandlePublisherLeave(server *m7hRemoteSFUServer, state *serveState) ht
 		defer server.stateOps.RUnlock()
 		unlockEndpoint := server.lockEndpoint("publisher", request.PublisherID)
 		defer unlockEndpoint()
+		// Session fencing: a displaced old session's leave must not evict
+		// the replacement publisher with the same identity.
+		if request.SessionID != "" {
+			state.mu.Lock()
+			current := state.sessions[serveMemberKey{room: roomID, id: request.PublisherID}]
+			state.mu.Unlock()
+			if current != "" && current != request.SessionID {
+				writeM7HJSON(w, http.StatusOK, map[string]string{"left": request.PublisherID, "fenced": "stale-session"})
+				return
+			}
+		}
 		// Remove publisher tracks from all viewers.
 		for _, key := range server.router.trackKeysForPublisher(request.PublisherID) {
 			_ = server.router.unregisterTrack(key)
@@ -1453,12 +1497,21 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 		defer server.stateOps.RUnlock()
 		unlockEndpoint := server.lockEndpoint("viewer", subscriberID)
 		defer unlockEndpoint()
-		server.mu.Lock()
-		if _, exists := server.viewers[subscriberID]; exists {
+		// Replace-fencing for viewers, same human rule as publishers:
+		// a reconnecting viewer evicts its stale subscription.
+		server.mu.RLock()
+		_, viewerExists := server.viewers[subscriberID]
+		server.mu.RUnlock()
+		if viewerExists {
+			server.mu.Lock()
+			if _, exists := server.viewers[subscriberID]; exists {
+				delete(server.viewers, subscriberID)
+				server.admission.releaseSubscriber()
+			}
 			server.mu.Unlock()
-			writeM7HJSONError(w, http.StatusConflict, fmt.Errorf("viewer %q already exists", subscriberID))
-			return
+			_ = server.router.removeViewer(subscriberID)
 		}
+		server.mu.Lock()
 		if server.subscriberLimitReached() {
 			server.mu.Unlock()
 			writeM7HJSONError(w, http.StatusServiceUnavailable, fmt.Errorf("subscriber limit reached"))
@@ -1755,6 +1808,7 @@ func serveHandleChat(w http.ResponseWriter, r *http.Request, server *m7hRemoteSF
 		return
 	}
 	var request struct {
+		ID    string `json:"id"`
 		Token string `json:"token"`
 		Text  string `json:"text"`
 		From  string `json:"from"`
@@ -1816,9 +1870,18 @@ func serveHandleChat(w http.ResponseWriter, r *http.Request, server *m7hRemoteSF
 		from = "anonymous"
 	}
 	msg := serveChatMessage{
+		ID:   strings.TrimSpace(request.ID),
 		From: from,
 		Text: request.Text,
 		At:   time.Now(),
+	}
+	if msg.ID == "" {
+		randomID := make([]byte, 16)
+		if _, err := rand.Read(randomID); err == nil {
+			msg.ID = fmt.Sprintf("chat-%x", randomID)
+		} else {
+			msg.ID = fmt.Sprintf("chat-%d", time.Now().UnixNano())
+		}
 	}
 	state.addChat(room, msg)
 	writeM7HJSON(w, http.StatusOK, map[string]string{"sent": "ok"})

@@ -79,9 +79,54 @@ With Gradle and the Android SDK installed, build from the repository root:
 gradle -p examples/android/hami-live -PhamiLiveApiOrigin=https://live.example.com :app:assembleDebug
 ~~~
 
-Alternatively, export HAMI_LIVE_API_ORIGIN and omit the -P argument. This example currently includes Gradle wrapper properties but not the wrapper launcher/JAR, so use an installed Gradle distribution until a wrapper is added.
+Alternatively, export HAMI_LIVE_API_ORIGIN and omit the -P argument. The repository now includes the Gradle wrapper launcher/JAR for Gradle 9.9.4; run `./gradlew app:assembleDebug`.
 
 That is the only deployment endpoint supplied to the Android application. The media server URL, room placement, tokens and secrets remain owned by the app backend. A build with no configured app origin shows an operator configuration notice; it does not ask a customer to configure infrastructure.
+
+## Morning portrait demo
+
+The Hami Live demo is available on:
+
+- Loopback: `http://127.0.0.1:18180`
+- LAN: `http://192.168.254.32:18180`
+- Public URL: none verified; the Quick Tunnel was HTTP/DNS 000 and HTTP signaling/UDP media are separate
+
+Current process IDs: Hami SFU `67135` on TCP 8080, demo backend `70235` on TCP 18180, coturn `43409` on TCP/UDP 3478. Stop only processes started for this task with `kill 70235 67135 43409` if cleanup is needed; leave any pre-existing process on 18080 intact.
+
+Host steps:
+
+1. Open the loopback or LAN URL in a browser.
+2. Continue as guest or sign in.
+3. Create or open a room.
+4. Join as host and publish the fake portrait source if a real camera is unavailable.
+
+Viewer steps:
+
+1. Open a second browser tab or same-Wi-Fi device.
+2. Join the same room as viewer.
+3. Verify portrait decoding, chat, mute/unmute, leave/rejoin and host-drop state from the live stats and evidence logs.
+
+Phone: no adb device or emulator binary was available. Install the fresh APK manually:
+`adb install -r -g app/build/outputs/apk/debug/app-debug.apk`, then open it and open the LAN URL. A phone camera remains unverified until installed and tested on-device.
+
+Evidence: `evidence-20261215-night/` contains raw logs, screenshots, APK SHA, test counts and honest blockers.
+
+## Product-ready browser proof table
+
+| Area | Evidence status | Raw result |
+|---|---|---|
+| Host portrait 720x1280 | PASS synthetic/loopback | 252 encoded frames, ICE connected, fake-canvas labeled. |
+| Viewer portrait decode | PASS synthetic/loopback | 389 decoded frames, 29.9955 fps, 720x1280, p99 50.1 ms. |
+| Mute/unmute, leave/rejoin | PASS synthetic/loopback | Audio/video mute toggled; rejoin published; host/viewer leave completed. |
+| Host drop/late join | PASS synthetic/loopback | Viewer post-drop publisher count 0 and late subscriber decoded live track. |
+| Chat exact-once live 20+20 | PASS rebuilt bundle twice | Both sides sent/received 20 exact IDs; duplicate_events=0. |
+| Co-host 2/5/10 decode | FAIL live | Seat approvals 9/10 pass; live multi-publisher media not measured twice. |
+| Wrong/expired/wrong-room tokens | PASS | Wrong-room, wrong-token and expired token probes returned 401. |
+| Seat 10 / 11th reject | PASS | 10 joins, 9 approvals, 10th approval 409 live/API. |
+| Public tunnel | FAIL | Quick Tunnel DNS/HTTP 000; no public signaling/media claim. |
+| TURN relay | FAIL | Coturn relay-only browser did not discover a video track. |
+| 300 staged ramp | FAIL | No exact-mix, two-run, swapout-zero ramp evidence. |
+| Android APK | PASS build / FAIL install | Fresh 947145-byte APK SHA-256 `48e59c5e7b09373f9b616bed9a2f9e83715732988a87d443184ee42c9000c08d`; no adb device/emulator available. |
 
 ## Demo data and production boundary
 

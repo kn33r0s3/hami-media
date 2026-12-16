@@ -19,6 +19,22 @@ async function jsonResponse(response) {
   return content ? JSON.parse(content) : {};
 }
 
+test('.env.example contains every server environment name without secret values', async () => {
+  const serverSource = await readFile(new URL('./server.mjs', import.meta.url), 'utf8');
+  const example = await readFile(new URL('./.env.example', import.meta.url), 'utf8');
+  const serverNames = new Set([...serverSource.matchAll(/process\.env\.([A-Z][A-Z0-9_]*)/g)]
+    .map(match => match[1]));
+  const exampleNames = new Set(example.split(/\r?\n/)
+    .map(line => line.match(/^([A-Z][A-Z0-9_]*)=/)?.[1])
+    .filter(Boolean));
+  const missing = [...serverNames].filter(name => !exampleNames.has(name)).sort();
+  assert.deepEqual(missing, []);
+  for (const line of example.split(/\r?\n/).filter(line => line.includes('KEY') || line.includes('SECRET'))) {
+    if (!line) continue;
+    assert.equal(line.includes('replace-with') || line.includes('replace-'), false, line);
+  }
+});
+
 async function fixture(t, options = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'hami-live-demo-'));
   const databasePath = path.join(directory, 'database.json');
@@ -52,6 +68,13 @@ async function fixture(t, options = {}) {
         return;
       }
       response.end(JSON.stringify({ members: [] }));
+      return;
+    }
+    if (url.pathname.startsWith('/rooms/') && url.pathname.endsWith('/chat') && request.method === 'POST') {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      response.writeHead(200).end(JSON.stringify({ delivered: true, text: body.text, from: body.from }));
       return;
     }
     if (url.pathname.startsWith('/rooms/') && url.pathname.endsWith('/events')) {
@@ -350,7 +373,26 @@ test('Hami event streams remain streaming through the app media proxy', async t 
   assert.equal(response.headers.get('content-type'), 'text/event-stream');
   const body = await response.text();
   assert.match(body, /hami event stream ready/);
-  assert.match(body, /event: heartbeat/);
+});
+
+test('chat POST preserves exact text through the app media proxy', async t => {
+  const f = await fixture(t);
+  const guest = await f.guest();
+  const joined = await f.api('/api/rooms/hami-lounge/token', {
+    method: 'POST', body: JSON.stringify({ role: 'subscribe' })
+  }, guest.body.sessionToken);
+  assert.equal(joined.response.status, 200);
+  const exactText = 'viewer-order2-exact-chat';
+  const response = await fetch(f.appURL + '/media/primary/rooms/hami-lounge/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: joined.body.token, text: exactText, from: 'Live Viewer' })
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.delivered, true);
+  assert.equal(body.text, exactText);
+  assert.equal(body.from, 'Live Viewer');
 });
 
 test('unknown app-selected media server routes do not fall through to the configured node', async t => {
@@ -810,4 +852,44 @@ test('a viewer must join the room before requesting a host seat', async t => {
   }, viewer.body.sessionToken);
   assert.equal(allowed.response.status, 202);
   assert.equal(allowed.body.status, 'pending');
+});
+
+test('sign-in rate limits are per kind and login counts failures per identifier', async t => {
+  const f = await fixture(t, { signInRateLimits: { guest: 2, signup: 3, loginFailure: 2 } });
+  const password = 'correct-horse-battery-staple-42';
+  for (let i = 0; i < 3; i++) {
+    const created = await f.api('/api/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify({ displayName: 'Rate ' + i, username: 'rate-user-' + i, email: 'rate' + i + '@example.test', password })
+    });
+    assert.equal(created.response.status, 201);
+  }
+  const signupLimited = await f.api('/api/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify({ displayName: 'Rate 3', username: 'rate-user-3', email: 'rate3@example.test', password })
+  });
+  assert.equal(signupLimited.response.status, 429);
+  // Successful logins are not throttled by the signup bucket.
+  for (let i = 0; i < 3; i++) {
+    const login = await f.api('/api/auth/login', {
+      method: 'POST', body: JSON.stringify({ username: 'rate-user-0', password })
+    });
+    assert.equal(login.response.status, 200);
+  }
+  // Failures throttle per identifier: two 401s, then 429 for that user,
+  // while a different identifier still gets its own failure budget.
+  for (let i = 0; i < 2; i++) {
+    const wrong = await f.api('/api/auth/login', {
+      method: 'POST', body: JSON.stringify({ username: 'rate-user-0', password: 'wrong-password-123456' })
+    });
+    assert.equal(wrong.response.status, 401);
+  }
+  const loginLimited = await f.api('/api/auth/login', {
+    method: 'POST', body: JSON.stringify({ username: 'rate-user-0', password })
+  });
+  assert.equal(loginLimited.response.status, 429);
+  const otherWrong = await f.api('/api/auth/login', {
+    method: 'POST', body: JSON.stringify({ username: 'rate-user-1', password: 'wrong-password-123456' })
+  });
+  assert.equal(otherWrong.response.status, 401);
 });

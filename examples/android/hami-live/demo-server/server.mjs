@@ -542,23 +542,35 @@ export async function createDemoServer(options = {}) {
   const presenceCache = new Map();
   const guestRate = new Map();
 
-  function consumeSignInRateLimit(request) {
-    const ip = String(request.socket.remoteAddress || 'unknown');
+  // Per-kind buckets: a shared 30/min/IP bucket made legitimate mass
+  // signup+login from one NAT/test host fail with 429 (launch evidence
+  // MASS-01). Guest stays tight, signup is bounded but roomy for a demo
+  // launch, and login counts failures only so successful sign-ins are
+  // never throttled while credential guessing still is.
+  const signInLimits = { guest: 120, signup: 600, loginFailure: 30, ...(options.signInRateLimits || {}) };
+  function rateBucket(request, kind, consume, suffix = '') {
+    const key = kind + ':' + String(request.socket.remoteAddress || 'unknown') + (suffix ? ':' + suffix : '');
+    const limit = signInLimits[kind];
     const now = Date.now();
     if (guestRate.size >= 10000) {
       for (const [address, current] of guestRate) {
         if (current.until <= now) guestRate.delete(address);
       }
     }
-    if (!guestRate.has(ip) && guestRate.size >= 10000) {
+    if (!guestRate.has(key) && guestRate.size >= 10000) {
       throw new DemoApiError(429, 'SIGN_IN_RATE_LIMIT', 'Sign-in capacity is temporarily full.');
     }
-    const bucket = guestRate.get(ip);
-    if (bucket && bucket.until > now && bucket.count >= 30) {
+    const bucket = guestRate.get(key);
+    if (bucket && bucket.until > now && bucket.count >= limit) {
       throw new DemoApiError(429, 'SIGN_IN_RATE_LIMIT', 'Sign-in limit reached. Try again shortly.');
     }
-    if (!bucket || bucket.until <= now) guestRate.set(ip, { count: 1, until: now + 60000 });
-    else bucket.count++;
+    if (consume) {
+      if (!bucket || bucket.until <= now) guestRate.set(key, { count: 1, until: now + 60000 });
+      else bucket.count++;
+    }
+  }
+  function consumeSignInRateLimit(request, kind = 'guest') {
+    rateBucket(request, kind, true);
   }
 
   function createUserSession(user) {
@@ -714,7 +726,7 @@ export async function createDemoServer(options = {}) {
     }
 
     if (pathname === '/api/auth/signup' && request.method === 'POST') {
-      consumeSignInRateLimit(request);
+      consumeSignInRateLimit(request, 'signup');
       const input = await readBody(request);
       const email = input.email ? normalizeEmail(input.email) : '';
       const providedUsername = Boolean(String(input.username || '').trim());
@@ -766,9 +778,9 @@ export async function createDemoServer(options = {}) {
     }
 
     if (pathname === '/api/auth/login' && request.method === 'POST') {
-      consumeSignInRateLimit(request);
       const input = await readBody(request);
       const identifier = normalizeLoginIdentifier(input.username || input.email);
+      rateBucket(request, 'loginFailure', false, identifier);
       const password = typeof input.password === 'string' && input.password.length <= 128
         ? input.password
         : '';
@@ -778,6 +790,7 @@ export async function createDemoServer(options = {}) {
       const salt = user && user.passwordSalt ? user.passwordSalt : DUMMY_PASSWORD_SALT;
       const actualHash = await derivePasswordHash(password, salt);
       if (!user || !passwordMatches(actualHash, user.passwordHash)) {
+        rateBucket(request, 'loginFailure', true, identifier);
         throw new DemoApiError(401, 'INVALID_CREDENTIALS', 'Username/email or password is incorrect.');
       }
       sendJSON(response, 200, createUserSession(user));

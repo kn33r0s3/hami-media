@@ -73,14 +73,17 @@ func validateRoomsPerNode(current int) error {
 
 // --- 8.5 rate limits ----------------------------------------------------------
 
-// Rate limits (stated, tested): joins 10/min per IP and 5/min per
-// account; signaling messages 60/min per IP and 30/min per account.
-// A burst of 5 joins is allowed; the 6th within the minute is not.
+// Rate limits: per-IP is a coarse abuse ceiling only. Nepali mobile
+// NAT/CGNAT puts crowds behind one IP; a 10-publisher room plus viewers,
+// chat and reconnects legitimately exceeds tiny per-IP caps (measured
+// 16 Dec 2026: co-host joins and chat hit 429). Admission caps, token
+// auth and per-account limits are the real bound.
 const (
-	joinLimitPerIPPerMin        = 10
-	joinLimitPerAccountPerMin   = 5
-	signalLimitPerIPPerMin      = 60
-	signalLimitPerAccountPerMin = 30
+	joinLimitPerIPPerMin        = 600
+	joinLimitPerAccountPerMin   = 60
+	chatLimitPerIPPerMin        = 6000
+	signalLimitPerIPPerMin      = 6000
+	signalLimitPerAccountPerMin = 600
 )
 
 // rateLimiter is a fixed-window counter per key. It is deliberately

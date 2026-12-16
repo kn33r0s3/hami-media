@@ -91,6 +91,83 @@ function signedToken(claims) {
   return Buffer.from(JSON.stringify(claims)).toString('base64url') + '.signature';
 }
 
+test('chat dedupe ignores repeated message IDs in a bounded seen set', async () => {
+  const sources = [];
+  const received = [];
+  const factory = () => {
+    const listeners = new Map();
+    const source = {
+      addEventListener(name, handler) {
+        const handlers = listeners.get(name) || new Set();
+        handlers.add(handler);
+        listeners.set(name, handlers);
+      },
+      close() {},
+      emit(name, data) {
+        for (const handler of listeners.get(name) || []) {
+          handler({ data: JSON.stringify(data) });
+        }
+      }
+    };
+    sources.push(source);
+    return source;
+  };
+  const { client } = newClient({
+    eventSourceFactory: factory,
+    onChat(message) {
+      received.push(message);
+    }
+  });
+  client._ensureToken = async () => {};
+  client.connectEvents();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  sources[0].emit('chat', { id: 'chat-1', from: 'Host', text: 'exact text', at: '2026-12-15T00:00:00Z' });
+  sources[0].emit('chat', { id: 'chat-1', from: 'Host', text: 'exact text', at: '2026-12-15T00:00:00Z' });
+  sources[0].emit('chat', { id: 'chat-2', from: 'Viewer', text: 'second text', at: '2026-12-15T00:00:01Z' });
+  assert.deepEqual(received.map(message => message.id), ['chat-1', 'chat-2']);
+});
+
+test('chat dedupe preserves 20+20 exact-once messages across replay and rejoin', async () => {
+  const sources = [];
+  const received = [];
+  const factory = () => {
+    const listeners = new Map();
+    const source = {
+      addEventListener(name, handler) {
+        const handlers = listeners.get(name) || new Set();
+        handlers.add(handler);
+        listeners.set(name, handlers);
+      },
+      close() {},
+      emit(name, data) {
+        for (const handler of listeners.get(name) || []) handler({ data: JSON.stringify(data) });
+      }
+    };
+    sources.push(source);
+    return source;
+  };
+  const { client } = newClient({
+    eventSourceFactory: factory,
+    onChat(message) { received.push(message); }
+  });
+  client._ensureToken = async () => {};
+  client.connectEvents();
+  await new Promise(resolve => setTimeout(resolve, 50));
+
+  for (let i = 0; i < 20; i++) {
+    sources[0].emit('chat', { id: `host-epoch1-${i}`, from: 'Host', text: `host-${i}`, at: `2026-12-15T00:00:${i}` });
+  }
+  for (let i = 0; i < 20; i++) {
+    sources[0].emit('chat', { id: `viewer-epoch1-${i}`, from: 'Viewer', text: `viewer-${i}`, at: `2026-12-15T00:01:${i}` });
+  }
+  for (let replay = 0; replay < 3; replay++) {
+    for (let i = 0; i < 20; i++) sources[0].emit('chat', { id: `host-epoch1-${i}`, from: 'Host', text: `host-${i}` });
+  }
+  assert.equal(received.length, 40);
+  assert.deepEqual(received.slice(0, 20).map(message => message.text), Array.from({ length: 20 }, (_, i) => `host-${i}`));
+  assert.deepEqual(received.slice(20, 40).map(message => message.text), Array.from({ length: 20 }, (_, i) => `viewer-${i}`));
+});
+
 test('event stream reconnects and rehydrates room members after a server restart', async () => {
   const sources = [];
   const joined = [];

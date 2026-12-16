@@ -131,6 +131,7 @@
     this.rtcConfiguration = opts.rtcConfiguration || null;
     this.displayName = opts.displayName || '';
     this.simulcast = opts.simulcast === true;
+    this._sessionID = 'sess-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
     this.pc = null;
     this.publishPC = null; // separate PC for publishing
     this._subscriptionTracks = null;
@@ -145,6 +146,9 @@
     this.onChat = opts.onChat || null;
     this.onPeerSignal = opts.onPeerSignal || null;
     this.autoReconnect = opts.autoReconnect === true;
+    this._chatSeenIDs = new Set();
+    this._chatSeenOrder = [];
+    this._chatSequence = 0;
     this._pcFactory = opts.pcFactory || function (config) {
       if (typeof global.RTCPeerConnection !== 'function') throw HamiError('UNSUPPORTED_PLATFORM', 'RTCPeerConnection is not available in this runtime');
       return new global.RTCPeerConnection(config);
@@ -285,6 +289,7 @@
         await this._post('/publisher/leave', {
           room_id: this.room,
           publisher_id: this.publisherID,
+          session_id: this._sessionID,
           token: this.token
         });
       } else if (this.viewerLeavePath && this.viewerID && this.subscriberID) {
@@ -581,7 +586,8 @@
         offer: localSDP,
         renditions: this.simulcast ? LAYERS.slice() : [],
         token: this.token,
-        display_name: this.displayName
+        display_name: this.displayName,
+        session_id: this._sessionID
       });
       registered = true;
       if (!ans.answer) throw HamiError('SERVER_ERROR', 'publish answer missing');
@@ -594,7 +600,7 @@
       return { published: tracks.length, simulcast: this.simulcast, renditions: this.simulcast ? LAYERS.slice() : [] };
     } catch (error) {
       if (registered) {
-        try { await this._post('/publisher/leave', { room_id: this.room, publisher_id: this.publisherID, token: this.token }); }
+        try { await this._post('/publisher/leave', { room_id: this.room, publisher_id: this.publisherID, session_id: this._sessionID, token: this.token }); }
         catch (_) { /* best-effort server cleanup */ }
       }
       try { publishPC.close(); } catch (_) { /* already closed */ }
@@ -917,6 +923,7 @@
       await this._post('/publisher/leave', {
         room_id: this.room,
         publisher_id: this.publisherID,
+        session_id: this._sessionID,
         token: this.token
       });
     } catch (error) {
@@ -975,6 +982,14 @@
       source.addEventListener('publisher-joined', function (ev) {
         var data = JSON.parse(ev.data);
         if (self.onMemberJoined) self.onMemberJoined(data);
+        // Human continuity: if a publisher we watch rejoins/replaces its
+        // session (second device, reconnect), our subscription still points
+        // at the dead track. Refresh track IDs and resubscribe same layer.
+        var joinedID = data && (data.id || data.publisher_id || data.publisherID);
+        if (joinedID && self.pc && self._subscriptionTracks &&
+            self._subscriptionTracks.some(function (t) { return t.publisherID === joinedID; })) {
+          self._resubscribeAfterRejoin(joinedID);
+        }
       });
       source.addEventListener('publisher-left', function (ev) {
         var data = JSON.parse(ev.data);
@@ -982,6 +997,16 @@
       });
       source.addEventListener('chat', function (ev) {
         var data = JSON.parse(ev.data);
+        var chatID = data && data.id
+          ? String(data.id)
+          : [data && data.from, data && data.text, data && data.at].join('|');
+        if (self._chatSeenIDs.has(chatID)) return;
+        self._chatSeenIDs.add(chatID);
+        self._chatSeenOrder.push(chatID);
+        if (self._chatSeenOrder.length > 1024) {
+          var expiredID = self._chatSeenOrder.shift();
+          self._chatSeenIDs.delete(expiredID);
+        }
         if (self.onChat) self.onChat(data);
       });
       source.addEventListener('peer-signal', function (ev) {
@@ -1088,10 +1113,13 @@
 
   // S10: send a chat message.
   HamiClient.prototype.sendChat = async function (text) {
+    var sender = this.displayName || this.publisherID || this.viewerID || 'anonymous';
+    var messageID = sender + ':' + Date.now() + ':' + (++this._chatSequence);
     return this._post('/rooms/' + encodeURIComponent(this.room) + '/chat', {
       token: this.token,
       text: text,
-      from: this.displayName || this.publisherID || this.viewerID || 'anonymous'
+      from: sender,
+      id: messageID
     });
   };
 
@@ -1115,6 +1143,45 @@
       this.viewerID || this.publisherID,
       room || this.room
     );
+  };
+
+  HamiClient.prototype._resubscribeAfterRejoin = async function (publisherID) {
+    if (this._resubscribing) return;
+    this._resubscribing = true;
+    try {
+      var layer = this._subscriptionLayer || this.layer || 'top';
+      var oldTracks = (this._subscriptionTracks || []).slice();
+      var members = [];
+      for (var i = 0; i < 20; i++) {
+        var result = await this.getMembers();
+        members = result.members || [];
+        var member = members.find(function (m) { return m.id === publisherID; });
+        if (member && (member.tracks || []).some(function (t) { return t.kind === 'video'; })) break;
+        await new Promise(function (r) { setTimeout(r, 500); });
+      }
+      var fresh = [];
+      oldTracks.forEach(function (t) {
+        if (t.publisherID !== publisherID) { fresh.push(t); return; }
+        var m = members.find(function (x) { return x.id === publisherID; });
+        var track = m && (m.tracks || []).find(function (x) { return x.kind === t.kind; });
+        if (track) fresh.push({ publisherID: publisherID, trackID: track.id, kind: t.kind });
+      });
+      if (!fresh.length || !this.pc) return;
+      try {
+        await this._post('/viewer/leave', {
+          room_id: this.room, viewer_id: this.viewerID,
+          subscriber_id: this.subscriberID, token: this.token
+        });
+      } catch (_) { /* replacement may already have evicted us */ }
+      try { this.pc.close(); } catch (_) {}
+      this.pc = null;
+      this._subscriptionTracks = null;
+      await this.subscribeTracks(fresh, { layer: layer, switching: true });
+    } catch (error) {
+      if (this.onError) this.onError(error);
+    } finally {
+      this._resubscribing = false;
+    }
   };
 
   HamiClient.prototype.switchLayer = async function (layer) {
@@ -1182,6 +1249,7 @@
         await this._post('/publisher/leave', {
           room_id: this.room,
           publisher_id: this.publisherID,
+          session_id: this._sessionID,
           token: this.token
         });
       } catch (e) { /* best effort */ }
@@ -1219,7 +1287,7 @@
       return { iceServers: [] };
     }
     return {
-      iceTransportPolicy: 'relay',
+      iceTransportPolicy: 'all', // TURN is a fallback, never a trap: direct/srflx first
       iceServers: [{
         urls: claims.turn_url,
         username: claims.turn_username,
@@ -1246,6 +1314,27 @@
   HamiClient.scrubDetail = scrubDetail;
   HamiClient.HamiError = HamiError;
   HamiClient.setH264CodecPreference = setH264CodecPreference;
+  // Low-end dignity formula (own derivation, launch-safe pure helper):
+  // choose the richest rendition whose bitrate fits 70% of measured
+  // downlink after reserving 32kbps audio + 8kbps chat/presence, so a
+  // weak phone keeps sound, chat and a moving face instead of freezing
+  // on a flagship picture. Deadline discard: a frame older than two
+  // frame intervals plus 120ms is worth less than the next keyframe.
+  function dignityTier(input) {
+    input = input || {};
+    var down = Math.max(0, Number(input.downlinkKbps) || 0);
+    var budget = Math.max(0, down * 0.7 - 40);
+    if (budget >= 1500) return { layer: 'top', fps: 30, audioKbps: 32, posterThumbs: false, budgetKbps: Math.round(budget) };
+    if (budget >= 500) return { layer: 'middle', fps: 30, audioKbps: 24, posterThumbs: true, budgetKbps: Math.round(budget) };
+    if (budget >= 180) return { layer: 'base', fps: 15, audioKbps: 16, posterThumbs: true, budgetKbps: Math.round(budget) };
+    return { layer: 'audio-poster', fps: 0, audioKbps: 12, posterThumbs: true, budgetKbps: Math.round(budget) };
+  }
+  function shouldDiscardFrame(frameAgeMs, fps) {
+    var interval = fps > 0 ? 1000 / fps : 1000 / 15;
+    return Number(frameAgeMs) > interval * 2 + 120;
+  }
+  HamiClient.dignityTier = dignityTier;
+  HamiClient.shouldDiscardFrame = shouldDiscardFrame;
   HamiClient.simulcastEncodingParameters = simulcastEncodingParameters;
   global.HamiClient = HamiClient;
   if (typeof module !== 'undefined' && module.exports) module.exports = HamiClient;

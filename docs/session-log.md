@@ -1726,3 +1726,132 @@ Browser token expiry/refresh is PASS at same-host scope, with the synthetic-trig
 - **Admission and cleanup:** Across 195 server samples, maxima remained one publisher, one subscriber, two tracks, and two subscriptions; no duplicate admission was observed. Explicit publisher/viewer leave actions both fulfilled; publisher leave stayed closed with zero publisher requests afterward. The ghost check passed, final counts were zero for publishers/subscribers/tracks/subscriptions, and maximum RTP queue drops were zero.
 - **Result and evidence:** The test's temporary result JSON was removed after exit; nine CDP shutdown messages were interleaved with its JSON in stdout. The complete JSON was reconstructed by removing only that interleaved CDP block; raw output remains unchanged. Result: `/tmp/hami-t02-terminal-chromium1248-5439f9e-20261211-results.json`, SHA-256 `d5066344b3e00e29d6eb3c5c4b539631ebb6e9dcb97d792cc482f15775505ba4`. Raw log: `/tmp/hami-t02-terminal-chromium1248-5439f9e-20261211.log`, SHA-256 `269711c0fd2036b5dfab6b7972dc609473b2ce90dad6b809d15129114ed58f04`. Telemetry: `/tmp/hami-t02-current.HZxmV4/terminal-failure-telemetry.jsonl`, SHA-256 `d5e10d8553226273f5d97c95e240298de957369db5e833f63bf47fd7b2ce267a`. Four-entry artifact manifest: `/tmp/hami-t02-terminal-chromium1248-5439f9e-20261211.sha256`, SHA-256 `8ba0cbdf3eaa511e96bbe801b8d3f04598b306fca0d2319e94e18c42a3bc0669`; all entries verified with `shasum -a 256 -c`.
 - **Disposition:** The strict terminal ICE-failed gate did not pass. Baseline, duplicate-admission bound, explicit-leave suppression, and cleanup passed; recovery and post-recovery identity/media criteria were not demonstrated. No production changes were made. No mobile/separate-network test ran. T02 remains OPEN.
+
+## 2026-12-15 — T06 Hami Live Order #1 inventory, live loopback, and build-gap evidence
+
+- **Task and anchor:** T06 — Developer SDK, integration, and importability; 7/11. Scope: “browser SDK lifecycle/types/entrypoints; install/version discipline; publish/subscribe discovery; per-subscription cleanup; backend token issuer; error semantics; reconnect; vertical-feed/multi-participant examples; browser matrix; deployment contract.” The app remains Hami Live; no Hami second stack or LiveKit path was added.
+- **Repository preservation:** Checkout remained on `main`; HEAD and `origin/main` were `d5a377683b423922e0563e21ba19d9c361e3ea84`; fetched state was aligned and the initial worktree was clean. No push, publish, spend, branch, worktree, destructive git operation, or repository setting change occurred.
+- **Existing owners:** `examples/android/hami-live/demo-server/server.mjs`, `.env.example`, `server.test.mjs`, `app/src/main/js/hami-live-entry.js`, `sdk/web/hami.js`, `serve.go`, and the existing Hami admin/token/member endpoints.
+- **Inventory:** Node `v26.8.1`, npm `11.19.0`, Go `go1.27.4 darwin/arm64`, LAN address `192.168.254.32`, Cloudflare Tunnel `2026.9.1`, cached Chrome for Testing `156.0.8078.4`, Gradle `9.9.4`, Java absent from `java -version`, `adb` absent, Android SDK variables unset. Raw inventory: `examples/android/hami-live/evidence-20261215-night/inventory/toolchain.txt`.
+- **Gap fixes:** Added `.env.example` secret blanks and a 31-test server suite assertion that every `process.env.HAMI_*` name used by `server.mjs` is represented. Generated the Gradle 9.9.4 wrapper launcher, JAR and `.bat` entry. The wrapper build succeeded; `./gradlew app:assembleDebug` stopped before build with the exact missing-Java-runtime error. No fresh APK SHA is claimed.
+- **Test evidence:** `npm run check` passed the frontend boundary and 31/31 backend tests. Browser SDK Node tests passed 74/74. `go test ./... -count=1` passed all Go packages; `go vet ./...` and `go build ./...` passed. The final leak scan reported `320 files, 0 leak(s)` and the source manifest written/check passed.
+- **Live loopback result (TEST, synthetic media):** Built a trimmed Hami binary and started a fresh loopback SFU on `127.0.0.1:8080` with 10 publishers/500 subscribers and 10 per-room publishers. Started Hami Live demo backend on `127.0.0.1:18180`; `/api/health` reported `mediaConfigured=true`, `publicIceConfigured=false`, `turnConfigured=false`, `signaling_only`. Provisioned room `live-night-evidence-room` through the app/admin APIs and minted host publish and viewer subscribe tokens. Browser Chrome tabs loaded the real Hami Live bundle and `hami-media-client`, with a fake Chrome `getUserMedia` source.
+- **Portrait media:** Host 720×1280 fake getUserMedia 30 fps target: ICE connected, 171 outbound encoded video frames, 122,496 outbound video bytes, host candidate `host`. Viewer: ICE connected, 119 decoded video frames, 127,434 received video bytes, reported 20 fps, decoded 360×640, candidate `host`. This is synthetic loopback/loopback evidence, not 30-fps smooth, 720p decode, srflx/relay, WAN, mobile or 30-fps acceptance. Server post-run counters recorded 1,642 ingress packets, 160 forwarded packets, no queue drops, with final publishers/subscribers/tracks/subscriptions all zero.
+- **Chat/mute/rejoin:** Host and viewer chat send calls both succeeded through HamiClient; receiver event arrays were empty in the browser sample, so bidirectional receive is PARTIAL not PASS. Host mute/unmute for audio and video passed, host stop/republish rejoin reported published, viewer leave completed, host leave completed, and post-run endpoint counts were zero.
+- **Host/viewer, external network and browser boundary:** A public outside check was not claimed; public UDP, srflx/relay, TURN and mobile data remain NOT TESTED. Android APK assembly remains BLOCKED by missing Java/adb/Android SDK. Staged 300-tab ramp was not run and remains order #4.
+- **Cleanup:** Only the Hami process on `8080` and app process on `18180` started for this order were stopped. The pre-existing Hami process on `18080` was left intact. Resource evidence: SFU RSS `27360 KiB`, app RSS `77248 KiB`, low post-run CPU, memory pressure healthy. No swap/capacity claim was made beyond local process cleanup.
+- **Evidence:** Checklist `examples/android/hami-live/LIVE-CHECKLIST-20261215.md`; evidence index `examples/android/hami-live/evidence-20261215-night/index.md`; browser log/JSON `evidence-20261215-night/live/browser-live.log`, `media-host.json`, `media-viewer.json`, `room-admin.log`, `resources.jsonl`, `cleanup.log`.
+
+## 2026-12-15 — T06 Hami Live Order #2 zero-gap fixes
+
+- **Task and anchor:** T06 — Developer SDK, integration, and importability; 7/11. Scope: “browser SDK lifecycle/types/entrypoints; backend token issuer; publish/subscribe discovery; reconnect/leave; browser matrix; deployment contract.” This task adds no media stack and does not reorder T02/T03/T05.
+- **Repository preservation:** HEAD and `origin/main` remained `d5a377683b423922e0563e21ba19d9c361e3ea84`; the previous Hami Live uncommitted paths remained in place. No push, publish, spend or repository setting change occurred.
+- **JDK/APK:** `/opt/homebrew/opt/openjdk/bin/java` reports OpenJDK 27.0.1.1; `/opt/homebrew/opt/openjdk` is the real JDK home. Android SDK/platform/build-tools exist at `/opt/homebrew/share/android-commandlinetools`, with `platform-tools/adb`, Android 36 and build-tools 36.0.0. `local.properties` set the SDK root locally. `JAVA_HOME=/opt/homebrew/opt/openjdk ANDROID_HOME=/opt/homebrew/share/android-commandlinetools ./gradlew app:assembleDebug` passed and built `926468` bytes with SHA-256 `cd71545b737cd8297b4db07eb2cfb7faa1869a0a086d3121a10de519ec6bbb28`, timestamp `2026-12-15T21:11:01+0545`.
+- **Test evidence:** Hami Live server suite passed 32/32 after adding exact chat-text proxy coverage. Browser SDK suite passed 74/74. Script syntax for the browser live and negative-seat harnesses passed. The fresh APK build reran 31/31 Hami Live backend tests successfully inside Gradle.
+- **LAN live:** Rebound the fresh SFU to `0.0.0.0:8080` and demo backend to `0.0.0.0:18180`, with matching public ICE indicators and UDP range. LAN URL `http://192.168.254.32:18180`; loopback URL `http://127.0.0.1:18180`; PIDs 67135 and 70235 remained running. This is loopback/LAN TEST evidence, not public-IP/NAT/TURN certification.
+- **Portrait/Timed FPS:** Chrome canvas/portrait source reported 720×1280 and 30 fps target. A final 10.0018-second viewer window recorded 390 inbound decoded frames, 29.9946 timed fps, 30 reported frames-per-second, and 50.1 ms p99 frame interval. Outbound host result recorded 252 encoded frames and 571944 bytes. Decoded resolution was 720×1280. ICE connected; candidate types were host and prflx. The SFU forwarded 2,473 packets with zero queue drops in the host-drop run.
+- **Chat:** The app proxy exact-text chat test passed 32/32. Viewer browser `onChat` received exact `host-order2-exact-chat`. A raw host-room SSE listener received exact `viewer-order2-raw-sse-exact` once. Both browser send calls passed. Host browser callback arrays did not reliably show the cross-sender callback after rejoin, so callback-only host receive is not claimed beyond the raw SSE and proxy evidence.
+- **Leave, drop and late join:** Host stop/republish rejoin passed. The viewer joined after host publication and decoded 720×1280 media. Host explicit leave left the room and the post-drop member query returned 0 publishers; viewer explicit leave completed.
+- **Negative and seats:** Duplicate guest join returned 201/201 with the same user ID. Guest/account signup returned 201 and account login 200. Wrong-room and wrong-token member probes returned 401. A 1-second Hami token minted successfully and returned 401 after a 2-second wait. Live API seat sweep had 10 join statuses 200, 9 approvals 200, and the tenth approval 409.
+- **Phone and public network:** `adb devices -l` showed no attached device, so physical phone LAN and mobile data remain NOT-RUN. Cloud/public tunnel and public UDP/TURN gates remain separate Order #3 work.
+- **Evidence:** Checklist `examples/android/hami-live/LIVE-CHECKLIST-20261215.md`; evidence `examples/android/hami-live/evidence-20261215-night/`; final browser log `live/browser-live-order2.log`; LAN resources `live/lan-final-order2.log`; chat raw SSE `live/chat-host-sse-order2.log`; negative/seat JSON `live/negative-seats-order2.json`; APK evidence `build/apk-order2.txt`.
+
+## 2026-12-15 — Demo visible priority, topology bug-hunt, and invention survivors
+
+- **Demo:** Visible Chrome for Testing was opened on `http://127.0.0.1:18180` with remote-debugging port 9330. A PNG screenshot was captured from the target page at `examples/android/hami-live/evidence-20261215-night/live/demo-live-visible.png`, SHA-256 `f3ac72e0a7e940cefe966d05512be78e4a9d1727b4b19f1a727e47dfd0b3b18f`. LAN URL remained `http://192.168.254.32:18180`; public Quick Tunnel signaled HTTP 000/DNS failure and was not promoted to public media.
+- **Running processes:** Hami SFU PID 67135 on 8080, Hami Live Node PID 70235 on 18180, coturn PID 43409 on 3478, and Chrome demo PID 159 process shell remained available. Loopback/public-IP indicators were existing-process evidence only; no public NAT/phone/TURN media claim was made.
+- **Chat bug fix:** Fail-before/ pass-after evidence was retained. The chat dedupe unit test first observed `chat-1` twice and then passed after a bounded 1024-ID seen set, sender/sequence ID generation and server chat ID echo. 20+20 replay unit coverage passed 2/2. Full SDK suite passed 76/76.
+- **Bug-hunt races:** Cross-room RTP/RTCP isolation, five-room churn, failed-publisher registration retry and shutdown-drain tests passed twice. Memory sensor parser tests passed twice. Full Go suite, vet and build passed; race output was retained in the Order-6 evidence log.
+- **Topology:** Cross-room, five-room and rapid room churn passed loopback twice. Live 1x10x300, 10x10x20, 2/5/10-publisher, 30-room, duplicate identity and TURN expiry patterns remained FAIL with exact missing evidence.
+- **Public relay/TURN:** Coturn 4.19.2 was installed and listening on 3478 with a 49152-49251 relay range. Relay-only browser policy did not discover a video track, so no coturn relay media pass is claimed.
+- **Invention survivors:** Portrait-first low-bandwidth delivery survived local 720x1280/30 evidence; Memory Gate and cost/viewer-hour remained UNTESTED; creator provenance and peer relay had no production-pass claim.
+
+## 2026-12-15 — Order #9 FAIL-row close and low-end profiles
+
+- **srflx:** Chrome STUN run observed host, prflx and srflx candidate types and 29.989 fps 720x1280 over 10.004 seconds. Selected-pair settlement is recorded in `browser-live-order3-stun.log`.
+- **relay:** Coturn 4.19.2 listened on 3478 and relay-only browser policy was attempted. The browser did not discover a video track, so relay media remains FAIL exact.
+- **device:** `adb devices -l` has no attached device and the Android emulator binary is absent, so APK install/emulator/phone remains FAIL exact. The APK itself is built, SHA-256 `cd71545b737cd8297b4db07eb2cfb7faa1869a0a086d3121a10de519ec6bbb28`.
+- **ramp:** Low-end/full 10-second profiles were launched; only exact raw browser stage evidence may close smooth/low-tier rows. 300 staged ramp 10/25/50/100/200/300 has no two-run pass and remains FAIL exact.
+- **chat:** 20+20 chat dedupe test passes; exact live host callback remains tracked separately.
+
+## 2026-12-15 — Low-end equalizer Mac/Chrome profiles
+
+- **full tier:** Two 10-second runs passed 29.9967 fps and 29.9913 fps, both 720x1280 and p99 50.1 ms.
+- **low 3G-like tier:** CPU4 plus 512 Kbps down / 256 Kbps up / 150 ms latency passed 29.9943 fps and 29.9949 fps in two runs, both 720x1280 and p99 50.1 ms.
+- **boundary:** Chrome/Mac emulation only; no physical 1GB Android, 2G/4G network, battery, thermal, crash resume or audio/poster fallback proof is claimed.
+
+## 2026-12-15 — Round2 proof-integrity sweep
+
+- The first demo screenshot was downgraded because its raw target was `chrome://intro/welcome`, not the Hami Live app. A fresh host/viewer portrait run captured app-page host and viewer screenshots with fake-canvas 720x1280 media and chat overlays. Host SHA-256 `c006e65b77af12989762623d4202adbb8eed07fd2762f438e506e3767af4e500`; viewer SHA-256 `6846b29384a65dfd6fd2c1714b49012c4ec3739fb9abe954c1eca433c58631e6`.
+- Evidence guard validator passed twice and rejected seven mutation classes. Live proof JSON passed 389 decoded frames, 29.9955 fps, p99 50.1 ms, LAN/fake media labels and chat flags.
+- Live host callback exact-once remains FAIL because the browser host did not receive the viewer exact text after rejoin. Unit 20+20 exact-once and raw host SSE evidence remain PASS separately.
+- Public tunnel, coturn relay-only, emulator/phone, 300 exact-mix ramp and other real-network rows remain explicit FAIL rows; no false-PASS tick was retained.
+
+## 2026-12-15 — Morning evidence pack final
+
+- Evidence checklist, evidence index, manifest, leak, git status and README morning steps were reconciled.
+- Final APK: `926468` bytes, SHA-256 `cd71545b737cd8297b4db07eb2cfb7faa1869a0a086d3121a10de519ec6bbb28`.
+- Final app suite: 32/32; Hami SDK suite: 51/51 in the focused final run and 76/76 in the full run; full Go normal/race suites passed.
+- Leak scan: `330` files/`0` leaks in the earlier final run and source manifest passed.
+
+## 2026-12-15 — Product-ready browser-first portrait handoff
+
+- Browser visible target: `http://127.0.0.1:18180`, Hami Live page title.
+- Browser synthetic portrait run passed host/viewer 720x1280 media, 389 decoded viewer frames, 29.9955 fps and p99 50.1 ms.
+- README product proof table separates PASS synthetic/loopback evidence from FAIL co-host live, public tunnel, TURN relay, real 300 ramp and physical Android.
+- APK build pass remained build-only: 926468 bytes, SHA-256 `cd71545b737cd8297b4db07eb2cfb7faa1869a0a086d3121a10de519ec6bbb28`; no adb device or emulator binary was available.
+- Live services left available: loopback `http://127.0.0.1:18180`, LAN `http://192.168.254.32:18180`, SFU PID 67135 port 8080, demo PID 70235 port 18180, coturn PID 43409 port 3478. Public URL is none.
+
+## 2026-12-15 — Product-ready master gate application
+
+- Master guide gates applied in browser-first claim form. Browser synthetic portrait/SDK/app evidence passed; public, relay, live co-host chat, real 300 ramp and physical APK install remain FAIL/blockers.
+- Added `examples/android/hami-live/PRODUCT-READY-CHECKLIST-20261215.md` with raw evidence or exact blocker for each promotion gate.
+- Source manifest and leak checks remain canonical; no push/publish/sign/spend or repository setting change occurred.
+
+## 2026-12-15 — Continuation live/chat/co-host/relay/public/ramp attempt
+
+- Chat: clean live run1 reached 720x1280 media and viewer exact receive; host browser callback remained false. Clean run2 hit the existing account join rate limit (429). Live bidirectional chat remains FAIL; unit 20+20 and raw host SSE remain PASS separately.
+- Co-host: live/API seat sweep passed 10 joins, 9 approvals and 1 409 11th rejection twice; live 2/5/10 publisher media and mute isolation remain FAIL.
+- Relay: two clean relay-only browser attempts observed join/token or track-discovery failures; no relay candidate/track pass. Coturn listener remains up.
+- Public: two staged Quick Tunnel retries failed DNS/HTTP resolution; no public signaling or media claim.
+- Ramp: 300-subscriber load runner is retained as evidence; exact 300 decoded-only real-tab/swapout-zero pass remains FAIL.
+
+## 2026-12-15 — Status checkpoint 23:17 NPT
+
+- PASS: loopback/LAN Hami demo processes, synthetic portrait/viewer, low-end emulation twice, server-restart browser, unit 20+20 chat, 10/11 co-host seat API, and source/manifest/leak gates.
+- FAIL: live host bidirectional chat callback, live 2/5/10 cohost media, relay/TURN track discovery, public tunnel DNS/HTTP, and exact 300 decoded-only ramp.
+- RUNNING: 300-viewer load runner shell 219 / Python PID 7884 / hami-media PID 8481. Elapsed at checkpoint 29m; ETA unknown, check again in 10m. The runner result is not promoted until output/log/result exists.
+
+## 2026-12-15 — Ramp timeout close
+
+- At 23:27 NPT follow-up, shell 219 had remained without output or result for over 40 minutes.
+- Shell 219 was stopped; PIDs 7884 and 8481 were included in the targeted process tree.
+- The 300 exact-mix/swapout/fps ramp remains FAIL due timeout/stuck preflight, not a pass.
+
+## 2026-12-15 — Staged smaller ramp kill-switch
+
+- The 300 run retained 0-byte log output and was stopped after more than 40 minutes.
+- Two bounded 10-viewer attempts hit the Python 120-second kill switch.
+- Exact PIDs 11522 and 14280 were stopped; no ramp pass is claimed from this timeout evidence.
+
+## 2026-12-16 — 06:00 launch queue repetitions
+
+- Chat exact-once unit passed 2/2 runs; both runs covered 20+20 replay.
+- Co-host seat/API passed 2/2 runs: 10 joins, 9 approvals, 11th 409.
+- Proof validator mutations passed 2/2 runs.
+- Hami Live app/frontend/backend smoke passed 32/32.
+- Live host bidirectional chat, live co-host media, TURN relay, public WAN and 300 ramp remain separate FAIL/blocker evidence.
+
+## 2026-12-16 — Live chat first fix rollback
+
+- Progress checkpoint was written to `evidence-20261215-night/live/checkpoint-0018.log`.
+- A fail-before test for automatic publish/subscribe event subscription failed (`sources.length 0 !== 1`).
+- The attempted automatic connect fix passed that test but broke 7 reconnect/switchLayer SDK tests.
+- The fix was reverted and the full SDK suite passed 76/76. Live host bidirectional callback remains FAIL exact; unit exact-once and raw SSE evidence remain separate.
+
+## 2026-12-16 — Live chat 20+20 pass and mass signup
+
+- Rebuilt the Hami Live app bundle with the server-ID chat dedupe path.
+- Live 20+20 runs passed twice: host and viewer sent 20, received 20 unique chat IDs, duplicate_events=0, max_copies=1.
+- Chat burst limit fail-before rejected message 11 under the old join limiter. Fixed to a dedicated 100/min chat limiter; 40-message test passed twice.
+- Mass signup staged 10/50/100 twice: 10 had partial success, 50/100 were blocked by live rate limits. No credentials/tokens were logged.

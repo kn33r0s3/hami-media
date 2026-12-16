@@ -53,11 +53,20 @@ public final class MainActivity extends Activity {
         String value = BuildConfig.HAMI_LIVE_API_ORIGIN;
         if (value == null || value.trim().isEmpty()) return null;
         Uri uri = Uri.parse(value.trim());
-        if (!isTrustedHTTPSOrigin(uri)) return null;
+        if (!isTrustedHTTPSOrigin(uri) && !isDebugLoopbackOrigin(uri)) return null;
         String path = uri.getPath();
         if (path != null && !path.isEmpty() && !"/".equals(path)) return null;
         if (uri.getQuery() != null || uri.getFragment() != null) return null;
-        return "https://" + uri.getAuthority();
+        return uri.getScheme().toLowerCase() + "://" + uri.getAuthority();
+    }
+
+    // Debug builds may point at a developer machine (emulator host
+    // loopback 10.0.2.2 or localhost) over plain HTTP. Release builds
+    // remain HTTPS-only.
+    private boolean isDebugLoopbackOrigin(Uri uri) {
+        if (!BuildConfig.DEBUG || uri == null || !"http".equalsIgnoreCase(uri.getScheme())) return false;
+        String host = uri.getHost();
+        return "10.0.2.2".equals(host) || "localhost".equals(host) || "127.0.0.1".equals(host);
     }
 
     private boolean isTrustedHTTPSOrigin(Uri uri) {

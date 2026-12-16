@@ -310,3 +310,13 @@ func TestSecurityFixesRegression(t *testing.T) {
 		t.Fatal("DELETE subpath deleted room-a")
 	}
 }
+
+func TestChatBurstAllowsFortyMessagesPerMinute(t *testing.T) {
+	state := newServeState()
+	now := time.Now()
+	for i := 0; i < 40; i++ {
+		if !state.chatLimiter.allow("127.0.0.1", now) {
+			t.Fatalf("chat message %d within 20+20 burst was rejected", i+1)
+		}
+	}
+}
