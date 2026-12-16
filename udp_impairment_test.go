@@ -728,6 +728,7 @@ type udpImpairmentMode string
 const (
 	udpImpairmentModeAllUDP          udpImpairmentMode = "all-udp"
 	udpImpairmentModeSTUNBindingOnly udpImpairmentMode = "stun-binding-only"
+	udpImpairmentModeBindingReject   udpImpairmentMode = "binding-reject"
 )
 
 type udpImpairmentSnapshot struct {
@@ -741,6 +742,7 @@ type udpImpairmentSnapshot struct {
 	DroppedBindingResponsesRead        uint64            `json:"droppedBindingResponsesRead"`
 	DroppedBindingRequestsWritten      uint64            `json:"droppedBindingRequestsWritten"`
 	DroppedBindingResponsesWritten     uint64            `json:"droppedBindingResponsesWritten"`
+	RejectedBindingRequestsRead        uint64            `json:"rejectedBindingRequestsRead"`
 	ForwardedNonBindingReads           uint64            `json:"forwardedNonBindingReads"`
 	ForwardedNonBindingWrites          uint64            `json:"forwardedNonBindingWrites"`
 	ForwardedBindingIndicationsRead    uint64            `json:"forwardedBindingIndicationsRead"`
@@ -760,12 +762,14 @@ type udpImpairmentAgent struct {
 	refs                               int
 	enabled                            bool
 	mode                               udpImpairmentMode
+	icePassword                        string
 	droppedReads                       atomic.Uint64
 	droppedWrites                      atomic.Uint64
 	droppedBindingRequestsRead         atomic.Uint64
 	droppedBindingResponsesRead        atomic.Uint64
 	droppedBindingRequestsWritten      atomic.Uint64
 	droppedBindingResponsesWritten     atomic.Uint64
+	rejectedBindingRequestsRead        atomic.Uint64
 	forwardedNonBindingReads           atomic.Uint64
 	forwardedNonBindingWrites          atomic.Uint64
 	forwardedBindingIndicationsRead    atomic.Uint64
@@ -777,13 +781,15 @@ type udpImpairmentAgent struct {
 var (
 	errInvalidUDPImpairmentUfrag = errors.New("invalid ICE ufrag")
 	errUnknownUDPImpairmentUfrag = errors.New("unknown ICE ufrag")
-	errInvalidUDPImpairmentMode  = errors.New("invalid UDP impairment mode")
+	errInvalidUDPImpairmentMode     = errors.New("invalid UDP impairment mode")
+	errInvalidUDPImpairmentPassword = errors.New("invalid ICE password for binding-reject mode")
 )
 
 type udpImpairmentControlRequest struct {
-	Ufrag   json.RawMessage `json:"ice_ufrag"`
-	Enabled *bool           `json:"enabled"`
-	Mode    string          `json:"mode,omitempty"`
+	Ufrag       json.RawMessage `json:"ice_ufrag"`
+	Enabled     *bool           `json:"enabled"`
+	Mode        string          `json:"mode,omitempty"`
+	ICEPassword string          `json:"ice_pwd,omitempty"`
 }
 
 type udpImpairmentControlResponse struct {
@@ -832,11 +838,23 @@ func (c *udpImpairmentController) setModeEnabled(
 	enabled bool,
 	mode udpImpairmentMode,
 ) (udpImpairmentSnapshot, error) {
+	return c.setModeEnabledWithICEPassword(ufrag, enabled, mode, "")
+}
+
+func (c *udpImpairmentController) setModeEnabledWithICEPassword(
+	ufrag string,
+	enabled bool,
+	mode udpImpairmentMode,
+	icePassword string,
+) (udpImpairmentSnapshot, error) {
 	if !validUDPImpairmentUfrag(ufrag) {
 		return udpImpairmentSnapshot{}, errInvalidUDPImpairmentUfrag
 	}
 	if !validUDPImpairmentMode(mode) {
 		return udpImpairmentSnapshot{}, errInvalidUDPImpairmentMode
+	}
+	if enabled && mode == udpImpairmentModeBindingReject && !validUDPImpairmentICEPassword(icePassword) {
+		return udpImpairmentSnapshot{}, errInvalidUDPImpairmentPassword
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -846,6 +864,11 @@ func (c *udpImpairmentController) setModeEnabled(
 	}
 	agent.enabled = enabled
 	agent.mode = mode
+	if enabled && mode == udpImpairmentModeBindingReject {
+		agent.icePassword = icePassword
+	} else {
+		agent.icePassword = ""
+	}
 	return agent.snapshot(true), nil
 }
 
@@ -854,6 +877,7 @@ func (c *udpImpairmentController) disableAll() udpImpairmentControlResponse {
 	defer c.mu.Unlock()
 	for _, agent := range c.agents {
 		agent.enabled = false
+		agent.icePassword = ""
 	}
 	return c.snapshotLocked()
 }
@@ -880,6 +904,7 @@ func (c *udpImpairmentController) snapshotLocked() udpImpairmentControlResponse 
 
 func (c *udpImpairmentController) removeLocked(ufrag string, agent *udpImpairmentAgent) {
 	agent.enabled = false
+	agent.icePassword = ""
 	c.history[agent.id] = agent.snapshot(false)
 	delete(c.agents, ufrag)
 }
@@ -906,6 +931,45 @@ func (c *udpImpairmentController) activeCount() int {
 	return len(c.agents)
 }
 
+func (c *udpImpairmentController) rejectBindingRequest(ufrag string, packet []byte) ([]byte, bool) {
+	c.mu.RLock()
+	agent := c.agents[ufrag]
+	if agent == nil || !agent.enabled || agent.mode != udpImpairmentModeBindingReject {
+		c.mu.RUnlock()
+		return nil, false
+	}
+	icePassword := agent.icePassword
+	c.mu.RUnlock()
+
+	if !stun.IsMessage(packet) {
+		return nil, false
+	}
+	var request stun.Message
+	if err := stun.Decode(packet, &request); err != nil || request.Type != stun.BindingRequest {
+		return nil, false
+	}
+	integrity := stun.NewShortTermIntegrity(icePassword)
+	if err := integrity.Check(&request); err != nil {
+		return nil, false
+	}
+	response, err := stun.Build(
+		&request,
+		stun.NewType(stun.MethodBinding, stun.ClassErrorResponse),
+		stun.ErrorCodeAttribute{
+			Code:   stun.CodeBadRequest,
+			Reason: []byte("ICE candidate rejected by test impairment"),
+		},
+		integrity,
+	)
+	if err != nil {
+		return nil, false
+	}
+	agent.droppedReads.Add(1)
+	agent.droppedBindingRequestsRead.Add(1)
+	agent.rejectedBindingRequestsRead.Add(1)
+	return response.Raw, true
+}
+
 func (c *udpImpairmentController) shouldDrop(ufrag string, write bool, packet []byte) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -920,6 +984,14 @@ func (c *udpImpairmentController) shouldDrop(ufrag string, write bool, packet []
 		} else {
 			agent.droppedReads.Add(1)
 		}
+		return true
+	}
+	if agent.mode == udpImpairmentModeBindingReject {
+		if !write || classifyUDPImpairmentPacket(packet) != udpImpairmentPacketBindingRequest {
+			return false
+		}
+		agent.droppedWrites.Add(1)
+		agent.droppedBindingRequestsWritten.Add(1)
 		return true
 	}
 
@@ -978,6 +1050,7 @@ func (a *udpImpairmentAgent) snapshot(registered bool) udpImpairmentSnapshot {
 		DroppedBindingResponsesRead:        a.droppedBindingResponsesRead.Load(),
 		DroppedBindingRequestsWritten:      a.droppedBindingRequestsWritten.Load(),
 		DroppedBindingResponsesWritten:     a.droppedBindingResponsesWritten.Load(),
+		RejectedBindingRequestsRead:        a.rejectedBindingRequestsRead.Load(),
 		ForwardedNonBindingReads:           a.forwardedNonBindingReads.Load(),
 		ForwardedNonBindingWrites:          a.forwardedNonBindingWrites.Load(),
 		ForwardedBindingIndicationsRead:    a.forwardedBindingIndicationsRead.Load(),
@@ -1040,7 +1113,23 @@ func validUDPImpairmentUfrag(ufrag string) bool {
 }
 
 func validUDPImpairmentMode(mode udpImpairmentMode) bool {
-	return mode == udpImpairmentModeAllUDP || mode == udpImpairmentModeSTUNBindingOnly
+	return mode == udpImpairmentModeAllUDP ||
+		mode == udpImpairmentModeSTUNBindingOnly ||
+		mode == udpImpairmentModeBindingReject
+}
+
+func validUDPImpairmentICEPassword(password string) bool {
+	if len(password) < 22 || len(password) > 256 {
+		return false
+	}
+	for _, char := range password {
+		if (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') ||
+			(char >= '0' && char <= '9') || char == '+' || char == '/' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 type udpImpairmentMux struct {
@@ -1088,6 +1177,12 @@ func (c *udpImpairmentPacketConn) ReadFrom(buffer []byte) (int, net.Addr, error)
 		n, addr, err := c.PacketConn.ReadFrom(buffer)
 		if err != nil {
 			return n, addr, err
+		}
+		if response, rejected := c.controller.rejectBindingRequest(c.ufrag, buffer[:n]); rejected {
+			if _, err := c.PacketConn.WriteTo(response, addr); err != nil {
+				return 0, nil, err
+			}
+			continue
 		}
 		if c.controller.shouldDrop(c.ufrag, false, buffer[:n]) {
 			continue
@@ -1158,12 +1253,15 @@ func newUDPImpairmentControlHandler(controller *udpImpairmentController) http.Ha
 			writeM7HJSONError(w, http.StatusBadRequest, errInvalidUDPImpairmentUfrag)
 			return
 		}
-		snapshot, err := controller.setModeEnabled(ufrag, *request.Enabled, mode)
+		snapshot, err := controller.setModeEnabledWithICEPassword(
+			ufrag, *request.Enabled, mode, request.ICEPassword)
 		switch {
 		case errors.Is(err, errInvalidUDPImpairmentUfrag):
 			writeM7HJSONError(w, http.StatusBadRequest, errInvalidUDPImpairmentUfrag)
 		case errors.Is(err, errInvalidUDPImpairmentMode):
 			writeM7HJSONError(w, http.StatusBadRequest, errInvalidUDPImpairmentMode)
+		case errors.Is(err, errInvalidUDPImpairmentPassword):
+			writeM7HJSONError(w, http.StatusBadRequest, errInvalidUDPImpairmentPassword)
 		case errors.Is(err, errUnknownUDPImpairmentUfrag):
 			writeM7HJSONError(w, http.StatusNotFound, errUnknownUDPImpairmentUfrag)
 		case err != nil:
