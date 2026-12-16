@@ -484,7 +484,7 @@ test('getRTCConfiguration uses token-provided TURN credentials when present', ()
     room: 'test-room'
   });
   const config = client.getRTCConfiguration();
-  assert.equal(config.iceTransportPolicy, 'relay');
+  assert.equal(config.iceTransportPolicy, 'all');
   assert.deepEqual(config.iceServers, [{
     urls: 'turn:turn.example:3478',
     username: 'user',
@@ -715,17 +715,20 @@ test('publisher reconnect releases the old server endpoint before replacing the 
   await client._publisherReconnectPromise;
 
   const publisherRequests = posts
-    .map((call, index) => ({ path: call.path, index }))
+    .map((call, index) => ({ path: call.path, body: call.body, index }))
     .filter(call => call.path === '/publisher');
   const releaseRequest = posts
-    .map((call, index) => ({ path: call.path, index }))
+    .map((call, index) => ({ path: call.path, body: call.body, index }))
     .find(call => call.path === '/publisher/leave');
   assert.equal(peers.length, 2);
   assert.ok(releaseRequest);
   assert.ok(releaseRequest.index < publisherRequests[1].index);
-  assert.deepEqual(posts[releaseRequest.index].body, {
+  assert.ok(publisherRequests[0].body.session_id, 'initial publisher registration must have a session ID');
+  assert.equal(releaseRequest.body.session_id, publisherRequests[0].body.session_id);
+  assert.deepEqual(releaseRequest.body, {
     room_id: 'test-room',
     publisher_id: 'stable-publisher',
+    session_id: publisherRequests[0].body.session_id,
     token: 'stable-token'
   });
   await client.leave();
