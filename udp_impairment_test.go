@@ -621,6 +621,12 @@ func TestBrowserServeTerminalFailureReconnect(t *testing.T) {
 	if os.Getenv("HAMI_E2E_DEFER_AGGREGATE_FAILURE") == "1" {
 		impairmentMode = udpImpairmentModeAllUDP
 	}
+	if configuredMode := os.Getenv("HAMI_E2E_UDP_IMPAIRMENT_MODE"); configuredMode != "" {
+		impairmentMode = udpImpairmentMode(configuredMode)
+		if !validUDPImpairmentMode(impairmentMode) {
+			t.Fatalf("invalid HAMI_E2E_UDP_IMPAIRMENT_MODE %q", configuredMode)
+		}
+	}
 	command.Env = append(os.Environ(),
 		"HAMI_E2E_BINARY="+binaryPath,
 		"HAMI_E2E_CHROME="+chromePath,
