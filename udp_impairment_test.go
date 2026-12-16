@@ -349,14 +349,14 @@ func testUDPImpairmentAuthenticatedBindingReject(t *testing.T) {
 		t.Fatalf("binding-reject accepted an empty ICE password: %v", err)
 	}
 	if _, err := controller.setModeEnabledWithICEPassword(
-		publisherUfrag, true, udpImpairmentModeBindingReject, serverICEPassword); err != nil {
+		publisherUfrag, true, udpImpairmentModeBindingReject, serverICECredential); err != nil {
 		t.Fatalf("enable authenticated Binding rejection: %v", err)
 	}
 
 	request, err := stun.Build(
 		stun.TransactionID,
 		stun.BindingRequest,
-		stun.NewShortTermIntegrity(serverICEPassword),
+		stun.NewShortTermIntegrity(serverICECredential),
 	)
 	if err != nil {
 		t.Fatalf("build authenticated Binding request: %v", err)
@@ -391,7 +391,7 @@ func testUDPImpairmentAuthenticatedBindingReject(t *testing.T) {
 	if errorCode.Code != stun.CodeBadRequest {
 		t.Fatalf("STUN error code = %d, want %d", errorCode.Code, stun.CodeBadRequest)
 	}
-	if err := stun.NewShortTermIntegrity(serverICEPassword).Check(&response); err != nil {
+	if err := stun.NewShortTermIntegrity(serverICECredential).Check(&response); err != nil {
 		t.Fatalf("STUN Binding error response integrity: %v", err)
 	}
 
