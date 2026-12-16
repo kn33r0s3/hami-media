@@ -388,8 +388,8 @@ func testUDPImpairmentAuthenticatedBindingReject(t *testing.T) {
 	if err := errorCode.GetFrom(&response); err != nil {
 		t.Fatalf("decode STUN error code: %v", err)
 	}
-	if errorCode.Code != stun.CodeBadRequest {
-		t.Fatalf("STUN error code = %d, want %d", errorCode.Code, stun.CodeBadRequest)
+	if errorCode.Code != stun.CodeUnauthorized {
+		t.Fatalf("STUN error code = %d, want %d", errorCode.Code, stun.CodeUnauthorized)
 	}
 	if err := stun.NewShortTermIntegrity(serverICECredential).Check(&response); err != nil {
 		t.Fatalf("STUN Binding error response integrity: %v", err)
@@ -1059,8 +1059,8 @@ func (c *udpImpairmentController) rejectBindingRequest(ufrag string, packet []by
 		&request,
 		stun.NewType(stun.MethodBinding, stun.ClassErrorResponse),
 		stun.ErrorCodeAttribute{
-			Code:   stun.CodeBadRequest,
-			Reason: []byte("ICE candidate rejected by test impairment"),
+			Code:   stun.CodeUnauthorized,
+			Reason: []byte("Unauthorized"),
 		},
 		integrity,
 	)
