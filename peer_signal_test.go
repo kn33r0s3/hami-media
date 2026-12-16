@@ -118,7 +118,7 @@ func TestServePeerSignalRateLimitsAtHandler(t *testing.T) {
 			}
 			for i := 0; i < limit; i++ {
 				subject := "same-account"
-				ip := fmt.Sprintf("198.51.100.%d", i+1)
+				ip := fmt.Sprintf("2001:db8::%x", i+1)
 				if dimension == "ip" {
 					subject = fmt.Sprintf("account-%d", i)
 					ip = "203.0.113.10"
