@@ -295,6 +295,7 @@ Send a chat message. Either publish or subscribe token accepted.
 ```json
 {
   "token": "<HMAC token>",
+  "id": "chat-message-001",
   "text": "Hello everyone!",
   "from": "Alice"
 }
@@ -302,7 +303,7 @@ Send a chat message. Either publish or subscribe token accepted.
 
 **Response (200):** `{"sent":"ok"}`
 
-**Errors:** 400 (text empty or > 300 chars), 401 (bad token), 429 (rate limited).
+**Errors:** 400 (empty/oversized text, display label or message ID), 401 (bad token), 429 (rate limited). Message IDs and display labels are each limited to 128 UTF-8 bytes; text is limited to 300 bytes. `from` is a user-visible display label, not an authenticated identity claim.
 
 ### GET /health
 

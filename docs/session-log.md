@@ -1933,3 +1933,8 @@ Browser token expiry/refresh is PASS at same-host scope, with the synthetic-trig
 - CI #417's standalone formatter diff identified exactly one remaining source-format defect: an extra blank line immediately before `parseSDPICECredentials` in `udp_impairment_test.go`. It is removed.
 - The standalone `gofmt -d` workflow diagnostic returned non-zero because the file had a diff, so it failed the check job itself. The workflow is restored byte-for-byte to the known-good CI #409 version; its original blocking `gofmt -l .` gate remains unchanged.
 - The SSE atomic replay/live change and its concurrent regression test remain in the current source. The new initial-ICE test also remains in the source and atlas inventory, but opt-in browser execution is not a required CI step until its isolated test run is validated.
+## 2026-12-18 — Chat replay metadata size limits
+
+- **Bug found:** chat request bodies are capped at 4 MiB and message text at 300 bytes, but caller-controlled `from` display labels and `id` values had no field-level size bounds. The server retains the latest 50 chat messages and fans each message to active SSE subscribers; oversized metadata could therefore turn a normal chat request into a large per-room memory and fan-out allocation.
+- **Fix:** trim sender label and message ID, cap each at 128 bytes, reject over-limit inputs before storage, and document the bounds in OpenAPI and `docs/api.md`. Caller-selected display labels remain supported as UI labels; they are not treated as authenticated identities.
+- **Regression:** route-level tests verify oversized display labels and IDs return 400 without entering replay history, while a bounded label/ID round trip is retained.

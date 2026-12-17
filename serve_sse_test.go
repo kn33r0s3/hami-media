@@ -1,7 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -163,4 +168,66 @@ func TestSSEChatHistoryAndLiveSubscriptionAreGapless(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestServeChatBoundsReplayMetadataFields(t *testing.T) {
+	server, verifier, _ := newBrowserServeTestServer(t, "hami-chat-bounds-admin-key-32")
+	state := newServeState()
+	token, err := mintBrowserSFUTokenForRoom(
+		verifier, verifier.room, "viewer-1", sfuTokenRoleSubscribe, time.Minute,
+	)
+	if err != nil {
+		t.Fatalf("mint chat token: %v", err)
+	}
+
+	request := func(id, from string) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{
+			"token": token,
+			"id":    id,
+			"from":  from,
+			"text":  "hello",
+		})
+		if err != nil {
+			t.Fatalf("marshal chat request: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/rooms/"+verifier.room+"/chat", bytes.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:12345"
+		rec := httptest.NewRecorder()
+		serveHandleChat(rec, req, server, state, verifier.room)
+		return rec
+	}
+
+	t.Run("sender label is bounded", func(t *testing.T) {
+		rec := request("valid-id", strings.Repeat("x", maxServeChatDisplayBytes+1))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("oversized sender display status = %d, want %d: %s", rec.Code, http.StatusBadRequest, rec.Body.String())
+		}
+		if got := len(state.recentChat(verifier.room)); got != 0 {
+			t.Fatalf("oversized sender wrote %d chat messages, want 0", got)
+		}
+	})
+
+	t.Run("message id is bounded", func(t *testing.T) {
+		rec := request(strings.Repeat("i", maxServeChatMessageIDBytes+1), "Alice")
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("oversized message ID status = %d, want %d: %s", rec.Code, http.StatusBadRequest, rec.Body.String())
+		}
+		if got := len(state.recentChat(verifier.room)); got != 0 {
+			t.Fatalf("oversized message ID wrote %d chat messages, want 0", got)
+		}
+	})
+
+	t.Run("bounded display and id are retained", func(t *testing.T) {
+		const display = "Alice"
+		const id = "chat-message-001"
+		rec := request(id, display)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("bounded chat request status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+		}
+		messages := state.recentChat(verifier.room)
+		if len(messages) != 1 || messages[0].ID != id || messages[0].From != display {
+			t.Fatalf("stored chat message = %#v, want id=%q from=%q", messages, id, display)
+		}
+	})
 }

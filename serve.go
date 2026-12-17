@@ -351,6 +351,11 @@ func publisherMediaTracks(router *sfuRouter, publisherID string) []serveMediaTra
 	return tracks
 }
 
+const (
+	maxServeChatMessageIDBytes = 128
+	maxServeChatDisplayBytes   = 128
+)
+
 type serveChatMessage struct {
 	ID   string    `json:"id"`
 	From string    `json:"from"`
@@ -1855,8 +1860,18 @@ func serveHandleChat(w http.ResponseWriter, r *http.Request, server *m7hRemoteSF
 	}
 	defer release()
 
+	request.ID = strings.TrimSpace(request.ID)
+	request.From = strings.TrimSpace(request.From)
+	if len(request.ID) > maxServeChatMessageIDBytes {
+		writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("message id exceeds %d bytes", maxServeChatMessageIDBytes))
+		return
+	}
+	if len(request.From) > maxServeChatDisplayBytes {
+		writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("sender display label exceeds %d bytes", maxServeChatDisplayBytes))
+		return
+	}
 	if len(request.Text) > 300 {
-		writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("text exceeds 300 characters"))
+		writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("text exceeds 300 bytes"))
 		return
 	}
 	if strings.TrimSpace(request.Text) == "" {

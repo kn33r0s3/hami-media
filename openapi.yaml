@@ -323,8 +323,9 @@ paths:
               required: [token, text]
               properties:
                 token: { type: string, description: Publish or subscribe token. }
+                id: { type: string, maxLength: 128, description: Optional caller-supplied message ID; server generates one when omitted. }
                 text: { type: string, maxLength: 300 }
-                from: { type: string }
+                from: { type: string, maxLength: 128, description: Optional display label; not an authenticated identity claim. }
       responses:
         '200': { description: Message accepted. }
         '401': { description: Invalid token. }
