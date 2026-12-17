@@ -83,19 +83,11 @@ function validateDatabase(database) {
   const ids = new Set();
   const accountEmails = new Set();
   const accountUsernames = new Set();
-  const guestDeviceKeys = new Set();
   for (const user of database.users) {
     if (!user || typeof user.id !== 'string' || !/^[A-Za-z0-9_-]{3,64}$/.test(user.id) || ids.has(user.id)) {
       throw new Error('Demo database contains an invalid or duplicate user ID.');
     }
     ids.add(user.id);
-    if (user.kind === 'guest') {
-      const deviceKeyHash = String(user.deviceKeyHash || '');
-      if (!/^[0-9a-f]{64}$/.test(deviceKeyHash) || guestDeviceKeys.has(deviceKeyHash)) {
-        throw new Error('Demo database contains an invalid or duplicate guest device key.');
-      }
-      guestDeviceKeys.add(deviceKeyHash);
-    }
     if (user.kind === 'account') {
       const username = String(user.username || '').trim().toLowerCase();
       const email = String(user.email || '').trim().toLowerCase();
