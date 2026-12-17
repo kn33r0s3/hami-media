@@ -104,6 +104,8 @@ jobs:
           ./node_modules/.bin/tsc --noEmit --strict --target ES2020 --module ESNext --moduleResolution Bundler --lib DOM,ES2020 consumer.ts
       - name: evidence summary
         run: python3 scripts/test_write_test_summary.py
+      - name: gofmt diff diagnostic
+        run: gofmt -d udp_impairment_test.go
       - name: gofmt
         run: |
           if [ -n "$(gofmt -l .)" ]; then
@@ -168,14 +170,10 @@ jobs:
         run: |
           unformatted="$(gofmt -l .)"
           if [ -n "$unformatted" ]; then
-            printf 'Go files requiring gofmt:\\n%s\\n' "$unformatted"
-            while IFS= read -r file; do
-              [ -n "$file" ] && gofmt -d "$file"
-            done <<EOF
-          $unformatted
-          EOF
+            printf 'Go files requiring gofmt:\n%s\n' "$unformatted"
             exit 1
-          fi      - name: go vet
+          fi
+      - name: go vet
         run: go vet ./...
       - name: leak scan
         run: ./scripts/leak-scan.sh .

@@ -1919,3 +1919,7 @@ Browser token expiry/refresh is PASS at same-host scope, with the synthetic-trig
 
 - CI #415 still reported `udp_impairment_test.go` as not gofmt-clean after the known compact statements and struct alignment were corrected. The workflow's formatter step only printed filenames, hiding the exact diff.
 - The gofmt gate now prints `gofmt -d` for each failing file before failing. This improves diagnostics without auto-modifying source or weakening the check.
+## 2026-12-18 — CI formatter-diff diagnostic correction
+
+- The attempted inline shell here-document in the gofmt step caused GitHub Actions to reject workflow #416 before creating jobs. That diagnostic edit did not run any source checks.
+- Restored the known-good CI workflow and added a standalone `gofmt -d udp_impairment_test.go` step before the existing required formatter gate. The diagnostic prints the formatter diff while leaving source untouched; the original gate remains blocking.
