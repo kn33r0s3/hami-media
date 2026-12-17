@@ -74,4 +74,3 @@ func TestSSEBrokerEvictsOverflowedClientForChatReplay(t *testing.T) {
 		t.Fatal("replacement SSE client did not receive new room events")
 	}
 }
-
