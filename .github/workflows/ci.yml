@@ -168,10 +168,14 @@ jobs:
         run: |
           unformatted="$(gofmt -l .)"
           if [ -n "$unformatted" ]; then
-            printf 'Go files requiring gofmt:\n%s\n' "$unformatted"
+            printf 'Go files requiring gofmt:\\n%s\\n' "$unformatted"
+            while IFS= read -r file; do
+              [ -n "$file" ] && gofmt -d "$file"
+            done <<EOF
+          $unformatted
+          EOF
             exit 1
-          fi
-      - name: go vet
+          fi      - name: go vet
         run: go vet ./...
       - name: leak scan
         run: ./scripts/leak-scan.sh .

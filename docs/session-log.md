@@ -1915,3 +1915,7 @@ Browser token expiry/refresh is PASS at same-host scope, with the synthetic-trig
 - Added the missing `fmt` import, normalized the new Go test code to gofmt layout, and added the exact test declaration to atlas chapter 10 with an explicit unverified/opt-in note in the atlas README.
 - The initial-ICE test remains opt-in and is not part of required CI. Its Go package compile and the normal required workflow will validate the source; the native-ICE recovery experiment still needs its dedicated execution and artifact review.
 - Follow-up formatting check found one additional compact header-copy loop in the error-response path with a different indentation depth. It was corrected separately; CI #414 was triggered by the preceding formatting commit and is not accepted as validation of this follow-up.
+## 2026-12-18 — CI formatter diagnostics
+
+- CI #415 still reported `udp_impairment_test.go` as not gofmt-clean after the known compact statements and struct alignment were corrected. The workflow's formatter step only printed filenames, hiding the exact diff.
+- The gofmt gate now prints `gofmt -d` for each failing file before failing. This improves diagnostics without auto-modifying source or weakening the check.
