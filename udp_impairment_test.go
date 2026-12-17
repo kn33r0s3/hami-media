@@ -622,6 +622,11 @@ func TestBrowserServeInitialICEFailureReconnect(t *testing.T) {
 	mediaHandler := newBrowserServeMux(server, state, verifier, true)
 	var faultClaimed atomic.Bool
 	var faultApplied atomic.Bool
+	var faultPhaseSequence atomic.Int64
+	var faultArmedSequence atomic.Int64
+	var answerReleasedSequence atomic.Int64
+	var faultArmedAtNS atomic.Int64
+	var answerReleasedAtNS atomic.Int64
 	var faultMu sync.Mutex
 	faultAgentID, faultError := "", ""
 	setFaultError := func(err error) {
@@ -687,7 +692,11 @@ func TestBrowserServeInitialICEFailureReconnect(t *testing.T) {
 		faultMu.Lock()
 		faultAgentID = snapshot.AgentID
 		faultMu.Unlock()
+		faultArmedAtNS.Store(time.Now().UnixNano())
+		faultArmedSequence.Store(faultPhaseSequence.Add(1))
 		faultApplied.Store(true)
+		answerReleasedAtNS.Store(time.Now().UnixNano())
+		answerReleasedSequence.Store(faultPhaseSequence.Add(1))
 		for key, values := range recorder.Header() {
 			for _, value := range values { w.Header().Add(key, value) }
 		}
@@ -715,22 +724,7 @@ func TestBrowserServeInitialICEFailureReconnect(t *testing.T) {
 	command.Stderr = os.Stderr
 	runErr := command.Run()
 
-	var result struct {
-		T02InitialICEFailure struct {
-			Pass bool `json:"pass"`
-			NativeICEFailed bool `json:"nativeICEFailed"`
-			HamiICEFailedHandlerObserved bool `json:"hamiICEFailedHandlerObserved"`
-			ICEFailedRecoveryTriggered bool `json:"iceFailedRecoveryTriggered"`
-			PublisherReplacementConnected bool `json:"publisherReplacementConnected"`
-			PublisherIdentityPreserved bool `json:"publisherIdentityPreserved"`
-			ViewerDecodedAfterRecovery bool `json:"viewerDecodedAfterRecovery"`
-			AudioPacketsResumed bool `json:"audioPacketsResumed"`
-			VideoPacketsAndFramesAdvanced bool `json:"videoPacketsAndFramesAdvanced"`
-			CleanupPassed bool `json:"cleanupPassed"`
-			Reason string `json:"reason"`
-		} `json:"T02InitialICEFailure"`
-	}
-	fileResult, readErr := os.Open(resultsPath)
+	resultsFile, readErr := os.Open(resultsPath)
 	if readErr != nil {
 		faultMu.Lock()
 		detail := faultError
@@ -738,23 +732,99 @@ func TestBrowserServeInitialICEFailureReconnect(t *testing.T) {
 		t.Fatalf("open initial ICE result (node error: %v, fault applied: %v, fault error: %q): %v",
 			runErr, faultApplied.Load(), detail, readErr)
 	}
-	defer fileResult.Close()
-	if err := json.NewDecoder(fileResult).Decode(&result); err != nil {
+	var browserResults map[string]json.RawMessage
+	if err := json.NewDecoder(resultsFile).Decode(&browserResults); err != nil {
+		_ = resultsFile.Close()
 		t.Fatalf("decode initial ICE result: %v", err)
+	}
+	if err := resultsFile.Close(); err != nil {
+		t.Fatalf("close initial ICE result: %v", err)
+	}
+	var got struct {
+		Pass bool `json:"pass"`
+		NativeICEFailed bool `json:"nativeICEFailed"`
+		HamiICEFailedHandlerObserved bool `json:"hamiICEFailedHandlerObserved"`
+		ICEFailedRecoveryTriggered bool `json:"iceFailedRecoveryTriggered"`
+		PublisherReplacementConnected bool `json:"publisherReplacementConnected"`
+		PublisherIdentityPreserved bool `json:"publisherIdentityPreserved"`
+		ViewerDecodedAfterRecovery bool `json:"viewerDecodedAfterRecovery"`
+		AudioPacketsResumed bool `json:"audioPacketsResumed"`
+		VideoPacketsAndFramesAdvanced bool `json:"videoPacketsAndFramesAdvanced"`
+		CleanupPassed bool `json:"cleanupPassed"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(browserResults["T02InitialICEFailure"], &got); err != nil {
+		t.Fatalf("decode T02InitialICEFailure browser fields: %v", err)
 	}
 	faultMu.Lock()
 	appliedAgentID, appliedError := faultAgentID, faultError
 	faultMu.Unlock()
-	if !faultApplied.Load() { t.Errorf("initial publisher answer was not faulted before return: %s", appliedError) }
+	faultWasApplied := faultApplied.Load()
+	faultArmedAt := faultArmedAtNS.Load()
+	answerReleasedAt := answerReleasedAtNS.Load()
+	faultArmedOrder := faultArmedSequence.Load()
+	answerReleasedOrder := answerReleasedSequence.Load()
+	faultAppliedBeforeAnswer := faultWasApplied && faultArmedOrder > 0 && answerReleasedOrder > faultArmedOrder
 	var rejectedRequests uint64
+	var agentSnapshotFound bool
+	var appliedMode udpImpairmentMode
 	if appliedAgentID != "" {
 		for _, snapshot := range controller.snapshotAll() {
-			if snapshot.AgentID == appliedAgentID { rejectedRequests = snapshot.RejectedBindingRequestsRead; break }
+			if snapshot.AgentID == appliedAgentID {
+				rejectedRequests = snapshot.RejectedBindingRequestsRead
+				agentSnapshotFound = true
+				appliedMode = snapshot.Mode
+				break
+			}
 		}
 	}
-	if rejectedRequests == 0 { t.Errorf("initial ICE agent %q rejected no authenticated Binding requests", appliedAgentID) }
-	if controller.activeCount() != 0 { t.Errorf("initial ICE diagnostic leaked %d impairment agents", controller.activeCount()) }
-	got := result.T02InitialICEFailure
+	activeAgentsAfterCleanup := controller.activeCount()
+	faultEvidence := struct {
+		Applied bool `json:"applied"`
+		AppliedBeforeAnswerReleased bool `json:"appliedBeforeAnswerReleased"`
+		ArmedOrder int64 `json:"armedOrder"`
+		AnswerReleasedOrder int64 `json:"answerReleasedOrder"`
+		ArmedAtUnixNS int64 `json:"armedAtUnixNs"`
+		AnswerReleasedAtUnixNS int64 `json:"answerReleasedAtUnixNs"`
+		AgentID string `json:"agentId,omitempty"`
+		AgentSnapshotFound bool `json:"agentSnapshotFound"`
+		Mode udpImpairmentMode `json:"mode,omitempty"`
+		RejectedAuthenticatedBindingRequests uint64 `json:"rejectedAuthenticatedBindingRequests"`
+		ActiveAgentsAfterCleanup int `json:"activeAgentsAfterCleanup"`
+		SetupError string `json:"setupError,omitempty"`
+	}{
+		Applied: faultWasApplied,
+		AppliedBeforeAnswerReleased: faultAppliedBeforeAnswer,
+		ArmedOrder: faultArmedOrder,
+		AnswerReleasedOrder: answerReleasedOrder,
+		ArmedAtUnixNS: faultArmedAt,
+		AnswerReleasedAtUnixNS: answerReleasedAt,
+		AgentID: appliedAgentID,
+		AgentSnapshotFound: agentSnapshotFound,
+		Mode: appliedMode,
+		RejectedAuthenticatedBindingRequests: rejectedRequests,
+		ActiveAgentsAfterCleanup: activeAgentsAfterCleanup,
+		SetupError: appliedError,
+	}
+	encodedFaultEvidence, err := json.Marshal(faultEvidence)
+	if err != nil { t.Fatalf("marshal initial ICE fault evidence: %v", err) }
+	browserResults["T02InitialICEFaultInjection"] = encodedFaultEvidence
+	updatedResults, err := json.MarshalIndent(browserResults, "", "  ")
+	if err != nil { t.Fatalf("marshal initial ICE result with server-side fault evidence: %v", err) }
+	if err := os.WriteFile(resultsPath, updatedResults, 0o600); err != nil {
+		t.Fatalf("persist initial ICE fault evidence: %v", err)
+	}
+	if !faultWasApplied || !faultAppliedBeforeAnswer {
+		t.Errorf("initial publisher answer was not faulted before release: applied=%v armedOrder=%d releasedOrder=%d error=%q",
+			faultWasApplied, faultArmedOrder, answerReleasedOrder, appliedError)
+	}
+	if !agentSnapshotFound || appliedMode != udpImpairmentModeBindingReject || rejectedRequests == 0 {
+		t.Errorf("initial ICE agent evidence incomplete: found=%v mode=%q rejected=%d agent=%q",
+			agentSnapshotFound, appliedMode, rejectedRequests, appliedAgentID)
+	}
+	if activeAgentsAfterCleanup != 0 {
+		t.Errorf("initial ICE diagnostic leaked %d impairment agents", activeAgentsAfterCleanup)
+	}
 	if runErr != nil || !got.Pass || !got.NativeICEFailed || !got.HamiICEFailedHandlerObserved ||
 		!got.ICEFailedRecoveryTriggered || !got.PublisherReplacementConnected || !got.PublisherIdentityPreserved ||
 		!got.ViewerDecodedAfterRecovery || !got.AudioPacketsResumed || !got.VideoPacketsAndFramesAdvanced || !got.CleanupPassed {
