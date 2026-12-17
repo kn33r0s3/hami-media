@@ -17,18 +17,21 @@ if (!/from\s+['"]hami-media-client['"]/.test(entry)) {
 
 for (const required of [
   'new HamiClient(clientOptions(',
+  'const stageSubscriptions = new Map()',
+  'stageClient.subscribeTracks(',
+  "subscriberID: currentUser.id + ':' + member.id",
+  "waitForIceConnection(stageClient.pc,'viewer')",
+  'releaseStagePublisher(publisherID)',
+  'toggleStageAudio()',
+  'stageFeedCount',
   'client.publish(localStream)',
-  'subscriber.subscribeTracks(',
   'client.getMembers(currentRoomId)',
   'client.sendChat(text)',
   'active.leave()',
   'tokenProvider',
   "currentMode === 'publish' ? 'publish'",
-  'Remote media track received from publisher.',
   'API_TIMEOUT',
   "waitForIceConnection(client.publishPC, 'publisher')",
-  "waitForIceConnection(subscriber.pc, 'viewer')",
-  'waitForRemoteTrack(subscriber.pc)',
   'health.publicIceConfigured === true',
   'SIGNALING ONLY',
   'autoReconnect: true',
@@ -54,7 +57,6 @@ for (const required of [
   'Public SFU ICE is configured.',
   'Live publish/watch is disabled here to prevent a guaranteed connection timeout.',
   'Publisher transport is connected. Check a separate viewer for actual playback.',
-  'Remote media track received from publisher.',
 ]) {
   if (!scripts[0][1].includes(required)) {
     throw new Error('Hami Live customer flow is missing required behavior: ' + required);
@@ -69,6 +71,10 @@ if (!html.includes('aspect-ratio:9/16') ||
 
 if (scripts[0][1].includes('Your room is live.')) {
   throw new Error('Hami Live must not call a publisher live before remote playback is confirmed.');
+}
+if (scripts[0][1].includes('remoteVideo') || scripts[0][1].includes('let subscriber = null;') ||
+    scripts[0][1].includes('waitForRemoteTrack(')) {
+  throw new Error('Hami Live viewer must render independent per-publisher stage feeds, not a single selected subscriber.');
 }
 
 if (/new\s+RTCPeerConnection\s*\(/.test(html) ||

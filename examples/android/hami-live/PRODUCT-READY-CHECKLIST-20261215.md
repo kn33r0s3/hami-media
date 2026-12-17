@@ -35,3 +35,12 @@ Status is PASS or FAIL. No claim is promoted by a sandbox/model-only row.
 - Session issuance enforces the existing 50,000 active-session cap against persisted rows; logout removes the persisted hash.
 - Integration coverage restarts the app backend and verifies the previous session still resolves, then verifies logout revokes it.
 - Scope remains a single-process JSON demo store. This does not provide multi-instance consistency, transactional SQL durability, account recovery, email verification, MFA, or production identity certification.
+
+## Simultaneous multi-host viewer-stage implementation — 2026-12-17
+
+- Hami Live's viewer screen now has a responsive stage grid for up to ten publishers at once; it no longer requires selecting a single publisher into one remote video element.
+- Each active publisher is subscribed through a separate receive-only `HamiClient` from the root `hami-media-client` package, with a distinct subscriber ID and independent cleanup. The directory client remains responsible for room events and chat.
+- The UI mutes stage feeds by default and exposes an explicit all-feed audio toggle. It caps rendered feeds at ten and polls membership to add/remove stage subscriptions.
+- The frontend checker now compiles the application script and rejects regression to the old single-feed subscriber path. CI runs this check directly.
+- **Evidence remains FAIL for real multi-host media acceptance:** this code-path change is not a 2/5/10-host live decode run. No separate-device/public-network/TURN proof is added by the implementation. Repeat real 2-, 5- and 10-host decode tests are still required.
+- A ten-host viewer uses up to ten Hami Media subscriber PeerConnections. At 5,000 viewers that would mean up to 50,000 active viewer subscriptions for a full ten-feed stage, before accounting for publisher connections. No capacity claim follows from the UI implementation; capacity and egress must be measured against the target hardware and actual bitrate.
