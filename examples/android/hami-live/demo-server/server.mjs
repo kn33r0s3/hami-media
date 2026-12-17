@@ -555,6 +555,35 @@ export async function createDemoServer(options = {}) {
   const mediaServers = new Map([[media.id, media]]);
   const fetchImpl = options.fetchImpl || fetch;
   const tokenMinter = options.tokenMinter || ((parameters, config) => defaultTokenMinter(parameters, config));
+
+  async function probeMediaControlPlane() {
+    if (!media.publicUrl || !media.adminUrl || !media.adminKey || !media.binary || !media.keyFile) return false;
+    try {
+      const probeToken = tokenMinter({
+        room: 'hami-live-readiness',
+        subject: 'hami-live-readiness',
+        role: 'subscribe',
+        ttl: '30s'
+      }, media);
+      if (typeof probeToken !== 'string' || !probeToken.trim() || probeToken.length > 8192) return false;
+
+      const healthResponse = await fetchImpl(new URL('/health', media.publicUrl), {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(5000),
+        cache: 'no-store'
+      });
+      if (!healthResponse.ok) return false;
+      const health = await healthResponse.json();
+      if (!health || health.status !== 'ready') return false;
+
+      const admin = await adminJSON(media, fetchImpl, 'GET');
+      return Boolean(admin && Array.isArray(admin.rooms));
+    } catch {
+      return false;
+    }
+  }
+
   const now = Date.now();
   const initialDatabase = store.snapshot();
   const existingSessions = initialDatabase.sessions.filter(session => session.expiresAt > now);
@@ -693,14 +722,18 @@ export async function createDemoServer(options = {}) {
     }
 
     if (pathname === '/api/health' && request.method === 'GET') {
+      const mediaControlPlaneReady = await probeMediaControlPlane();
       sendJSON(response, 200, {
         ok: true,
         app: 'hami-live-demo',
         demoMode: true,
-        mediaConfigured: Boolean(media.publicUrl && media.adminUrl && media.adminKey && media.binary && media.keyFile),
+        mediaConfigured: mediaControlPlaneReady,
+        mediaControlPlaneReady,
         publicIceConfigured,
         turnConfigured,
-        mediaTransportStatus: publicIceConfigured ? 'configured_not_verified' : 'signaling_only'
+        mediaTransportStatus: mediaControlPlaneReady
+          ? (publicIceConfigured ? 'configured_not_verified' : 'signaling_only')
+          : 'media_unavailable'
       });
       return;
     }

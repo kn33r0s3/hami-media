@@ -44,6 +44,10 @@ async function fixture(t, options = {}) {
     const url = new URL(request.url || '/', 'http://localhost');
     requests.push({ method: request.method, path: url.pathname, authorization: request.headers.authorization });
     response.setHeader('Content-Type', 'application/json');
+    if (url.pathname === '/health') {
+      response.end(JSON.stringify({ status: 'ready' }));
+      return;
+    }
     if (url.pathname === '/admin/rooms') {
       if (request.headers.authorization !== 'Bearer demo-admin-secret') {
         response.writeHead(401).end(JSON.stringify({ error: 'admin authorization required' }));
@@ -274,6 +278,7 @@ test('server health reveals readiness booleans but never server endpoints or sec
   assert.equal(response.status, 200);
   assert.equal(body.ok, true);
   assert.equal(body.mediaConfigured, true);
+  assert.equal(body.mediaControlPlaneReady, true);
   assert.equal(body.publicIceConfigured, false);
   assert.equal(body.turnConfigured, false);
   assert.equal(body.mediaTransportStatus, 'signaling_only');
@@ -288,9 +293,62 @@ test('server health distinguishes public ICE and TURN configuration from signali
   const { response, body } = await f.api('/api/health');
   assert.equal(response.status, 200);
   assert.equal(body.mediaConfigured, true);
+  assert.equal(body.mediaControlPlaneReady, true);
   assert.equal(body.publicIceConfigured, true);
   assert.equal(body.turnConfigured, true);
   assert.equal(body.mediaTransportStatus, 'configured_not_verified');
+});
+
+test('server health refuses connected readiness when the Hami SFU is not ready', async t => {
+  const f = await fixture(t, {
+    fetchImpl: async (input, init) => {
+      if (new URL(String(input)).pathname === '/health') {
+        return new Response(JSON.stringify({ status: 'starting' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return fetch(input, init);
+    }
+  });
+  const { response, body } = await f.api('/api/health');
+  assert.equal(response.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.mediaConfigured, false);
+  assert.equal(body.mediaControlPlaneReady, false);
+  assert.equal(body.mediaTransportStatus, 'media_unavailable');
+});
+
+test('server health refuses connected readiness when Hami room-admin authentication fails', async t => {
+  const f = await fixture(t, {
+    fetchImpl: async (input, init) => {
+      if (new URL(String(input)).pathname === '/admin/rooms') {
+        return new Response(JSON.stringify({ error: 'admin authorization required' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return fetch(input, init);
+    }
+  });
+  const { response, body } = await f.api('/api/health');
+  assert.equal(response.status, 200);
+  assert.equal(body.mediaConfigured, false);
+  assert.equal(body.mediaControlPlaneReady, false);
+  assert.equal(body.mediaTransportStatus, 'media_unavailable');
+});
+
+test('server health refuses connected readiness when the media token signer fails', async t => {
+  const f = await fixture(t, {
+    tokenMinter() {
+      throw new Error('signing key unavailable');
+    }
+  });
+  const { response, body } = await f.api('/api/health');
+  assert.equal(response.status, 200);
+  assert.equal(body.mediaConfigured, false);
+  assert.equal(body.mediaControlPlaneReady, false);
+  assert.equal(body.mediaTransportStatus, 'media_unavailable');
 });
 
 test('server health rejects an invalid public ICE address even when a UDP range is present', async t => {
@@ -304,6 +362,7 @@ test('server health rejects an invalid public ICE address even when a UDP range 
   const { response, body } = await f.api('/api/health');
   assert.equal(response.status, 200);
   assert.equal(body.mediaConfigured, true);
+  assert.equal(body.mediaControlPlaneReady, true);
   assert.equal(body.publicIceConfigured, false);
   assert.equal(body.mediaTransportStatus, 'signaling_only');
 });
