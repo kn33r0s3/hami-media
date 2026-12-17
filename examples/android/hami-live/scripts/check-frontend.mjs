@@ -63,10 +63,16 @@ for (const required of [
 }
 
 
+const sdkSource = readFileSync(new URL('../../../../sdk/web/hami.js', import.meta.url), 'utf8');
+if (!sdkSource.includes('self.onTrack(ev.track, ev.streams, ev.transceiver ? ev.transceiver.mid : null)')) {
+  throw new Error('HamiClient onTrack must expose the negotiated media-section MID.');
+}
 if (!scripts[0][1].includes('subscriberID: stageSubscriberID') ||
     !scripts[0][1].includes('stageClient.subscribeTracks(selectedTracks)') ||
-    !scripts[0][1].includes('stageTrackOwners.get(track.id)')) {
-  throw new Error('The ten-host stage must multiplex publisher tracks through one HamiClient subscription.');
+    !scripts[0][1].includes('stageTracksByMid.get(String(mid))') ||
+    !scripts[0][1].includes('new Map(selectedTracks.map((track, index) => [String(index), track]))') ||
+    scripts[0][1].includes('stageTrackOwners.get(track.id)')) {
+  throw new Error('The ten-host stage must route a single HamiClient subscription by the negotiated transceiver MID.');
 }if (/\bsubscriber\b/.test(scripts[0][1])) {
   throw new Error('The old single-subscriber lifecycle must not remain in the Hami Live page.');
 }

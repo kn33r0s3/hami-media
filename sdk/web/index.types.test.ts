@@ -8,6 +8,10 @@ const options: HamiClientOptions = {
   serverUrl: 'http://localhost:8080',
   token: 'test-token',
   room: 'test-room',
+  onTrack: (_track, _streams, mid) => {
+    const negotiatedMid: string | null = mid;
+    void negotiatedMid;
+  },
 };
 
 const client = new HamiClient(options);

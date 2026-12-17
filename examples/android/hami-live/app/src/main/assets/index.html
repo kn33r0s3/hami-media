@@ -225,7 +225,7 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
   let stageTrackKey = '';
   let stageFailedAt = 0;
   let stageSyncGeneration = 0;
-  let stageTrackOwners = new Map();
+  let stageTracksByMid = new Map();
   const stageSubscriptions = new Map();
   let stageAudioEnabled = false;
   let localStream = null;
@@ -789,7 +789,7 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
     stageClient = null;
     stageSubscriberID = '';
     stageTrackKey = '';
-    stageTrackOwners.clear();
+    stageTracksByMid.clear();
     stageSubscriptions.clear();
     client = null;
     currentMode = 'idle';
@@ -1251,7 +1251,9 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
 
     const generation = ++stageSyncGeneration;
     stageTrackKey = nextTrackKey;
-    stageTrackOwners = new Map(selectedTracks.map(track => [track.trackID, track.publisherID]));
+    // Hami track identity is (publisherID, trackID). Track IDs can repeat
+    // across publishers, so associate each receive event by its negotiated MID.
+    stageTracksByMid = new Map(selectedTracks.map((track, index) => [String(index), track]));
     const previous = stageClient;
     stageClient = null;
     for (const entry of stageSubscriptions.values()) {
@@ -1319,20 +1321,18 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
             updateStageTileStatus(entry, 'ERROR · ' + safeError(error).slice(0, 36), 'bad');
           }
         },
-        onTrack: (track, streams) => {
+        onTrack: (track, _streams, mid) => {
           if (!isStageCurrent()) return;
-          const publisherID = stageTrackOwners.get(track.id);
-          const entry = publisherID ? stageSubscriptions.get(publisherID) : null;
+          const selectedTrack = mid === null || mid === undefined
+            ? null
+            : stageTracksByMid.get(String(mid));
+          if (!selectedTrack || selectedTrack.kind !== track.kind) return;
+          const entry = stageSubscriptions.get(selectedTrack.publisherID);
           if (!entry) return;
+          // The MID identifies this selected transceiver even when two
+          // different publishers both call their media track "video".
           const stream = entry.renderStream || new MediaStream();
-          for (const incoming of Array.isArray(streams) ? streams : []) {
-            if (!incoming || typeof incoming.getTracks !== 'function') continue;
-            for (const incomingTrack of incoming.getTracks()) {
-              if (stageTrackOwners.get(incomingTrack.id) !== publisherID) continue;
-              if (!stream.getTracks().some(existing => existing.id === incomingTrack.id)) stream.addTrack(incomingTrack);
-            }
-          }
-          if (!stream.getTracks().some(existing => existing.id === track.id)) stream.addTrack(track);
+          if (!stream.getTracks().includes(track)) stream.addTrack(track);
           entry.renderStream = stream;
           entry.video.srcObject = stream;
           entry.video.muted = !stageAudioEnabled;
@@ -1553,7 +1553,7 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
     stageClient = null;
     stageSubscriberID = '';
     stageTrackKey = '';
-    stageTrackOwners.clear();
+    stageTracksByMid.clear();
     stageSubscriptions.clear();
     client = null;
     if (localStream) {

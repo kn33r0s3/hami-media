@@ -317,6 +317,38 @@ test('subscribe requests one exact rendition and rejects unknown layers', async 
   );
 });
 
+test('subscribeTracks exposes negotiated MIDs when publishers reuse track IDs', async () => {
+  const received = [];
+  const { client, peers } = newClient({
+    onTrack(track, streams, mid) {
+      received.push({ trackID: track.id, mid });
+    }
+  });
+
+  await client.subscribeTracks([
+    { publisherID: 'host-1', trackID: 'video', kind: 'video' },
+    { publisherID: 'host-2', trackID: 'video', kind: 'video' }
+  ]);
+
+  assert.equal(peers.length, 1);
+  assert.equal(typeof peers[0].ontrack, 'function');
+  peers[0].ontrack({
+    track: { id: 'video', kind: 'video' },
+    streams: [],
+    transceiver: { mid: '0' }
+  });
+  peers[0].ontrack({
+    track: { id: 'video', kind: 'video' },
+    streams: [],
+    transceiver: { mid: '1' }
+  });
+
+  assert.deepEqual(received, [
+    { trackID: 'video', mid: '0' },
+    { trackID: 'video', mid: '1' }
+  ]);
+});
+
 test('subscribeTracks carries ten host camera/microphone pairs on one viewer connection', async () => {
   const posts = [];
   const { client, peers } = newClient();

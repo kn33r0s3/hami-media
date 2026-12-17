@@ -75,7 +75,8 @@ const viewer = new HamiClient({
   room: 'live-event-123',
   viewerID: currentUser.id,
   subscriberID: currentUser.id + ':' + publisherID,
-  onTrack: (track, streams) => {
+  onTrack: (track, streams, mid) => {
+    // mid uniquely identifies this transceiver in the viewer PeerConnection.
     videoElement.srcObject = streams[0] ?? new MediaStream([track]);
     videoElement.play().catch(() => showPlayButton());
   }
@@ -192,3 +193,8 @@ A successful local browser test does not certify public NAT/TURN connectivity,
 mobile support, relay scalability, or production capacity. See the main
 [developer integration guide](../../docs/developer-integration.md) and
 [known limitations](../../docs/known-limitations.md).
+
+
+The third `onTrack` callback argument is the negotiated transceiver MID.
+Use it to associate tracks in a multi-publisher layout: track IDs are scoped by
+publisher and may be reused by different publishers.

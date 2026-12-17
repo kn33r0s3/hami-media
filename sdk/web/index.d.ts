@@ -56,7 +56,8 @@ export interface HamiClientOptions {
   getUserMedia?: (constraints: MediaStreamConstraints) => Promise<MediaStream>;
   eventSourceFactory?: (url: string) => EventSource;
   viewerLeavePath?: string | false;
-  onTrack?: (track: MediaStreamTrack, streams: MediaStream[]) => void;
+  /** The third argument is the negotiated transceiver MID, unique within this viewer PeerConnection. */
+  onTrack?: (track: MediaStreamTrack, streams: MediaStream[], mid: string | null) => void;
   onConnectionState?: (state: RTCIceConnectionState) => void;
   onError?: (error: HamiError) => void;
   onMemberJoined?: (member: HamiMember) => void;

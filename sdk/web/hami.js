@@ -691,7 +691,11 @@
     this.pc = pc;
     var self = this;
     var registered = false;
-    pc.ontrack = function (ev) { if (self.onTrack) self.onTrack(ev.track, ev.streams); };
+    pc.ontrack = function (ev) {
+      if (self.onTrack) {
+        self.onTrack(ev.track, ev.streams, ev.transceiver ? ev.transceiver.mid : null);
+      }
+    };
     this._attachMediaPeerListeners('viewer', pc);
     var reconnectGeneration = this._viewerReconnectGeneration;
 
@@ -771,7 +775,11 @@
     var pc = this._pcFactory(this.getRTCConfiguration());
     this.pc = pc;
     var self = this;
-    pc.ontrack = function (ev) { if (self.onTrack) self.onTrack(ev.track, ev.streams); };
+    pc.ontrack = function (ev) {
+      if (self.onTrack) {
+        self.onTrack(ev.track, ev.streams, ev.transceiver ? ev.transceiver.mid : null);
+      }
+    };
     this._attachMediaPeerListeners('viewer', pc);
     var reconnectGeneration = this._viewerReconnectGeneration;
     this._legacyViewerJoin = true;

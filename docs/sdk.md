@@ -128,7 +128,8 @@ const viewer = new HamiClient({
   room: 'live',
   viewerID: currentUser.id,
   subscriberID: currentUser.id + ':' + publisherID,
-  onTrack: (track, streams) => {
+  onTrack: (track, streams, mid) => {
+    // Use mid to identify the receive transceiver when multiplexing publishers.
     video.srcObject = streams[0] ?? new MediaStream([track]);
     video.play().catch(() => showPlayButton());
   }
@@ -219,3 +220,10 @@ The browser client is covered by the SDK unit tests in CI. The ICE-gathering
 wait and default viewer cleanup path have explicit regression tests. That
 does not establish external-device connectivity, public TURN relay success,
 or production capacity. See [Known limitations](known-limitations.md).
+
+
+The third `onTrack` argument is the negotiated transceiver MID (`string | null`).
+For a multi-publisher subscription, map the MID to the selected track entry. Do
+not use `MediaStreamTrack.id` alone as a global key: Hami track identity is
+scoped by publisher ID, so different publishers may reuse a track ID such as
+`video`.
