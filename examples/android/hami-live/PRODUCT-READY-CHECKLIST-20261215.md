@@ -19,3 +19,10 @@ Status is PASS or FAIL. No claim is promoted by a sandbox/model-only row.
 | Secret/placeholder scan | PASS | .env names and server-only key fields; no secret values in evidence. |
 | README/morning portrait docs | PASS | canonical README, proof table and morning steps present. |
 | Source manifest/leak | PASS | source manifest PASS; leak 330/0. |
+
+
+## Build artifact classification update — 2026-12-17
+
+- The normal CI Android artifact is an **unconfigured developer shell**. It compiles the WebView app and package bundle but embeds no `HAMI_LIVE_API_ORIGIN`; it is not a connected customer-installable Hami Live build.
+- The connected test APK workflow is manual-only and requires an explicit HTTPS app-backend origin. It fails before build unless `/api/health` reports app, Hami Media, public ICE and TURN configuration as enabled.
+- No connected test APK or Android-device media acceptance is claimed by this workflow change. Public UDP/TURN reachability and real cross-network audio/video remain separate acceptance gates.
