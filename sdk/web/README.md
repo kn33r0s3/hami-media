@@ -93,8 +93,8 @@ await viewer.leave();
 ```
 
 Use one `HamiClient` per active SFU subscription and a unique
-`subscriberID` for each one. Close feed subscriptions when the item scrolls
-off-screen.
+`subscriberID` for each viewer session. A single subscription can carry up to
+20 tracks from multiple publishers; close the session when leaving the room.
 
 Automatic media and room-event reconnection is opt-in with `autoReconnect: true`.
 The client waits 16 seconds after an ICE `disconnected` state before retrying
@@ -115,7 +115,7 @@ network paths and devices still require separate validation.
 
 For a layout that needs multiple audio/video tracks, use
 `subscribeTracks([{ publisherID, trackID, kind }, ...])` on one client. It
-supports up to 16 unique tracks; omit `kind` only when the SDK can resolve it
+supports up to 20 unique tracks; omit `kind` only when the SDK can resolve it
 from `getMembers()`. Video tracks use the current rendition preference, audio
 tracks remain unlayered, and `switchLayer()` preserves the selected track set.
 

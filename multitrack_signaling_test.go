@@ -4,8 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
 	"fmt"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ func TestSFUHTTPViewerReceivesAudioAndVideoOnOnePeerConnection(t *testing.T) {
 	var status int
 	var body string
 	for publisherIndex := 1; publisherIndex <= 10; publisherIndex++ {
-        publisherID := fmt.Sprintf("publisher-%d", publisherIndex)
+		publisherID := fmt.Sprintf("publisher-%d", publisherIndex)
 		publisherToken, err := verifier.mintSFUToken("default", publisherID, []string{sfuTokenRolePublish}, time.Hour)
 		if err != nil {
 			t.Fatal(err)

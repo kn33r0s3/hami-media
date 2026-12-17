@@ -156,7 +156,7 @@ await viewer.leave();
 Each `HamiClient` owns one publishing or viewing PeerConnection. Use one
 client per active viewer subscription; a subscription may include multiple
 selected tracks from multiple publishers. `subscribeTracks()` is limited to
-16 unique tracks per connection and resolves omitted media kinds from the
+20 unique tracks per connection and resolves omitted media kinds from the
 authenticated member list. Video tracks request the current rendition by
 default; audio remains unlayered. `switchLayer()` preserves the selected track
 set and changes video renditions without dropping its audio subscriptions.
@@ -170,7 +170,7 @@ releases the server-side viewer subscription by default; pass
 |---|---|
 | `publish(stream)` | Publish the tracks in a MediaStream. |
 | `subscribe(publisherID, trackID, options?)` | Subscribe to a published track. |
-| `subscribeTracks(tracks, options?)` | Subscribe to up to 16 selected tracks over one PeerConnection. Track `kind` is optional when member metadata is available. |
+| `subscribeTracks(tracks, options?)` | Subscribe to up to 20 selected tracks over one PeerConnection. Track `kind` is optional when member metadata is available. |
 | `getMembers(room?)` | List publishers and registered media tracks. |
 | `getPeers(room?)` | List authenticated peer identities and relay capability. |
 | `connectEvents(room?)` | Listen for publisher, chat and peer-signaling events via SSE. |

@@ -159,7 +159,7 @@ video rendition:
   "token": "<HMAC subscribe token>"
 }
 ```
-`keys` is bounded to 16 entries. Duplicate track keys are ignored. The legacy
+`keys` is bounded to 20 entries (up to ten camera tracks and ten microphone tracks). Duplicate track keys are ignored. The legacy
 single `key` field remains supported for existing SDK and integration clients.
 Direct protocol clients must create one receive transceiver per unique key in
 the same order and with the corresponding audio/video kind; the answer's media
