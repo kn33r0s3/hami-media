@@ -7,7 +7,7 @@ Status is PASS or FAIL. No claim is promoted by a sandbox/model-only row.
 | Hami Live imports hami-media-client only | PASS | package.json file dependency and hami-live-entry.js import boundary. |
 | Browser app suite | PASS | 32/32 Hami Live backend; 76/76 SDK suite. |
 | Browser portrait host/viewer | PASS synthetic/loopback | 389 decoded frames, 29.9955 fps, 720x1280, p99 50.1 ms. |
-| Chat exact-once live both ways | FAIL | Unit 20+20 pass; live host callback missed viewer exact text after rejoin. |
+| Chat exact-once live both ways | PASS (local browser, twice) | 16 Dec rebuilt-bundle test: both host and viewer sent 20 and received 20 unique IDs in each of two runs; `duplicate_events=0`, `max_copies=1`. The 16 Dec launch pack and LIVE-CHECKLIST M-05 record the result; raw `chat-fixed-bundle-run1.log` / `chat-fixed-bundle-run2.log` are referenced there but are local/untracked, not archived in this repository. This closes the documented local 20+20 check only; it is not public-network chat proof. |
 | Co-host live 2/5/10 decode | FAIL | Seat 10/11th live pass; no 2/5/10 browser media run twice. |
 | Public off-LAN signaling/media | FAIL | Quick Tunnel DNS/HTTP 000; public UDP/TURN separate-network not proven. |
 | TURN relay selected-pair | FAIL | Coturn relay-only browser did not discover a video track. |
@@ -60,3 +60,9 @@ Status is PASS or FAIL. No claim is promoted by a sandbox/model-only row.
 - `/api/health` signs a short-lived token for a real room returned by the authenticated admin API, then calls that room's protected `/members` endpoint. A signer/SFU key mismatch, missing room, wrong token format or rejected subscribe role sets `mediaConfigured=false`.
 - Added tests for browser-token CLI arguments, authenticated room membership readiness, and fail-closed behavior when the SFU rejects the probe token.
 - This is control-plane/HMAC validation only. UDP reachability, TURN listener reachability, relay allocations and real remote media remain separate acceptance gates.
+
+## Evidence reconciliation update — 2026-12-17
+
+- The 15 Dec chat failure is retained as historical evidence from the first bundle/callback attempt. It was superseded for the specific live 20+20 exact-once gate by two rebuilt-bundle runs on 16 Dec.
+- Both runs recorded 20 messages sent and 20 unique messages received on each side, `duplicate_events=0`, and `max_copies=1`. The result is recorded in `LAUNCH-0600-20261216.md` and M-05 of `LIVE-CHECKLIST-20261215.md`; the two raw run-log paths are named there but are not tracked in GitHub.
+- This does not close the independent 2/5/10 co-host media, public-network, TURN relay, physical Android, 300-viewer ramp, or capacity gates. Those rows remain FAIL/BLOCKED.
