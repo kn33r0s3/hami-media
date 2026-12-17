@@ -1,10 +1,35 @@
+
+test('public app binds require a canonical HTTPS origin while loopback remains local', () => {
+  assert.equal(validatePublicOriginForBind('127.0.0.1', ''), '');
+  assert.equal(validatePublicOriginForBind('localhost', ''), '');
+  assert.equal(validatePublicOriginForBind('::1', ''), '');
+  assert.equal(validatePublicOriginForBind('::ffff:127.0.0.1', ''), '');
+
+  assert.throws(
+    () => validatePublicOriginForBind('0.0.0.0', ''),
+    /HAMI_LIVE_PUBLIC_URL is required/
+  );
+  assert.throws(
+    () => validatePublicOriginForBind('192.0.2.10', 'http://live.example.test'),
+    /canonical HTTPS origin/
+  );
+  assert.throws(
+    () => validatePublicOriginForBind('0.0.0.0', 'https://live.example.test/app'),
+    /canonical HTTPS origin/
+  );
+  assert.equal(
+    validatePublicOriginForBind('0.0.0.0', 'https://live.example.test'),
+    'https://live.example.test'
+  );
+});
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createDemoServer, defaultTokenMinter } from './server.mjs';
+import { createDemoServer, defaultTokenMinter, validatePublicOriginForBind } from './server.mjs';
 
 async function listen(server) {
   await new Promise((resolve, reject) => {
@@ -1042,3 +1067,46 @@ test('sign-in rate limits are per kind and login counts failures per identifier'
   });
   assert.equal(otherWrong.response.status, 401);
 });
+
+test('login failures have a per-IP budget across unique identifiers without throttling success', async t => {
+  const f = await fixture(t, {
+    signInRateLimits: { loginFailure: 10, loginFailurePerIP: 2 }
+  });
+  const password = 'unique-ip-rate-password-42';
+  const signup = await f.api('/api/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify({
+      displayName: 'IP Budget Account',
+      username: 'ip-budget-account',
+      email: 'ip-budget@example.test',
+      password
+    })
+  });
+  assert.equal(signup.response.status, 201);
+
+  for (const username of ['unknown-login-one', 'unknown-login-two']) {
+    const failed = await f.api('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password: 'wrong-password-123456' })
+    });
+    assert.equal(failed.response.status, 401);
+    assert.equal(failed.body.code, 'INVALID_CREDENTIALS');
+  }
+
+  const thirdIdentifier = await f.api('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username: 'unknown-login-three', password: 'wrong-password-123456' })
+  });
+  assert.equal(thirdIdentifier.response.status, 429);
+  assert.equal(thirdIdentifier.body.code, 'SIGN_IN_RATE_LIMIT');
+
+  // The IP failure budget counts failed credentials only. A legitimate
+  // successful login from the same NAT is never throttled by that budget.
+  const success = await f.api('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username: 'ip-budget-account', password })
+  });
+  assert.equal(success.response.status, 200);
+  assert.equal(success.body.user.id, signup.body.user.id);
+});
+

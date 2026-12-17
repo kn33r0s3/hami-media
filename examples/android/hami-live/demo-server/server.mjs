@@ -45,6 +45,33 @@ function normalizeOrigin(value, label) {
   return url.toString().replace(/\/$/, '');
 }
 
+function isLoopbackBindHost(host) {
+  const value = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (value === 'localhost') return true;
+  const family = isIP(value);
+  if (family === 4) return value.startsWith('127.');
+  if (family === 6) {
+    if (value === '::1') return true;
+    if (value.startsWith('::ffff:')) return isLoopbackBindHost(value.slice(7));
+  }
+  return false;
+}
+
+// Public listeners must have a configured canonical origin. Otherwise the
+// app would derive its SDK media URL and same-origin policy from Host headers.
+export function validatePublicOriginForBind(host, publicURL) {
+  if (isLoopbackBindHost(host)) return '';
+  const canonical = normalizeOrigin(publicURL, 'HAMI_LIVE_PUBLIC_URL');
+  if (!canonical) {
+    throw new Error('HAMI_LIVE_PUBLIC_URL is required when HAMI_LIVE_HOST is not loopback.');
+  }
+  const parsed = new URL(canonical);
+  if (parsed.protocol !== 'https:' || parsed.pathname !== '/') {
+    throw new Error('HAMI_LIVE_PUBLIC_URL must be a canonical HTTPS origin when binding beyond loopback.');
+  }
+  return canonical;
+}
+
 function validateDatabase(database) {
   if (!database || database.schemaVersion !== 1 ||
       !Array.isArray(database.users) ||
@@ -633,7 +660,13 @@ export async function createDemoServer(options = {}) {
   // MASS-01). Guest stays tight, signup is bounded but roomy for a demo
   // launch, and login counts failures only so successful sign-ins are
   // never throttled while credential guessing still is.
-  const signInLimits = { guest: 120, signup: 600, loginFailure: 30, ...(options.signInRateLimits || {}) };
+  const signInLimits = {
+    guest: 120,
+    signup: 600,
+    loginFailure: 30,
+    loginFailurePerIP: 120,
+    ...(options.signInRateLimits || {})
+  };
   function rateBucket(request, kind, consume, suffix = '') {
     const key = kind + ':' + String(request.socket.remoteAddress || 'unknown') + (suffix ? ':' + suffix : '');
     const limit = signInLimits[kind];
@@ -872,6 +905,9 @@ export async function createDemoServer(options = {}) {
       const salt = user && user.passwordSalt ? user.passwordSalt : DUMMY_PASSWORD_SALT;
       const actualHash = await derivePasswordHash(password, salt);
       if (!user || !passwordMatches(actualHash, user.passwordHash)) {
+        // Bound identifier-cardinality attacks as well as repeated guesses for
+        // one account. Successful authentication never consumes this IP budget.
+        rateBucket(request, 'loginFailurePerIP', true);
         rateBucket(request, 'loginFailure', true, identifier);
         throw new DemoApiError(401, 'INVALID_CREDENTIALS', 'Username/email or password is incorrect.');
       }
@@ -1268,9 +1304,10 @@ export async function createDemoServer(options = {}) {
 }
 
 export async function startDemoServer() {
-  const application = await createDemoServer();
   const port = Number(process.env.HAMI_LIVE_PORT || 18080);
   const host = process.env.HAMI_LIVE_HOST || '0.0.0.0';
+  validatePublicOriginForBind(host, process.env.HAMI_LIVE_PUBLIC_URL);
+  const application = await createDemoServer();
   application.server.listen(port, host, () => {
     process.stdout.write('Hami Live app backend listening on ' + host + ':' + port + '\n');
     process.stdout.write('Demo JSON database: ' + application.databasePath + '\n');

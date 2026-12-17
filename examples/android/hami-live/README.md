@@ -45,13 +45,13 @@ set +a
 npm run start:demo
 ~~~
 
-Open the app backend origin in a browser. It serves Hami Live, its JSON-backed API and the HamiClient bundle from one origin. A reverse proxy should provide HTTPS in deployment.
+Open the app backend origin in a browser. It serves Hami Live, its JSON-backed API and the HamiClient bundle from one origin. A reverse proxy should provide HTTPS in deployment. When binding beyond loopback, set `HAMI_LIVE_PUBLIC_URL` to that exact canonical HTTPS origin; the backend refuses a public bind without it so Host headers cannot choose the media URL or same-origin authority.
 
 ### Backend configuration
 
 | Variable | Meaning |
 |---|---|
-| HAMI_LIVE_PUBLIC_URL | Optional canonical HTTPS origin of the Hami Live app backend. Set this to the public reverse-proxy origin; it is used for same-origin checks and for HamiClient's same-origin media route. |
+| HAMI_LIVE_PUBLIC_URL | Required canonical HTTPS origin when HAMI_LIVE_HOST is not loopback. Set this to the public reverse-proxy origin; it anchors same-origin checks and HamiClient's media route instead of trusting request Host headers. |
 | HAMI_LIVE_HOST | App backend bind address (default 0.0.0.0). |
 | HAMI_LIVE_PORT | App backend port (default 18080). |
 | HAMI_LIVE_DATABASE_PATH | Runtime JSON database path (default demo-server/data/demo-database.json). |
