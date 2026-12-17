@@ -1855,3 +1855,14 @@ Browser token expiry/refresh is PASS at same-host scope, with the synthetic-trig
 - Live 20+20 runs passed twice: host and viewer sent 20, received 20 unique chat IDs, duplicate_events=0, max_copies=1.
 - Chat burst limit fail-before rejected message 11 under the old join limiter. Fixed to a dedicated 100/min chat limiter; 40-message test passed twice.
 - Mass signup staged 10/50/100 twice: 10 had partial success, 50/100 were blocked by live rate limits. No credentials/tokens were logged.
+
+
+## 2026-12-17 — T02 authenticated STUN rejection diagnostic added to CI
+
+- **Track and order:** T02 — Session lifecycle, signaling, reconnect, and recovery (3/11).
+- **Scope clause:** actual HamiClient integration tests cover loss, recovery and terminal failure; preserve identity, viewer reattachment, media resumption, explicit-leave behavior and cleanup.
+- **Existing owners:** `udp_impairment_test.go` (`TestBrowserServeTerminalFailureReconnect`, test-only UDP mux and authenticated `binding-reject` mode); `test/browser_e2e.mjs` (native ICE/aggregate observers, recovery assertions and cleanup); `sdk/web/hami.js` (production HamiClient recovery owner); `.github/workflows/ci.yml` (browser-recovery job).
+- **Classification:** the `binding-reject` transport fault exists only in the test harness. Production HamiClient recovery code is unchanged. Previous same-host experiments with `stun-binding-only` and `all-udp` reached aggregate `connectionState=failed` while native `iceConnectionState` remained `disconnected`; neither closed the native-ICE acceptance gate.
+- **Change:** added a separate CI diagnostic using `HAMI_E2E_DEFER_AGGREGATE_FAILURE=1` and `HAMI_E2E_UDP_IMPAIRMENT_MODE=binding-reject`. It returns a STUN Binding error only for the selected publisher agent, using its test-held ICE password; it does not fake browser state. The diagnostic is explicitly non-gating (`continue-on-error`) and its result/telemetry are uploaded with the existing browser-recovery artifact. The existing aggregate-failure recovery scenario remains a required CI step.
+- **Acceptance rule:** only a recorded real browser `iceConnectionState=failed`, a corresponding HamiClient `ice-failed` recovery trigger, replacement publisher/viewer, stable identities/tracks, resumed audio/video/decode counters, and complete endpoint/agent cleanup can pass this diagnostic. A no-event/timeout result remains FAIL/INCONCLUSIVE and leaves T02 OPEN. This local CI experiment cannot close the second-device/separate-network gate.
+- **Evidence:** source commit containing this diagnostic is recorded by the following CI run and its retained artifact. No public route, firewall, deployment, physical device, production ICE behavior or customer-facing runtime code is changed by this task.
