@@ -171,7 +171,7 @@ func TestSSEChatHistoryAndLiveSubscriptionAreGapless(t *testing.T) {
 }
 
 func TestServeChatBoundsReplayMetadataFields(t *testing.T) {
-	server, verifier, _ := newBrowserServeTestServer(t, "hami-chat-bounds-admin-key-32")
+	server, verifier, _ := newBrowserServeTestServer(t, strings.Repeat("k", 32))
 	state := newServeState()
 	token, err := mintBrowserSFUTokenForRoom(
 		verifier, verifier.room, "viewer-1", sfuTokenRoleSubscribe, time.Minute,
