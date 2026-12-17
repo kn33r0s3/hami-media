@@ -105,16 +105,72 @@
     }
   ],
   "memberships": [
-    { "roomId": "hami-lounge", "userId": "sample-ava", "role": "host", "sample": true },
-    { "roomId": "hami-lounge", "userId": "sample-samir", "role": "member", "sample": true },
-    { "roomId": "hami-lounge", "userId": "sample-maya", "role": "member", "sample": true },
-    { "roomId": "build-in-public", "userId": "sample-samir", "role": "host", "sample": true },
-    { "roomId": "build-in-public", "userId": "sample-noah", "role": "member", "sample": true },
-    { "roomId": "open-mic", "userId": "sample-lhamo", "role": "host", "sample": true },
-    { "roomId": "open-mic", "userId": "sample-ava", "role": "member", "sample": true },
-    { "roomId": "design-table", "userId": "sample-noah", "role": "host", "sample": true },
-    { "roomId": "design-table", "userId": "sample-maya", "role": "member", "sample": true },
-    { "roomId": "creator-corner", "userId": "sample-maya", "role": "host", "sample": true },
-    { "roomId": "creator-corner", "userId": "sample-lhamo", "role": "member", "sample": true }
-  ]
+    {
+      "roomId": "hami-lounge",
+      "userId": "sample-ava",
+      "role": "host",
+      "sample": true
+    },
+    {
+      "roomId": "hami-lounge",
+      "userId": "sample-samir",
+      "role": "member",
+      "sample": true
+    },
+    {
+      "roomId": "hami-lounge",
+      "userId": "sample-maya",
+      "role": "member",
+      "sample": true
+    },
+    {
+      "roomId": "build-in-public",
+      "userId": "sample-samir",
+      "role": "host",
+      "sample": true
+    },
+    {
+      "roomId": "build-in-public",
+      "userId": "sample-noah",
+      "role": "member",
+      "sample": true
+    },
+    {
+      "roomId": "open-mic",
+      "userId": "sample-lhamo",
+      "role": "host",
+      "sample": true
+    },
+    {
+      "roomId": "open-mic",
+      "userId": "sample-ava",
+      "role": "member",
+      "sample": true
+    },
+    {
+      "roomId": "design-table",
+      "userId": "sample-noah",
+      "role": "host",
+      "sample": true
+    },
+    {
+      "roomId": "design-table",
+      "userId": "sample-maya",
+      "role": "member",
+      "sample": true
+    },
+    {
+      "roomId": "creator-corner",
+      "userId": "sample-maya",
+      "role": "host",
+      "sample": true
+    },
+    {
+      "roomId": "creator-corner",
+      "userId": "sample-lhamo",
+      "role": "member",
+      "sample": true
+    }
+  ],
+  "sessions": []
 }

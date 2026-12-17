@@ -86,6 +86,18 @@ function validateDatabase(database) {
       throw new Error('Demo database contains a membership with a missing room or user.');
     }
   }
+  if (!Array.isArray(database.sessions)) {
+    throw new Error('Demo database sessions must be an array.');
+  }
+  const sessionHashes = new Set();
+  for (const session of database.sessions) {
+    if (!session || !/^[0-9a-f]{64}$/.test(String(session.tokenHash || '')) ||
+        !ids.has(session.userId) || !Number.isSafeInteger(session.expiresAt) ||
+        session.expiresAt <= 0 || sessionHashes.has(session.tokenHash)) {
+      throw new Error('Demo database contains an invalid or duplicate app session.');
+    }
+    sessionHashes.add(session.tokenHash);
+  }
 }
 
 async function writeJSONAtomically(filePath, value) {
@@ -110,6 +122,12 @@ async function openDatabase(databasePath) {
     await fs.chmod(databasePath, 0o600).catch(() => {});
   }
   let current = JSON.parse(await fs.readFile(databasePath, 'utf8'));
+  // Additive migration: older schema-v1 databases did not persist sessions.
+  // Store only SHA-256 hashes; raw bearer tokens are never written to disk.
+  if (!Array.isArray(current.sessions)) {
+    current.sessions = [];
+    await writeJSONAtomically(databasePath, current);
+  }
   validateDatabase(current);
   let pendingWrite = Promise.resolve();
 
@@ -537,7 +555,19 @@ export async function createDemoServer(options = {}) {
   const mediaServers = new Map([[media.id, media]]);
   const fetchImpl = options.fetchImpl || fetch;
   const tokenMinter = options.tokenMinter || ((parameters, config) => defaultTokenMinter(parameters, config));
-  const sessions = new Map();
+  const now = Date.now();
+  const initialDatabase = store.snapshot();
+  const existingSessions = initialDatabase.sessions.filter(session => session.expiresAt > now);
+  if (existingSessions.length !== initialDatabase.sessions.length) {
+    const activeHashes = new Set(existingSessions.map(session => session.tokenHash));
+    await store.update(database => {
+      database.sessions = database.sessions.filter(session => activeHashes.has(session.tokenHash));
+    });
+  }
+  const sessions = new Map(existingSessions.map(session => [
+    session.tokenHash,
+    { userId: session.userId, expiresAt: session.expiresAt }
+  ]));
   const provisionedRooms = new Set();
   const presenceCache = new Map();
   const guestRate = new Map();
@@ -573,21 +603,22 @@ export async function createDemoServer(options = {}) {
     rateBucket(request, kind, true);
   }
 
-  function createUserSession(user) {
-    if (sessions.size >= 10000) {
-      const now = Date.now();
-      for (const [key, current] of sessions) {
-        if (current.expiresAt <= now) sessions.delete(key);
-      }
-    }
-    if (sessions.size >= 50000) {
-      throw new DemoApiError(503, 'DEMO_SESSION_CAP', 'This demo has reached its temporary session limit.');
-    }
+  async function createUserSession(user) {
     const sessionToken = randomBytes(32).toString('base64url');
-    sessions.set(hash(sessionToken), {
-      userId: user.id,
-      expiresAt: Date.now() + SESSION_TTL_MS
+    const tokenHash = hash(sessionToken);
+    const expiresAt = Date.now() + SESSION_TTL_MS;
+    await store.update(database => {
+      const now = Date.now();
+      database.sessions = database.sessions.filter(session => session.expiresAt > now);
+      if (database.sessions.length >= 50000) {
+        throw new DemoApiError(503, 'DEMO_SESSION_CAP', 'This demo has reached its temporary session limit.');
+      }
+      database.sessions.push({ tokenHash, userId: user.id, expiresAt });
     });
+    for (const [key, current] of sessions) {
+      if (current.expiresAt <= Date.now()) sessions.delete(key);
+    }
+    sessions.set(tokenHash, { userId: user.id, expiresAt });
     return {
       sessionToken,
       expiresInSeconds: SESSION_TTL_MS / 1000,
@@ -682,15 +713,6 @@ export async function createDemoServer(options = {}) {
       if (!/^[A-Za-z0-9_-]{20,96}$/.test(deviceKey)) {
         throw new DemoApiError(400, 'INVALID_DEVICE_KEY', 'A valid demo device key is required.');
       }
-      if (sessions.size >= 10000) {
-        const now = Date.now();
-        for (const [key, current] of sessions) {
-          if (current.expiresAt <= now) sessions.delete(key);
-        }
-      }
-      if (sessions.size >= 50000) {
-        throw new DemoApiError(503, 'DEMO_SESSION_CAP', 'This demo has reached its temporary session limit.');
-      }
       const deviceKeyHash = hash(deviceKey);
       const snapshot = store.snapshot();
       let user = snapshot.users.find(item => item.deviceKeyHash === deviceKeyHash);
@@ -721,7 +743,7 @@ export async function createDemoServer(options = {}) {
         user = created;
       }
 
-      sendJSON(response, 201, createUserSession(user));
+      sendJSON(response, 201, await createUserSession(user));
       return;
     }
 
@@ -773,7 +795,7 @@ export async function createDemoServer(options = {}) {
         }
         database.users.push(user);
       });
-      sendJSON(response, 201, createUserSession(user));
+      sendJSON(response, 201, await createUserSession(user));
       return;
     }
 
@@ -793,7 +815,7 @@ export async function createDemoServer(options = {}) {
         rateBucket(request, 'loginFailure', true, identifier);
         throw new DemoApiError(401, 'INVALID_CREDENTIALS', 'Username/email or password is incorrect.');
       }
-      sendJSON(response, 200, createUserSession(user));
+      sendJSON(response, 200, await createUserSession(user));
       return;
     }
 
@@ -805,6 +827,9 @@ export async function createDemoServer(options = {}) {
 
     if (pathname === '/api/session' && request.method === 'DELETE') {
       const session = requireSession(request);
+      await store.update(database => {
+        database.sessions = database.sessions.filter(item => item.tokenHash !== session.key);
+      });
       sessions.delete(session.key);
       sendJSON(response, 200, { signedOut: true });
       return;

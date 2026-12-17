@@ -43,6 +43,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Hami Live backend integration tests
+        run: node --test examples/android/hami-live/demo-server/server.test.mjs
       - name: browser SDK tests
         run: node --test sdk/web/hami.test.js sdk/web/livestate.test.js sdk/web/hami-direct.test.js sdk/web/peertree.test.js sdk/web/index.test.js
       - name: clean external npm consumer (ESM, CommonJS, TypeScript)

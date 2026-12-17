@@ -97,7 +97,7 @@ async function fixture(t, options = {}) {
   });
   const mediaURL = await listen(media);
   const signed = [];
-  const application = await createDemoServer({
+  const serverOptions = {
     databasePath,
     publicIceConfigured: options.publicIceConfigured ?? (options.env ? undefined : false),
     turnConfigured: options.turnConfigured ?? (options.env ? undefined : false),
@@ -115,13 +115,19 @@ async function fixture(t, options = {}) {
       return 'signed-' + parameters.role + '-' + parameters.room + '-' + parameters.subject;
     },
     ...options
-  });
-  const appURL = await listen(application.server);
+  };
+  let application = await createDemoServer(serverOptions);
+  let appURL = await listen(application.server);
   t.after(async () => {
     await application.close();
     await new Promise(resolve => media.close(resolve));
     await rm(directory, { recursive: true, force: true });
   });
+  async function restart() {
+    await application.close();
+    application = await createDemoServer(serverOptions);
+    appURL = await listen(application.server);
+  }
   async function api(url, init = {}, sessionToken = '') {
     const headers = { ...(init.headers || {}) };
     if (sessionToken) headers.Authorization = 'Bearer ' + sessionToken;
@@ -135,7 +141,7 @@ async function fixture(t, options = {}) {
       body: JSON.stringify({ deviceKey, displayName })
     });
   }
-  return { appURL, api, guest, rooms, requests, signed, databasePath };
+  return { get appURL() { return appURL; }, api, guest, restart, rooms, requests, signed, databasePath };
 }
 
 test('guest sessions persist app identity in JSON without exposing device keys', async t => {
@@ -160,6 +166,32 @@ test('guest sessions persist app identity in JSON without exposing device keys',
   assert.equal(logout.body.signedOut, true);
   const afterLogout = await f.api('/api/session', {}, body.sessionToken);
   assert.equal(afterLogout.response.status, 401);
+});
+
+test('app sessions survive backend restart while only token hashes are stored', async t => {
+  const f = await fixture(t);
+  const guest = await f.guest('restart-device-key-1234567890', 'Restart Guest');
+  assert.equal(guest.response.status, 201);
+  const sessionToken = guest.body.sessionToken;
+  const before = JSON.parse(await readFile(f.databasePath, 'utf8'));
+  const persisted = before.sessions.find(item => item.userId === guest.body.user.id);
+  assert.ok(persisted);
+  assert.ok(persisted.expiresAt > Date.now());
+  assert.match(persisted.tokenHash, /^[0-9a-f]{64}$/);
+  assert.equal(JSON.stringify(before).includes(sessionToken), false);
+
+  await f.restart();
+  const restored = await f.api('/api/session', {}, sessionToken);
+  assert.equal(restored.response.status, 200);
+  assert.equal(restored.body.user.id, guest.body.user.id);
+  assert.equal(restored.body.user.displayName, 'Restart Guest');
+
+  const logout = await f.api('/api/session', { method: 'DELETE' }, sessionToken);
+  assert.equal(logout.response.status, 200);
+  const afterLogout = await f.api('/api/session', {}, sessionToken);
+  assert.equal(afterLogout.response.status, 401);
+  const after = JSON.parse(await readFile(f.databasePath, 'utf8'));
+  assert.equal(after.sessions.some(item => item.tokenHash === persisted.tokenHash), false);
 });
 
 test('bootstrap returns sample profiles and real Hami room presence, not seeded live counts', async t => {

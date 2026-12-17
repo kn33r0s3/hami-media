@@ -26,3 +26,12 @@ Status is PASS or FAIL. No claim is promoted by a sandbox/model-only row.
 - The normal CI Android artifact is an **unconfigured developer shell**. It compiles the WebView app and package bundle but embeds no `HAMI_LIVE_API_ORIGIN`; it is not a connected customer-installable Hami Live build.
 - The connected test APK workflow is manual-only and requires an explicit HTTPS app-backend origin. It fails before build unless `/api/health` reports app, Hami Media, public ICE and TURN configuration as enabled.
 - No connected test APK or Android-device media acceptance is claimed by this workflow change. Public UDP/TURN reachability and real cross-network audio/video remain separate acceptance gates.
+
+
+## Durable app-session slice — 2026-12-17
+
+- Hami Live persists SHA-256 hashes of app-session bearer tokens with user ID and expiry in its existing JSON app store. Raw bearer values are not written to disk.
+- Older schema-v1 stores migrate additively by receiving an empty `sessions` array; existing accounts, rooms and memberships are retained.
+- Session issuance enforces the existing 50,000 active-session cap against persisted rows; logout removes the persisted hash.
+- Integration coverage restarts the app backend and verifies the previous session still resolves, then verifies logout revokes it.
+- Scope remains a single-process JSON demo store. This does not provide multi-instance consistency, transactional SQL durability, account recovery, email verification, MFA, or production identity certification.
