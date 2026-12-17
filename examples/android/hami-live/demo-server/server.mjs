@@ -16,7 +16,8 @@ const PAGE_PATH = path.join(APP_ROOT, 'app/src/main/assets/index.html');
 const SDK_PATH = path.join(APP_ROOT, 'app/build/generated/hamiSdkAssets/hami-live-sdk.js');
 const MAX_BODY_BYTES = 32 * 1024;
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
-const TOKEN_TTL = '10m';
+const TOKEN_TTL = '1m';
+const PUBLISHER_LEAVE_TTL = '30s';
 const scrypt = promisify(scryptCallback);
 const DUMMY_PASSWORD_SALT = 'AAAAAAAAAAAAAAAAAAAAAA';
 
@@ -370,6 +371,32 @@ async function adminJSON(media, fetchImpl, method, body) {
     throw new DemoApiError(status, 'MEDIA_ADMIN_ERROR', 'Hami Media could not provision this room.');
   }
   return payload;
+}
+
+async function leaveMediaPublisher(room, userId, media, fetchImpl, tokenMinter) {
+  if (!media.publicUrl || !media.binary || !media.keyFile) {
+    throw new DemoApiError(503, 'MEDIA_LEAVE_UNAVAILABLE', 'Hami Media publisher cleanup is not configured.');
+  }
+  try {
+    const token = tokenMinter({
+      room: room.mediaRoomId,
+      subject: userId,
+      role: 'publish',
+      ttl: PUBLISHER_LEAVE_TTL
+    }, media);
+    if (typeof token !== 'string' || !token.trim()) throw new Error('publisher leave token was not issued');
+    const response = await fetchImpl(new URL('/publisher/leave', media.publicUrl), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ room_id: room.mediaRoomId, publisher_id: userId, token: token.trim() }),
+      signal: AbortSignal.timeout(8000)
+    });
+    let payload = {};
+    try { payload = await response.json(); } catch {}
+    if (!response.ok || payload.left !== userId) throw new Error('Hami Media did not confirm publisher removal');
+  } catch {
+    throw new DemoApiError(503, 'MEDIA_LEAVE_UNAVAILABLE', 'Hami Media could not confirm that your publisher has left. Your host seat remains reserved.');
+  }
 }
 
 async function ensureMediaRoom(room, media, fetchImpl, provisioned) {
@@ -1013,7 +1040,7 @@ export async function createDemoServer(options = {}) {
     if (releaseHostSeatMatch && request.method === 'DELETE') {
       const session = requireSession(request);
       const roomId = releaseHostSeatMatch[1];
-      let hostCount = 0;
+      let roomToRelease = null;
       await store.update(database => {
         const room = database.rooms.find(item => item.id === roomId && item.visibility === 'public');
         if (!room) throw new DemoApiError(404, 'ROOM_NOT_FOUND', 'This room is no longer available.');
@@ -1025,6 +1052,37 @@ export async function createDemoServer(options = {}) {
         );
         if (!membership || membership.role !== 'host') {
           throw new DemoApiError(409, 'HOST_SEAT_NOT_HELD', 'You do not hold a co-host seat in this room.');
+        }
+        if (membership.hostRequestStatus === 'releasing') {
+          throw new DemoApiError(409, 'HOST_SEAT_RELEASE_IN_PROGRESS', 'Your Hami Media publisher is already being removed.');
+        }
+        membership.hostRequestStatus = 'releasing';
+        roomToRelease = { ...room };
+      });
+
+      try {
+        await leaveMediaPublisher(roomToRelease, session.user.id, selectMediaServer(roomToRelease), fetchImpl, tokenMinter);
+      } catch (error) {
+        await store.update(database => {
+          const membership = database.memberships.find(item =>
+            item.roomId === roomId && item.userId === session.user.id
+          );
+          if (membership && membership.role === 'host' && membership.hostRequestStatus === 'releasing') {
+            membership.hostRequestStatus = 'approved';
+          }
+        });
+        if (error instanceof DemoApiError) throw error;
+        throw new DemoApiError(503, 'MEDIA_LEAVE_UNAVAILABLE', 'Hami Media could not confirm publisher removal. Your host seat remains reserved.');
+      }
+
+      let hostCount = 0;
+      await store.update(database => {
+        const room = database.rooms.find(item => item.id === roomId && item.visibility === 'public');
+        const membership = database.memberships.find(item =>
+          item.roomId === roomId && item.userId === session.user.id
+        );
+        if (!room || !membership || membership.role !== 'host' || membership.hostRequestStatus !== 'releasing') {
+          throw new DemoApiError(409, 'HOST_SEAT_STATE_CHANGED', 'The host seat changed while Hami Media cleanup was running.');
         }
         membership.role = 'viewer';
         membership.hostRequestStatus = 'released';
@@ -1166,7 +1224,8 @@ export async function createDemoServer(options = {}) {
         item.roomId === room.id && item.userId === session.user.id
       );
       if (role === 'publish' &&
-          room.hostUserId !== session.user.id && currentMembership?.role !== 'host') {
+          room.hostUserId !== session.user.id &&
+          (currentMembership?.role !== 'host' || currentMembership.hostRequestStatus === 'releasing')) {
         throw new DemoApiError(403, 'PUBLISH_NOT_ALLOWED', 'The room owner must approve you as a co-host before you can publish.');
       }
       const selectedMedia = selectMediaServer(room);
@@ -1184,7 +1243,14 @@ export async function createDemoServer(options = {}) {
         throw new DemoApiError(503, 'MEDIA_SIGNER_UNAVAILABLE', 'Hami Media could not issue a media token.');
       }
       await store.update(next => {
-        if (!next.memberships.some(item => item.roomId === room.id && item.userId === session.user.id)) {
+        const membership = next.memberships.find(item =>
+          item.roomId === room.id && item.userId === session.user.id
+        );
+        if (role === 'publish' && room.hostUserId !== session.user.id &&
+            (!membership || membership.role !== 'host' || membership.hostRequestStatus === 'releasing')) {
+          throw new DemoApiError(403, 'PUBLISH_NOT_ALLOWED', 'The room owner must approve you as a co-host before you can publish.');
+        }
+        if (!membership) {
           next.memberships.push({
             roomId: room.id,
             userId: session.user.id,
@@ -1195,7 +1261,7 @@ export async function createDemoServer(options = {}) {
       });
       sendJSON(response, 200, {
         token: token.trim(),
-        expiresInSeconds: 600,
+        expiresInSeconds: 60,
         room: room.mediaRoomId,
         participantId: session.user.id,
         displayName: session.user.displayName,

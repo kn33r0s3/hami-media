@@ -178,3 +178,5 @@ The room owner's studio shows the owner, approved co-host roster, live publisher
 ### Preview-connected Android APK
 
 The `.github/workflows/hami-live-preview-apk.yml` workflow is manual-only. In GitHub Actions, run **Hami Live connected test APK** and supply the exact HTTPS origin of the deployed Hami Live app backend. Before building, it requests `/api/health` and requires the app, Hami Media, public ICE and TURN configuration flags to be true. This is a configuration preflight, not proof that public UDP, TURN relay allocation or real device-to-device audio/video works. The standard CI artifact is explicitly named `hami-live-android-unconfigured-developer-shell-…`; it has no embedded app-service origin and is not a customer-ready APK. No default or temporary preview URL is used.
+
+Hami Live media tokens are valid for one minute. The app-supplied `tokenProvider` refreshes HamiClient credentials as required. Co-host seat release is confirmed against Hami Media before the app frees the seat; if the media server cannot confirm publisher removal, the host seat remains reserved.
