@@ -52,3 +52,11 @@ Status is PASS or FAIL. No claim is promoted by a sandbox/model-only row.
 - The one connection negotiates up to twenty tracks (ten publisher video + ten publisher audio). The existing directory client still owns room membership/events/chat.
 - Added a ten-publisher/twenty-track Go SFU signaling-and-forwarding integration test and exact-boundary Go/SDK validation. Read the exact commit's Actions run before treating these tests as passed.
 - This change reduces connection count and SDP/ICE overhead; it does not reduce encoded bitrate, egress or track fanout. No 5,000-viewer capacity claim is made.
+
+
+## Connected APK control-plane readiness hardening — 2026-12-17
+
+- The backend mints Hami browser tokens rather than legacy tokens, so HamiClient receives TURN REST URL/username/credential claims when the shared TURN secret is configured.
+- `/api/health` signs a short-lived token for a real room returned by the authenticated admin API, then calls that room's protected `/members` endpoint. A signer/SFU key mismatch, missing room, wrong token format or rejected subscribe role sets `mediaConfigured=false`.
+- Added tests for browser-token CLI arguments, authenticated room membership readiness, and fail-closed behavior when the SFU rejects the probe token.
+- This is control-plane/HMAC validation only. UDP reachability, TURN listener reachability, relay allocations and real remote media remain separate acceptance gates.

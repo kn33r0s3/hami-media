@@ -67,7 +67,7 @@ Open the app backend origin in a browser. It serves Hami Live, its JSON-backed A
 
 Never copy HAMI_ADMIN_KEY or HAMI_SFU_HMAC_KEY_FILE contents into the app, the seed JSON, client JavaScript, logs, or a mobile build.
 
-The app backend must receive the same ICE/TURN configuration indicators as the SFU so `/api/health` can distinguish control-plane readiness from media transport configuration. `mediaConfigured` means the HTTP/admin/token path is configured; `publicIceConfigured` means the public IP and UDP range are present; `turnConfigured` reports optional TURN REST configuration. `configured_not_verified` is not proof that the firewall, NAT, TURN service or remote ICE path works. Hami Live disables publish/watch when public ICE configuration is absent instead of leaving users waiting on an impossible connection.
+The app backend must receive the same ICE/TURN configuration indicators as the SFU so `/api/health` can distinguish control-plane readiness from media transport configuration. `mediaConfigured` means the app can mint a browser token, reach the ready SFU, authenticate the room-admin request, and use that token to read the members endpoint of a real SFU room. This catches a stale or mismatched HMAC key between the API and running SFU. Browser tokens carry TURN REST claims when TURN is configured. `publicIceConfigured` means the public IP and UDP range are present; `turnConfigured` reports TURN REST settings. `configured_not_verified` is not proof that the firewall, NAT, TURN listener, relay allocation or remote ICE path works. Hami Live disables publish/watch when public ICE configuration is absent instead of leaving users waiting on an impossible connection.
 
 ## Build the Android app
 
