@@ -1,0 +1,27 @@
+[Unit]
+Description=Hami Live application API and web origin
+Wants=network-online.target
+After=network-online.target hami-media-serve.service hami-media-turn.service
+Requires=hami-media-serve.service hami-media-turn.service
+
+[Service]
+Type=simple
+User=hami-media
+Group=hami-media
+WorkingDirectory=/opt/hami-media/examples/android/hami-live
+EnvironmentFile=/etc/hami-media/live.env
+ExecStart=/usr/bin/node /opt/hami-media/examples/android/hami-live/demo-server/server.mjs
+Restart=on-failure
+RestartSec=2
+StateDirectory=hami-live
+StateDirectoryMode=0750
+UMask=0077
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/hami-live
+
+[Install]
+WantedBy=multi-user.target

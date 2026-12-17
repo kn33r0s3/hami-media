@@ -1,0 +1,21 @@
+[Unit]
+Description=Hami-media standalone TURN relay
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=hami-media
+Group=hami-media
+EnvironmentFile=/etc/hami-media/serve.env
+ExecStart=/usr/local/bin/hami-media -mode turn-server
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
