@@ -16,6 +16,7 @@ const productionStressRepeats = Number(process.env.HAMI_E2E_PRODUCTION_STRESS_RE
 const productionOnly = process.env.HAMI_E2E_PRODUCTION_ONLY === '1';
 const reconnectOnly = process.env.HAMI_E2E_RECONNECT_ONLY === '1';
 const terminalFailureOnly = process.env.HAMI_E2E_TERMINAL_FAILURE_ONLY === '1';
+const initialICEFailureOnly = process.env.HAMI_E2E_INITIAL_ICE_FAILURE_ONLY === '1';
 const tokenRefreshOnly = process.env.HAMI_E2E_TOKEN_REFRESH_ONLY === '1';
 const serverRestartOnly = process.env.HAMI_E2E_SERVER_RESTART_ONLY === '1';
 const networkImpairmentOnly = process.env.HAMI_E2E_NETWORK_IMPAIRMENT_ONLY === '1';
@@ -2248,6 +2249,60 @@ async function main() {
     }
     return { ...page, room, participantID: publisherID };
   };
+
+  const startPublisherPending = async (room, publisherID, ttl = '1h', syntheticVideo = true) => {
+    const syntheticURL = new URL('/examples/streamer.html', serverURI);
+    syntheticURL.searchParams.set('hamiT02SyntheticVideo', '1');
+    const page = await openExample('streamer', `publisher-initial-ice-failure:${room}/${publisherID}`,
+      syntheticVideo ? syntheticURL.href : undefined);
+    const token = await mintToken(room, 'publish', publisherID, ttl);
+    await page.cdp.evalScript(`
+      window.__hamiT02RoleContext = { role: 'publisher', participantID: ${JSON.stringify(publisherID)} };
+      $('room').value = ${JSON.stringify(room)};
+      $('token').value = ${JSON.stringify(token)};
+      $('streamer-id').value = ${JSON.stringify(publisherID)};
+      $('display-name').value = ${JSON.stringify(publisherID)};
+      $('btn-live').click();
+    `);
+    const peerReady = await waitUntil(async () => page.cdp.evalScript(`(() => {
+      if (!client || !client.publishPC) return false;
+      const pc = client.publishPC;
+      if (!window.__t02InitialICEFailureInstrumentation ||
+          window.__t02InitialICEFailureInstrumentation.peer !== pc) {
+        const originalHandle = client._handleMediaPeerState;
+        const originalSetTimer = client._setTimer;
+        const observation = { peer: pc, originalHandle, originalSetTimer, deferredAggregateFailures: [] };
+        client._setTimer = function(callback, delayMs) {
+          return originalSetTimer.call(this, callback, delayMs === 16000 ? 120000 : delayMs);
+        };
+        client._handleMediaPeerState = function(kind, observedPeer, state) {
+          if (kind === 'publisher' && observedPeer === pc && state === 'failed' &&
+              observedPeer.iceConnectionState !== 'failed') {
+            observation.deferredAggregateFailures.push({
+              at: Date.now(),
+              connectionState: observedPeer.connectionState,
+              iceConnectionState: observedPeer.iceConnectionState
+            });
+            return;
+          }
+          return originalHandle.call(this, kind, observedPeer, state);
+        };
+        window.__t02InitialICEFailureInstrumentation = observation;
+      }
+      client.autoReconnect = true;
+      window.__t02InitialICEFailureOriginalPeer = pc;
+      return true;
+    })()`), `${room}/${publisherID} initial publisher PeerConnection creation`, 30000);
+    if (!peerReady) throw new Error(`${room}/${publisherID} did not create its initial publisher PeerConnection`);
+    const publishReady = await waitUntil(async () => page.cdp.evalScript(`Boolean(
+      client && client.publishPC === window.__t02InitialICEFailureOriginalPeer &&
+      client._publisherActive && client.getState() === 'live' && client.autoReconnect
+    )`), `${room}/${publisherID} publisher signaling activation`, 30000);
+    if (!publishReady) throw new Error(`${room}/${publisherID} initial publisher signaling did not activate`);
+    const peerId = page.cdp.events.filter(event => event.type === 'pc.created' && event.peerId).at(-1)?.peerId || null;
+    if (!peerId) throw new Error(`${room}/${publisherID} initial peer ID was not instrumented`);
+    return { ...page, room, participantID: publisherID, peerId };
+  };
   const startRecoveryPublisher = async (room, publisherID) => {
     const publisher = await startPublisher(room, publisherID, '1h', true);
     const mediaReadiness = await waitForMediaReadiness(
@@ -2878,6 +2933,154 @@ async function main() {
     delete testResults.productionLoad.current_phase;
     return phase;
   };
+
+
+  if (initialICEFailureOnly) {
+    console.log('--- Testing T02: authenticated STUN rejection before initial publisher ICE checks ---');
+    const room = externalServerURI ? 'default' : 'demo';
+    const publisherID = process.env.HAMI_E2E_INITIAL_ICE_FAILURE_PUBLISHER_ID || 't02-initial-ice-failure-publisher';
+    const viewerID = 't02-initial-ice-failure-viewer';
+    const result = {
+      pass: false, publisherID, viewerID, nativeICEFailed: false,
+      hamiICEFailedHandlerObserved: false, iceFailedRecoveryTriggered: false,
+      publisherReplacementConnected: false, publisherIdentityPreserved: false,
+      viewerDecodedAfterRecovery: false, audioPacketsResumed: false,
+      videoPacketsAndFramesAdvanced: false, cleanupPassed: false, reason: null
+    };
+    let publisher = null, viewer = null, initialPeerID = null, replacementPeerID = null;
+    let nativeFailureEvent = null, recoveryBeginEvent = null, originalTrackIDs = [];
+    let viewerBefore = null, viewerAfter = null, finalStats = null;
+    try {
+      publisher = await startPublisherPending(room, publisherID, '1h', true);
+      initialPeerID = publisher.peerId;
+      originalTrackIDs = await publisher.cdp.evalScript(`client._localStream.getTracks().map(track => track.id).sort()`);
+      nativeFailureEvent = await waitForBrowserEvent(
+        publisher.cdp,
+        event => event.type === 'pc.ice-state' && event.peerId === initialPeerID && event.state === 'failed',
+        'initial publisher native iceConnectionState=failed after authenticated Binding rejection', 90000
+      );
+      result.nativeICEFailed = Boolean(nativeFailureEvent);
+      if (!nativeFailureEvent) throw new Error('initial publisher did not reach native iceConnectionState=failed');
+      const hamiHandlerEvent = await waitForBrowserEvent(
+        publisher.cdp,
+        event => event.type === 'hami.media-peer-state' && event.kind === 'publisher' &&
+          event.peerID === initialPeerID && event.state === 'failed' &&
+          event.peerStateObservationSource === 'iceConnectionState',
+        'HamiClient receives initial native ICE failed state', 10000
+      );
+      result.hamiICEFailedHandlerObserved = Boolean(hamiHandlerEvent);
+      recoveryBeginEvent = await waitForBrowserEvent(
+        publisher.cdp,
+        event => event.type === 'hami.media-reconnect-begin' && event.kind === 'publisher' &&
+          event.peerID === initialPeerID && event.triggerPath === 'ice-failed',
+        'HamiClient starts reconnect from initial native ICE failure', 10000
+      );
+      result.iceFailedRecoveryTriggered = Boolean(recoveryBeginEvent);
+      const replacementConnected = await waitUntil(async () => publisher.cdp.evalScript(`(() => {
+        const pc = client && client.publishPC;
+        return Boolean(pc && pc !== window.__t02InitialICEFailureOriginalPeer &&
+          client._publisherActive && ['connected', 'completed'].includes(pc.iceConnectionState));
+      })()`), 'replacement publisher ICE connection after initial ICE failure', 60000);
+      result.publisherReplacementConnected = Boolean(replacementConnected);
+      if (!replacementConnected) throw new Error('HamiClient did not reconnect the publisher after initial ICE failed');
+      replacementPeerID = publisher.cdp.events.filter(event => event.type === 'pc.created' && event.peerId)
+        .map(event => event.peerId).findLast(peerId => peerId !== initialPeerID) || null;
+      const recoveredIdentity = await publisher.cdp.evalScript(`({
+        publisherID: client.publisherID,
+        tokenSubject: window.inspectHamiToken(client.token)?.sub,
+        trackIDs: client._localStream.getTracks().map(track => track.id).sort(),
+        connectionState: client.publishPC.connectionState,
+        iceConnectionState: client.publishPC.iceConnectionState
+      })`);
+      result.publisherIdentityPreserved = recoveredIdentity.publisherID === publisherID &&
+        recoveredIdentity.tokenSubject === publisherID &&
+        JSON.stringify(recoveredIdentity.trackIDs) === JSON.stringify(originalTrackIDs);
+      viewer = await startViewer(room, viewerID, 1, '1h', true);
+      viewerBefore = await readViewerMediaCounters(viewer, publisherID);
+      const viewerProgress = await waitUntil(async () => {
+        viewerAfter = await readViewerMediaCounters(viewer, publisherID);
+        return viewerBefore && viewerAfter &&
+          viewerAfter.audioPacketsReceived > viewerBefore.audioPacketsReceived &&
+          viewerAfter.videoPacketsReceived > viewerBefore.videoPacketsReceived &&
+          viewerAfter.videoFramesDecoded > viewerBefore.videoFramesDecoded;
+      }, 'viewer audio/video packet and decoded-frame progress after publisher recovery', 15000);
+      result.viewerDecodedAfterRecovery = Boolean(viewerAfter && viewerAfter.videoFramesDecoded > 0);
+      result.audioPacketsResumed = Boolean(viewerProgress && viewerAfter.audioPacketsReceived > viewerBefore.audioPacketsReceived);
+      result.videoPacketsAndFramesAdvanced = Boolean(viewerProgress &&
+        viewerAfter.videoPacketsReceived > viewerBefore.videoPacketsReceived &&
+        viewerAfter.videoFramesDecoded > viewerBefore.videoFramesDecoded);
+      const stats = await getServerStats();
+      result.recoveredEndpoints = { publishers: stats.publishers, subscribers: stats.subscribers, tracks: stats.tracks, subscriptions: stats.subscriptions };
+      if (stats.publishers !== 1 || stats.subscribers !== 1 || stats.tracks !== 2 || stats.subscriptions !== 2) {
+        throw new Error(`recovered endpoint topology unexpected: ${JSON.stringify(result.recoveredEndpoints)}`);
+      }
+      result.initialPeerID = initialPeerID;
+      result.replacementPeerID = replacementPeerID;
+      result.nativeFailureEvent = nativeFailureEvent;
+      result.hamiICEFailedHandlerEvent = hamiHandlerEvent;
+      result.recoveryBeginEvent = recoveryBeginEvent;
+      result.recoveredPublisherIdentity = recoveredIdentity;
+      result.viewerCountersBefore = viewerBefore;
+      result.viewerCountersAfter = viewerAfter;
+      result.aggregateFailureDeferrals = await publisher.cdp.evalScript(
+        'window.__t02InitialICEFailureInstrumentation?.deferredAggregateFailures || []'
+      );
+      result.recoveredViewer = await viewer.cdp.evalScript(`(() => {
+        const member = members.get(${JSON.stringify(publisherID)});
+        return { videoWidth: member?.videoEl?.videoWidth || 0, videoHeight: member?.videoEl?.videoHeight || 0,
+          readyState: member?.videoEl?.readyState || 0 };
+      })()`);
+    } catch (error) {
+      result.reason = scrubDiagnosticText(error && error.message || error);
+    } finally {
+      if (viewer) {
+        await Promise.allSettled([viewer.cdp.evalScript(`(async () => {
+          await Promise.allSettled(Array.from(members.values()).flatMap(member =>
+            (member.subClients || []).filter(Boolean).map(subClient => subClient.leave())
+          ));
+          if (client) await client.leave();
+          return true;
+        })()`, 10000)]);
+      }
+      if (publisher) {
+        await Promise.allSettled([publisher.cdp.evalScript(`(async () => {
+          if (client) {
+            client.autoReconnect = false;
+            await client.leave();
+            const instrumentation = window.__t02InitialICEFailureInstrumentation;
+            if (instrumentation) {
+              client._handleMediaPeerState = instrumentation.originalHandle;
+              client._setTimer = instrumentation.originalSetTimer;
+            }
+          }
+          return true;
+        })()`, 10000)]);
+      }
+      try {
+        result.cleanupPassed = Boolean(await waitUntil(async () => {
+          finalStats = await getServerStats();
+          return finalStats.publishers === 0 && finalStats.subscribers === 0 &&
+            finalStats.tracks === 0 && finalStats.subscriptions === 0;
+        }, 'initial ICE failure scenario endpoint cleanup', 15000));
+      } catch (error) {
+        result.cleanupError = scrubDiagnosticText(error && error.message || error);
+      }
+      result.finalServerStats = finalStats;
+    }
+    result.pass = Boolean(result.nativeICEFailed && result.hamiICEFailedHandlerObserved &&
+      result.iceFailedRecoveryTriggered && result.publisherReplacementConnected &&
+      result.publisherIdentityPreserved && result.viewerDecodedAfterRecovery &&
+      result.audioPacketsResumed && result.videoPacketsAndFramesAdvanced && result.cleanupPassed);
+    testResults.T02InitialICEFailure = result;
+    await saveResults();
+    console.log('T02 initial native ICE failure recovery result:', result.pass ? 'PASS' : 'FAIL');
+    console.log(JSON.stringify(result, null, 2));
+    console.log('Saved browser results to:', resultsPath);
+    console.log('Saved browser telemetry to:', telemetryPath);
+    cleanup();
+    process.exitCode = result.pass ? 0 : 1;
+    return;
+  }
 
   if (nativeCloseProbe) {
     if (!['hami-healthy', 'hami-failed-terminal', 'direct-healthy', 'direct-failed-terminal'].includes(nativeCloseCase)) {

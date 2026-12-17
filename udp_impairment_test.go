@@ -560,6 +560,209 @@ func TestUDPImpairmentMuxRemovalDisablesAndRemovesUfragState(t *testing.T) {
 	}
 }
 
+
+func parseSDPICECredentials(sdp string) (string, string) {
+	var ufrag, password string
+	for _, rawLine := range strings.Split(sdp, "\n") {
+		line := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r"))
+		if ufrag == "" && strings.HasPrefix(line, "a=ice-ufrag:") {
+			ufrag = strings.TrimSpace(strings.TrimPrefix(line, "a=ice-ufrag:"))
+		}
+		if password == "" && strings.HasPrefix(line, "a=ice-pwd:") {
+			password = strings.TrimSpace(strings.TrimPrefix(line, "a=ice-pwd:"))
+		}
+	}
+	return ufrag, password
+}
+
+// TestBrowserServeInitialICEFailureReconnect applies an authenticated STUN
+// Binding rejection before the browser receives its first publisher answer.
+func TestBrowserServeInitialICEFailureReconnect(t *testing.T) {
+	if os.Getenv("HAMI_RUN_BROWSER_INITIAL_ICE_FAILURE") != "1" {
+		t.Skip("set HAMI_RUN_BROWSER_INITIAL_ICE_FAILURE=1 to run the initial native ICE failure diagnostic")
+	}
+	chromePath := os.Getenv("HAMI_E2E_CHROME")
+	binaryPath := os.Getenv("HAMI_E2E_BINARY")
+	if chromePath == "" || binaryPath == "" {
+		t.Fatal("HAMI_E2E_CHROME and HAMI_E2E_BINARY are required")
+	}
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatalf("find Node.js for browser E2E harness: %v", err)
+	}
+	settings, baseMux, err := loopbackSettings(true, 8*1024*1024)
+	if err != nil {
+		t.Fatalf("create loopback ICE mux: %v", err)
+	}
+	controller := newUDPImpairmentController()
+	impairmentMux := newUDPImpairmentMux(baseMux, controller)
+	t.Cleanup(func() {
+		controller.removeAll()
+		if err := impairmentMux.Close(); err != nil {
+			t.Errorf("close loopback ICE mux: %v", err)
+		}
+		if got := controller.activeCount(); got != 0 {
+			t.Errorf("active ICE impairment agents after cleanup = %d, want 0", got)
+		}
+	})
+	settings.SetICEUDPMux(impairmentMux)
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
+	const adminKey = "hami-initial-ice-failure-admin-key-32"
+	const targetPublisherID = "t02-initial-ice-failure-publisher"
+	server, verifier, _ := newBrowserServeTestServerWithAPI(t, adminKey, api)
+	server.allowManagedRuntimeControls = true
+	server.settingsByShard = []webrtc.SettingEngine{settings}
+	server.muxByShard = []ice.UDPMux{impairmentMux}
+	server.muxes = []ice.UDPMux{impairmentMux}
+	state := newServeState()
+	state.openRoom(verifier.room)
+	server.rooms.onRoomCreated = state.openRoom
+	server.rooms.onRoomClosed = state.closeRoom
+
+	mediaHandler := newBrowserServeMux(server, state, verifier, true)
+	var faultClaimed atomic.Bool
+	var faultApplied atomic.Bool
+	var faultMu sync.Mutex
+	faultAgentID, faultError := "", ""
+	setFaultError := func(err error) {
+		faultMu.Lock()
+		faultError = err.Error()
+		faultMu.Unlock()
+	}
+	publisherFaultHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/publisher" {
+			mediaHandler.ServeHTTP(w, r)
+			return
+		}
+		body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if readErr != nil {
+			writeM7HJSONError(w, http.StatusBadRequest, errors.New("invalid initial publisher request"))
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var request struct {
+			PublisherID string `json:"publisher_id"`
+			Offer string `json:"offer"`
+		}
+		if err := json.Unmarshal(body, &request); err != nil || request.PublisherID != targetPublisherID ||
+			!faultClaimed.CompareAndSwap(false, true) {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			mediaHandler.ServeHTTP(w, r)
+			return
+		}
+
+		// The real handler registers its local ICE ufrag and creates the answer.
+		// Hold the unchanged answer until the corresponding UDP mux agent is
+		// configured, so the browser cannot succeed a first connectivity check.
+		recorder := httptest.NewRecorder()
+		mediaHandler.ServeHTTP(recorder, r)
+		if recorder.Code != http.StatusOK {
+			for key, values := range recorder.Header() {
+				for _, value := range values { w.Header().Add(key, value) }
+			}
+			w.WriteHeader(recorder.Code)
+			_, _ = io.Copy(w, recorder.Body)
+			return
+		}
+		var answer struct { Answer string `json:"answer"` }
+		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+			setFaultError(fmt.Errorf("decode publisher answer before first ICE check: %w", err))
+			http.Error(w, "initial ICE fault setup failed", http.StatusInternalServerError)
+			return
+		}
+		serverUfrag, serverPassword := parseSDPICECredentials(answer.Answer)
+		if serverUfrag == "" || serverPassword == "" {
+			setFaultError(errors.New("server answer did not contain ICE ufrag and password"))
+			http.Error(w, "initial ICE fault credentials unavailable", http.StatusInternalServerError)
+			return
+		}
+		snapshot, err := controller.setModeEnabledWithICEPassword(
+			serverUfrag, true, udpImpairmentModeBindingReject, serverPassword,
+		)
+		if err != nil {
+			setFaultError(fmt.Errorf("enable initial authenticated Binding rejection: %w", err))
+			http.Error(w, "initial ICE fault agent unavailable", http.StatusInternalServerError)
+			return
+		}
+		faultMu.Lock()
+		faultAgentID = snapshot.AgentID
+		faultMu.Unlock()
+		faultApplied.Store(true)
+		for key, values := range recorder.Header() {
+			for _, value := range values { w.Header().Add(key, value) }
+		}
+		w.WriteHeader(recorder.Code)
+		_, _ = io.Copy(w, recorder.Body)
+	})
+
+	rootMux := http.NewServeMux()
+	rootMux.Handle("/", corsMiddleware(publisherFaultHandler))
+	httpServer := httptest.NewServer(rootMux)
+	t.Cleanup(httpServer.Close)
+	resultsPath := browserE2EResultsPath(t, "initial-ice-failure-results.json")
+	command := exec.Command(nodePath, "test/browser_e2e.mjs")
+	command.Dir = "."
+	command.Env = append(os.Environ(),
+		"HAMI_E2E_BINARY="+binaryPath,
+		"HAMI_E2E_CHROME="+chromePath,
+		"HAMI_E2E_SERVER_URL="+httpServer.URL,
+		"HAMI_E2E_INITIAL_ICE_FAILURE_ONLY=1",
+		"HAMI_E2E_INITIAL_ICE_FAILURE_PUBLISHER_ID="+targetPublisherID,
+		"HAMI_E2E_RESULTS="+resultsPath,
+		"HAMI_E2E_TELEMETRY="+resultsPath+".telemetry.jsonl",
+	)
+	command.Stdout = os.Stdout
+	command.Stderr = os.Stderr
+	runErr := command.Run()
+
+	var result struct {
+		T02InitialICEFailure struct {
+			Pass bool `json:"pass"`
+			NativeICEFailed bool `json:"nativeICEFailed"`
+			HamiICEFailedHandlerObserved bool `json:"hamiICEFailedHandlerObserved"`
+			ICEFailedRecoveryTriggered bool `json:"iceFailedRecoveryTriggered"`
+			PublisherReplacementConnected bool `json:"publisherReplacementConnected"`
+			PublisherIdentityPreserved bool `json:"publisherIdentityPreserved"`
+			ViewerDecodedAfterRecovery bool `json:"viewerDecodedAfterRecovery"`
+			AudioPacketsResumed bool `json:"audioPacketsResumed"`
+			VideoPacketsAndFramesAdvanced bool `json:"videoPacketsAndFramesAdvanced"`
+			CleanupPassed bool `json:"cleanupPassed"`
+			Reason string `json:"reason"`
+		} `json:"T02InitialICEFailure"`
+	}
+	fileResult, readErr := os.Open(resultsPath)
+	if readErr != nil {
+		faultMu.Lock()
+		detail := faultError
+		faultMu.Unlock()
+		t.Fatalf("open initial ICE result (node error: %v, fault applied: %v, fault error: %q): %v",
+			runErr, faultApplied.Load(), detail, readErr)
+	}
+	defer fileResult.Close()
+	if err := json.NewDecoder(fileResult).Decode(&result); err != nil {
+		t.Fatalf("decode initial ICE result: %v", err)
+	}
+	faultMu.Lock()
+	appliedAgentID, appliedError := faultAgentID, faultError
+	faultMu.Unlock()
+	if !faultApplied.Load() { t.Errorf("initial publisher answer was not faulted before return: %s", appliedError) }
+	var rejectedRequests uint64
+	if appliedAgentID != "" {
+		for _, snapshot := range controller.snapshotAll() {
+			if snapshot.AgentID == appliedAgentID { rejectedRequests = snapshot.RejectedBindingRequestsRead; break }
+		}
+	}
+	if rejectedRequests == 0 { t.Errorf("initial ICE agent %q rejected no authenticated Binding requests", appliedAgentID) }
+	if controller.activeCount() != 0 { t.Errorf("initial ICE diagnostic leaked %d impairment agents", controller.activeCount()) }
+	got := result.T02InitialICEFailure
+	if runErr != nil || !got.Pass || !got.NativeICEFailed || !got.HamiICEFailedHandlerObserved ||
+		!got.ICEFailedRecoveryTriggered || !got.PublisherReplacementConnected || !got.PublisherIdentityPreserved ||
+		!got.ViewerDecodedAfterRecovery || !got.AudioPacketsResumed || !got.VideoPacketsAndFramesAdvanced || !got.CleanupPassed {
+		t.Fatalf("initial native ICE failure/recovery did not pass (node error %v, rejected Binding requests %d): %+v",
+			runErr, rejectedRequests, got)
+	}
+}
+
 func TestBrowserServeTerminalFailureReconnect(t *testing.T) {
 	if os.Getenv("HAMI_RUN_BROWSER_TERMINAL_FAILURE") != "1" {
 		t.Skip("set HAMI_RUN_BROWSER_TERMINAL_FAILURE=1 to run the real-browser terminal ICE failure proof")
