@@ -51,6 +51,8 @@ jobs:
         run: |
           python3 scripts/atlas-coverage.py
           python3 scripts/test_atlas_coverage.py
+      - name: Hami Live deployment contract
+        run: python3 deploy/test_deployment_contract.py
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
