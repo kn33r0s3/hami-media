@@ -703,7 +703,9 @@ func TestBrowserServeInitialICEFailureReconnect(t *testing.T) {
 		answerReleasedAtNS.Store(time.Now().UnixNano())
 		answerReleasedSequence.Store(faultPhaseSequence.Add(1))
 		for key, values := range recorder.Header() {
-			for _, value := range values { w.Header().Add(key, value) }
+			for _, value := range values {
+				w.Header().Add(key, value)
+			}
 		}
 		w.WriteHeader(recorder.Code)
 		_, _ = io.Copy(w, recorder.Body)
