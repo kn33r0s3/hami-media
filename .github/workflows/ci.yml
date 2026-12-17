@@ -19,8 +19,19 @@ jobs:
           go-version: "1.26"
       - name: install ffmpeg
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y ffmpeg
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            # GitHub's Ubuntu 26.04 image can ship a stale Microsoft apt
+            # source that returns 403. FFmpeg is supplied by Ubuntu; disable
+            # only that unrelated third-party source in this ephemeral runner.
+            shopt -s nullglob
+            for source in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+              if grep -qi 'packages.microsoft.com' "$source"; then
+                sudo mv "$source" "$source.hami-ci-disabled"
+              fi
+            done
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y ffmpeg
+          fi
       - name: install FFmpeg WHIP test client
         run: |
           docker pull parallelcc/ffmpeg-whip-whep:7.1.1
@@ -129,8 +140,19 @@ jobs:
           go-version: "1.26"
       - name: install ffmpeg
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y ffmpeg
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            # GitHub's Ubuntu 26.04 image can ship a stale Microsoft apt
+            # source that returns 403. FFmpeg is supplied by Ubuntu; disable
+            # only that unrelated third-party source in this ephemeral runner.
+            shopt -s nullglob
+            for source in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+              if grep -qi 'packages.microsoft.com' "$source"; then
+                sudo mv "$source" "$source.hami-ci-disabled"
+              fi
+            done
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y ffmpeg
+          fi
       - name: install FFmpeg WHIP test client
         run: |
           docker pull parallelcc/ffmpeg-whip-whep:7.1.1

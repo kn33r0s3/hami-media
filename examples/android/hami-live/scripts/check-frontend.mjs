@@ -19,7 +19,6 @@ for (const required of [
   'new HamiClient(clientOptions(',
   'const stageSubscriptions = new Map()',
   'stageClient.subscribeTracks(',
-  "subscriberID: currentUser.id + ':' + member.id",
   "waitForIceConnection(stageClient.pc,'viewer')",
   'releaseStagePublisher(publisherID)',
   'toggleStageAudio()',
@@ -61,6 +60,19 @@ for (const required of [
   if (!scripts[0][1].includes(required)) {
     throw new Error('Hami Live customer flow is missing required behavior: ' + required);
   }
+}
+
+
+if (!/subscriberID\s*:\s*currentUser\.id\s*\+\s*['"]:\s*['"]\s*\+\s*member\.id/.test(scripts[0][1])) {
+  throw new Error('Each Hami Live stage feed must use a distinct subscriber ID derived from the viewer and publisher identities.');
+}
+if (/\bsubscriber\b/.test(scripts[0][1])) {
+  throw new Error('The old single-subscriber lifecycle must not remain in the Hami Live page.');
+}
+if (!scripts[0][1].includes('Array.from(stageSubscriptions.values(), entry => entry.client)') ||
+    !scripts[0][1].includes('memberRefreshTimer !== null') ||
+    !scripts[0][1].includes('mediaSessionGeneration++')) {
+  throw new Error('Hami Live pagehide cleanup must close every stage client and invalidate pending media callbacks.');
 }
 
 if (!html.includes('aspect-ratio:9/16') ||

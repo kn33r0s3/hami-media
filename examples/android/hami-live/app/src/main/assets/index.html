@@ -1323,12 +1323,23 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
   });
   window.addEventListener('pagehide', () => {
     stopHomeRefresh();
+    mediaSessionGeneration++;
+    if (memberRefreshTimer !== null) window.clearInterval(memberRefreshTimer);
     if (hostQueueTimer !== null) window.clearInterval(hostQueueTimer);
     if (hostStatusTimer !== null) window.clearInterval(hostStatusTimer);
-    const active = [subscriber, client].filter(Boolean);
-    subscriber = null;
+    memberRefreshTimer = null;
+    hostQueueTimer = null;
+    hostStatusTimer = null;
+    const active = [
+      ...Array.from(stageSubscriptions.values(), entry => entry.client).filter(Boolean),
+      client
+    ].filter(Boolean);
+    stageSubscriptions.clear();
     client = null;
-    if (localStream) localStream.getTracks().forEach(track => track.stop());
+    if (localStream) {
+      localStream.getTracks().forEach(track => track.stop());
+      localStream = null;
+    }
     active.forEach(connection => connection.leave().catch(() => {}));
     sessionToken = '';
     currentToken = '';
