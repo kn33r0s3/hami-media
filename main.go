@@ -9134,8 +9134,15 @@ func (server *m7hRemoteSFUServer) handleHealth(token string) http.HandlerFunc {
 
 func decodeM7HJSON(w http.ResponseWriter, r *http.Request, target any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
-	if err := json.NewDecoder(r.Body).Decode(target); err != nil {
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(target); err != nil {
 		return fmt.Errorf("decode local M7-H request: %w", err)
+	}
+	if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return fmt.Errorf("decode trailing local M7-H request data: %w", err)
+		}
+		return errors.New("local M7-H request contains multiple JSON values")
 	}
 	return nil
 }

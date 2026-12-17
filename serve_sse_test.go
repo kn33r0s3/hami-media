@@ -231,3 +231,31 @@ func TestServeChatBoundsReplayMetadataFields(t *testing.T) {
 		}
 	})
 }
+
+func TestDecodeM7HJSONRejectsTrailingValues(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{name: "single object", body: `{"value":"ok"}`},
+		{name: "single object with trailing whitespace", body: "{\"value\":\"ok\"} \\n\\t"},
+		{name: "second JSON object", body: `{"value":"ok"} {"value":"second"}`, wantErr: true},
+		{name: "trailing garbage", body: `{"value":"ok"} trailing`, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))
+			recorder := httptest.NewRecorder()
+			var decoded struct {
+				Value string `json:"value"`
+			}
+			err := decodeM7HJSON(recorder, request, &decoded)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("decodeM7HJSON() error = %v, wantErr %t", err, tc.wantErr)
+			}
+			if !tc.wantErr && decoded.Value != "ok" {
+				t.Fatalf("decoded value = %q, want ok", decoded.Value)
+			}
+		})
+	}
+}

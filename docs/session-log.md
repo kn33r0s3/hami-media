@@ -1938,3 +1938,9 @@ Browser token expiry/refresh is PASS at same-host scope, with the synthetic-trig
 - **Bug found:** chat request bodies are capped at 4 MiB and message text at 300 bytes, but caller-controlled `from` display labels and `id` values had no field-level size bounds. The server retains the latest 50 chat messages and fans each message to active SSE subscribers; oversized metadata could therefore turn a normal chat request into a large per-room memory and fan-out allocation.
 - **Fix:** trim sender label and message ID, cap each at 128 bytes, reject over-limit inputs before storage, and document the bounds in OpenAPI and `docs/api.md`. Caller-selected display labels remain supported as UI labels; they are not treated as authenticated identities.
 - **Regression:** route-level tests verify oversized display labels and IDs return 400 without entering replay history, while a bounded label/ID round trip is retained.
+## 2026-12-18 — Strict shared JSON request decoding
+
+- **Bug found:** `decodeM7HJSON` applied the 4 MiB body cap but called `json.Decoder.Decode` only once. A valid first JSON object followed by a second JSON value or arbitrary trailing data was silently accepted by all handlers using this helper.
+- **Fix:** reuse one decoder for the first value and require the next decode to return `io.EOF`; concatenated JSON, malformed trailing bytes, or body overflow now fail closed. Valid trailing JSON whitespace remains accepted.
+- **Regression:** `TestDecodeM7HJSONRejectsTrailingValues` covers one object, trailing whitespace, a second object, and trailing garbage.
+- **Atlas correction:** CI #420 correctly detected that `TestServeChatBoundsReplayMetadataFields` was missing from the chapter 10 test inventory. That declaration is now included alongside the SSE and decoder tests.
