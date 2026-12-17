@@ -70,8 +70,13 @@ def main() -> None:
     contains(api, "Requires=hami-media-serve.service hami-media-turn.service", "API unit")
     contains(api, "StateDirectory=hami-live", "API unit")
     contains(api, "ReadWritePaths=/var/lib/hami-live", "API unit")
-    contains(caddy, "reverse_proxy 127.0.0.1:18080", "Caddy")
-    if "127.0.0.1:8080" in caddy or "/admin" in caddy:
+    caddy_directives = [
+        line.strip()
+        for line in caddy.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    contains("\\n".join(caddy_directives), "reverse_proxy 127.0.0.1:18080", "Caddy")
+    if any("127.0.0.1:8080" in line or "/admin" in line for line in caddy_directives):
         raise AssertionError("Caddy must not expose SFU HTTP or admin endpoints")
     print("Hami Live deployment contract: PASS (single-host pilot only)")
 
