@@ -19,7 +19,7 @@ The Android app is configured once by the app operator at build time with the Ha
 - demo-server/data/demo-database.json is the runtime JSON store created on first start. It is ignored by Git so local users and room changes do not leak into the sample seed.
 - app/src/main/java/org/hamisystems/hamilive/MainActivity.java is the Android WebView shell. It reads the app backend origin from the build configuration and supplies camera/microphone permission handling.
 
-The backend creates media rooms through Hami's existing authenticated /admin/rooms API and mints scoped media credentials through the existing Hami executable's -mode=mint-token command. It does not implement a second token format or sign media tokens in JavaScript.
+The backend creates media rooms through Hami's existing authenticated /admin/rooms API and mints browser-scoped media credentials, including short-lived TURN REST claims when configured, through the existing Hami executable's -mode=mint-browser-token command. It does not implement a second token format or sign media tokens in JavaScript.
 
 The media HTTP proxy at /media/:serverId/* forwards Hami signaling and REST requests to the media server assigned to that app room. The demo registry contains one server named primary today; app-side room placement is the extension point for later nodes. WebRTC media still travels over the ICE-selected network path between the client and Hami Media; the HTTP proxy is not a UDP/TURN tunnel.
 

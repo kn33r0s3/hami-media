@@ -165,7 +165,12 @@ jobs:
           EOF
           sudo chmod +x /usr/local/bin/hami-ffmpeg-whip
       - name: gofmt
-        run: test -z "$(gofmt -l .)"
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            printf 'Go files requiring gofmt:\n%s\n' "$unformatted"
+            exit 1
+          fi
       - name: go vet
         run: go vet ./...
       - name: leak scan
