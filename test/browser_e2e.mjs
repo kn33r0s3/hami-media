@@ -3728,14 +3728,30 @@ async function main() {
 
   if (tokenRefreshOnly) {
     console.log('--- Testing T02: browser token expiry and refresh ---');
-    const publisher = await startPublisher('demo', 't02-token-publisher', '2s');
-    const viewer = await startViewer('demo', 't02-token-viewer', 1, '2s');
+    // Keep the initial tokens valid long enough for the real Chrome/WebRTC
+    // ICE gathering and first signaling exchange. The old 2s TTL occasionally
+    // expired before POST /publisher on slower CI runners, so the test failed
+    // before it reached the intended reconnect/refresh scenario.
+    const publisher = await startPublisher('demo', 't02-token-publisher', '1m');
+    const viewer = await startViewer('demo', 't02-token-viewer', 1, '1m');
     const initialPublisherToken = await publisher.cdp.evalScript(`client.token`);
     const initialViewerToken = await viewer.cdp.evalScript(`(() => {
       const subClient = members.get('t02-token-publisher')?.subClients?.[0];
       window.__t02TokenViewerClient = subClient;
       return subClient?.token;
     })()`);
+    const [initialPublisherClaims, initialViewerClaims] = await Promise.all([
+      publisher.cdp.evalScript(`window.inspectHamiToken(${JSON.stringify(initialPublisherToken)})`),
+      viewer.cdp.evalScript(`window.inspectHamiToken(${JSON.stringify(initialViewerToken)})`)
+    ]);
+    if (initialPublisherClaims?.sub !== 't02-token-publisher' ||
+        initialViewerClaims?.sub !== 't02-token-viewer' ||
+        initialPublisherClaims?.room !== 'demo' ||
+        initialViewerClaims?.room !== 'demo' ||
+        !initialPublisherClaims?.roles?.includes('publish') ||
+        !initialViewerClaims?.roles?.includes('subscribe')) {
+      throw new Error('initial browser tokens must be live, room-scoped and identity/role-correct before the refresh scenario');
+    }
     await publisher.cdp.evalScript(`(() => {
       window.__t02PublisherTokenRefreshCalls = 0;
       client.autoReconnect = true;
@@ -3842,7 +3858,19 @@ async function main() {
       return window.__t02ViewerPreExpiryState;
     })()`);
 
-    await new Promise(resolve => setTimeout(resolve, 2500));
+    const latestInitialTokenExpiry = Math.max(
+      Number(initialPublisherClaims.exp) * 1000,
+      Number(initialViewerClaims.exp) * 1000
+    );
+    if (!Number.isFinite(latestInitialTokenExpiry) || latestInitialTokenExpiry <= Date.now()) {
+      throw new Error('initial publisher and viewer tokens must still be valid before the deliberate expiry wait');
+    }
+    const expiryWaitMS = Math.max(0, latestInitialTokenExpiry + 1500 - Date.now());
+    console.log(`Waiting ${expiryWaitMS}ms for initial publisher/viewer tokens to expire before forcing reconnect.`);
+    if (expiryWaitMS > 0) await new Promise(resolve => setTimeout(resolve, expiryWaitMS));
+    if (Date.now() <= latestInitialTokenExpiry) {
+      throw new Error('initial publisher and viewer tokens did not expire before the refresh scenario');
+    }
     await publisher.cdp.evalScript(`(
       client.publishPC.close(),
       client.publishPC.dispatchEvent(new Event('iceconnectionstatechange')),
