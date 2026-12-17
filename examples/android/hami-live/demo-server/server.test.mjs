@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createDemoServer } from './server.mjs';
+import { createDemoServer, defaultTokenMinter } from './server.mjs';
 
 async function listen(server) {
   await new Promise((resolve, reject) => {
@@ -18,6 +18,32 @@ async function jsonResponse(response) {
   const content = await response.text();
   return content ? JSON.parse(content) : {};
 }
+
+test('default media token minter uses browser-token mode for TURN-capable claims', async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'hami-token-minter-'));
+  const binary = path.join(directory, 'hami-media');
+  const argsPath = path.join(directory, 'args.txt');
+  const script = '#!/bin/sh\nprintf "%s\\n" "$@" > "$(dirname "$0")/args.txt"\nprintf "%s\\n" "fake-browser-token"\n';
+  await writeFile(binary, script);
+  await chmod(binary, 0o700);
+  t.after(() => rm(directory, { recursive: true, force: true }));
+
+  const token = defaultTokenMinter({
+    room: 'live-room',
+    subject: 'user-123',
+    role: 'publish,subscribe',
+    ttl: '10m'
+  }, { binary, keyFile: '/private/hami-hmac.key' });
+  assert.equal(token, 'fake-browser-token');
+
+  const args = (await readFile(argsPath, 'utf8')).trim().split('\n');
+  assert.ok(args.includes('-mode=mint-browser-token'));
+  assert.ok(args.includes('-browser-token-room=live-room'));
+  assert.ok(args.includes('-browser-token-role=publish'));
+  assert.ok(args.includes('-browser-token-subject=user-123'));
+  assert.ok(args.includes('-browser-token-ttl=10m'));
+  assert.ok(!args.includes('-mode=mint-token'));
+});
 
 test('.env.example contains every server environment name without secret values', async () => {
   const serverSource = await readFile(new URL('./server.mjs', import.meta.url), 'utf8');
@@ -54,7 +80,7 @@ async function fixture(t, options = {}) {
         return;
       }
       if (request.method === 'GET') {
-        response.end(JSON.stringify({ rooms: [...rooms] }));
+        response.end(JSON.stringify({ rooms: [...new Set(['live', ...rooms])] }));
         return;
       }
       if (request.method === 'POST') {
@@ -305,6 +331,38 @@ test('server health refuses connected readiness when the Hami SFU is not ready',
       if (new URL(String(input)).pathname === '/health') {
         return new Response(JSON.stringify({ status: 'starting' }), {
           status: 503,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return fetch(input, init);
+    }
+  });
+  const { response, body } = await f.api('/api/health');
+  assert.equal(response.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.mediaConfigured, false);
+  assert.equal(body.mediaControlPlaneReady, false);
+  assert.equal(body.mediaTransportStatus, 'media_unavailable');
+});
+
+test('server health validates its signed subscribe token against a real SFU room', async t => {
+  const f = await fixture(t);
+  const { response, body } = await f.api('/api/health');
+  assert.equal(response.status, 200);
+  assert.equal(body.mediaConfigured, true);
+  assert.equal(body.mediaControlPlaneReady, true);
+  assert.ok(f.signed.some(item => item.room === 'live' &&
+    item.subject === 'hami-live-readiness' && item.role === 'subscribe' && item.ttl === '30s'));
+  assert.ok(f.requests.some(item => item.method === 'GET' && item.path === '/rooms/live/members'));
+});
+
+test('server health refuses readiness when the running SFU rejects the signed probe token', async t => {
+  const f = await fixture(t, {
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.startsWith('/rooms/') && url.pathname.endsWith('/members')) {
+        return new Response(JSON.stringify({ error: 'invalid or expired token' }), {
+          status: 401,
           headers: { 'Content-Type': 'application/json' }
         });
       }

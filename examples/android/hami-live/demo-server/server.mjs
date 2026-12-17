@@ -264,18 +264,27 @@ function assertSameOrigin(request, configuredPublicURL) {
   }
 }
 
-function defaultTokenMinter({ room, subject, role, ttl = TOKEN_TTL }, configuration) {
+export function defaultTokenMinter({ room, subject, role, ttl = TOKEN_TTL }, configuration) {
   const binary = configuration.binary;
   const keyFile = configuration.keyFile;
   if (!binary || !keyFile) {
     throw new DemoApiError(503, 'MEDIA_SIGNER_UNAVAILABLE', 'Hami Media token signing is not configured.');
   }
+  const roles = String(role || '').split(',').map(value => value.trim()).filter(Boolean);
+  const supportedRoles = new Set(['publish', 'subscribe', 'relay']);
+  if (!roles.length || roles.some(value => !supportedRoles.has(value))) {
+    throw new DemoApiError(400, 'INVALID_MEDIA_ROLE', 'A valid Hami Media role is required.');
+  }
+  // Browser minting adds subscribe to publish/relay and includes TURN REST
+  // credentials in the signed claims when the shared TURN secret is configured.
+  const browserRole = roles.includes('publish') ? 'publish'
+    : roles.includes('relay') ? 'relay' : 'subscribe';
   const result = spawnSync(binary, [
-    '-mode=mint-token',
-    '-token-room=' + room,
-    '-token-roles=' + role,
-    '-token-subject=' + subject,
-    '-token-ttl=' + ttl
+    '-mode=mint-browser-token',
+    '-browser-token-room=' + room,
+    '-browser-token-role=' + browserRole,
+    '-browser-token-subject=' + subject,
+    '-browser-token-ttl=' + ttl
   ], {
     encoding: 'utf8',
     timeout: 10000,
@@ -559,14 +568,6 @@ export async function createDemoServer(options = {}) {
   async function probeMediaControlPlane() {
     if (!media.publicUrl || !media.adminUrl || !media.adminKey || !media.binary || !media.keyFile) return false;
     try {
-      const probeToken = tokenMinter({
-        room: 'hami-live-readiness',
-        subject: 'hami-live-readiness',
-        role: 'subscribe',
-        ttl: '30s'
-      }, media);
-      if (typeof probeToken !== 'string' || !probeToken.trim() || probeToken.length > 8192) return false;
-
       const healthResponse = await fetchImpl(new URL('/health', media.publicUrl), {
         method: 'GET',
         headers: { accept: 'application/json' },
@@ -578,7 +579,33 @@ export async function createDemoServer(options = {}) {
       if (!health || health.status !== 'ready') return false;
 
       const admin = await adminJSON(media, fetchImpl, 'GET');
-      return Boolean(admin && Array.isArray(admin.rooms));
+      if (!admin || !Array.isArray(admin.rooms)) return false;
+      const room = admin.rooms.find(name =>
+        typeof name === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(name)
+      );
+      if (!room) return false;
+
+      // Validate the app signer against the running SFU on the exact
+      // authenticated subscribe path used by the browser viewer.
+      const probeToken = tokenMinter({
+        room,
+        subject: 'hami-live-readiness',
+        role: 'subscribe',
+        ttl: '30s'
+      }, media);
+      if (typeof probeToken !== 'string' || !probeToken.trim() || probeToken.length > 8192) return false;
+
+      const membersURL = new URL('/rooms/' + encodeURIComponent(room) + '/members', media.publicUrl);
+      membersURL.searchParams.set('token', probeToken);
+      const membersResponse = await fetchImpl(membersURL, {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(5000),
+        cache: 'no-store'
+      });
+      if (!membersResponse.ok) return false;
+      const members = await membersResponse.json();
+      return Boolean(members && Array.isArray(members.members));
     } catch {
       return false;
     }
