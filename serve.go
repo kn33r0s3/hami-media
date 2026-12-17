@@ -252,12 +252,19 @@ func (b *sseBroker) close() {
 }
 
 func (b *sseBroker) publish(ev sseEvent) {
-	b.mu.RLock()
-	defer b.mu.RUnlock()
+	// A full per-client queue means the client can no longer be trusted to
+	// observe the room event sequence. Evict and close it so EventSource
+	// reconnects; serveSSE then replays the room's bounded recent chat and
+	// rehydrates current members. Silently dropping a chat event on an open
+	// stream would create a permanent gap with no resync signal.
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	for ch := range b.clients {
 		select {
 		case ch <- ev:
-		default: // drop if client is slow
+		default:
+			delete(b.clients, ch)
+			close(ch)
 		}
 	}
 }
