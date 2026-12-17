@@ -247,7 +247,16 @@ jobs:
           HAMI_E2E_BINARY: ${{ runner.temp }}/hami-media-browser
           HAMI_E2E_RESULTS: ${{ runner.temp }}/hami-t02-native-ice-binding-reject-results.json
           HAMI_E2E_TELEMETRY: ${{ runner.temp }}/hami-t02-native-ice-binding-reject-telemetry.jsonl
-        run: go test -run '^TestBrowserServeTerminalFailureReconnect      - name: upload browser recovery evidence
+        run: go test -run '^TestBrowserServeTerminalFailureReconnect$' -count=1 -v -timeout=5m .
+      - name: diagnostic initial publisher native ICE failure recovery (non-gating)
+        continue-on-error: true
+        env:
+          HAMI_RUN_BROWSER_INITIAL_ICE_FAILURE: "1"
+          HAMI_E2E_BINARY: ${{ runner.temp }}/hami-media-browser
+          HAMI_E2E_RESULTS: ${{ runner.temp }}/hami-t02-initial-ice-failure-results.json
+          HAMI_E2E_TELEMETRY: ${{ runner.temp }}/hami-t02-initial-ice-failure-telemetry.jsonl
+        run: go test -run '^TestBrowserServeInitialICEFailureReconnect$' -count=1 -v -timeout=7m .
+      - name: upload browser recovery evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
