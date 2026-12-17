@@ -225,7 +225,7 @@
     "examples/android/hami-live/gradlew": "a5a5c199ba02189ae8c46a334223371a20599d9c298ef65e7540ede4a3f72d59",
     "examples/android/hami-live/gradlew.bat": "f17917f8dbe61182b149273ee78090fec1197442c3f38276af907bfa5190db16",
     "examples/android/hami-live/package.json": "c0eb178cbf45bf63684cc6112ad2b53426dbda2b3163f0df7f38b97ba0d9e45c",
-    "examples/android/hami-live/scripts/check-frontend.mjs": "da15e6451170bf692af793afdf96c60e21d4eaf3952f8ef73ed43c8de68630a7",
+    "examples/android/hami-live/scripts/check-frontend.mjs": "a50283410246c3678aada7ac2484af1adefce34f2a2591b5c92de23696dd1df0",
     "examples/android/hami-live/settings.gradle.kts": "7cfc3dac9a23bd546214da2940fe40a99c4dfb41537a939e7722350e6de5501b",
     "examples/browser-token.js": "c6d63e5d3f51cd0dcdeb67c0a7ce8f42623609a9a1a28c016ebb6ad6389838c2",
     "examples/direct-peer.html": "f1a216d270693b5a1aaeb0f2d3029019a438d8a6dbc60482ad3919c47229516a",

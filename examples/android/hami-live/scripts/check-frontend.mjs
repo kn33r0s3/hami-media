@@ -24,7 +24,7 @@ for (const required of [
   'toggleStageAudio()',
   'stageFeedCount',
   'client.publish(localStream)',
-  'client.getMembers(currentRoomId)',
+  'directoryClient.getMembers(roomId)',
   'client.sendChat(text)',
   'active.leave()',
   'tokenProvider',
