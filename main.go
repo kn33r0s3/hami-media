@@ -7412,7 +7412,7 @@ func (request m7hRemoteViewerRequest) subscriberID() string {
 	return strings.TrimSpace(request.ViewerID)
 }
 
-const maxM7HRemoteViewerKeys = 16
+const maxM7HRemoteViewerKeys = 20
 
 func (request m7hRemoteViewerRequest) trackKeys() ([]sfuTrackKey, error) {
 	keys := request.Keys

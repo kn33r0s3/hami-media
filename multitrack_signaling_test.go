@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"fmt"
 	"testing"
 	"time"
 
@@ -23,10 +24,11 @@ func TestSFUHTTPViewerReceivesAudioAndVideoOnOnePeerConnection(t *testing.T) {
 		video *webrtc.TrackLocalStaticSample
 		audio *webrtc.TrackLocalStaticSample
 	}
-	sources := make([]sourceTracks, 0, 2)
+	sources := make([]sourceTracks, 0, 10)
 	var status int
 	var body string
-	for _, publisherID := range []string{"publisher-1", "publisher-2"} {
+	for publisherIndex := 1; publisherIndex <= 10; publisherIndex++ {
+        publisherID := fmt.Sprintf("publisher-%d", publisherIndex)
 		publisherToken, err := verifier.mintSFUToken("default", publisherID, []string{sfuTokenRolePublish}, time.Hour)
 		if err != nil {
 			t.Fatal(err)
@@ -128,7 +130,7 @@ func TestSFUHTTPViewerReceivesAudioAndVideoOnOnePeerConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = viewer.Close() })
-	receivedTracks := make(chan string, 8)
+	receivedTracks := make(chan string, 24)
 	viewer.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 		trackName := track.StreamID() + "/" + track.ID()
 		go func() {
@@ -144,11 +146,13 @@ func TestSFUHTTPViewerReceivesAudioAndVideoOnOnePeerConnection(t *testing.T) {
 			}
 		}()
 	})
-	trackKeys := []sfuTrackKey{
-		{PublisherID: "publisher-1", TrackID: "publisher-1-video"},
-		{PublisherID: "publisher-1", TrackID: "publisher-1-audio"},
-		{PublisherID: "publisher-2", TrackID: "publisher-2-video"},
-		{PublisherID: "publisher-2", TrackID: "publisher-2-audio"},
+	trackKeys := make([]sfuTrackKey, 0, 20)
+	for publisherIndex := 1; publisherIndex <= 10; publisherIndex++ {
+		publisherID := fmt.Sprintf("publisher-%d", publisherIndex)
+		trackKeys = append(trackKeys,
+			sfuTrackKey{PublisherID: publisherID, TrackID: publisherID + "-video"},
+			sfuTrackKey{PublisherID: publisherID, TrackID: publisherID + "-audio"},
+		)
 	}
 	for _, key := range trackKeys {
 		kind := webrtc.RTPCodecTypeVideo

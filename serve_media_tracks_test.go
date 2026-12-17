@@ -602,12 +602,20 @@ func TestRemoteViewerRequestTrackKeys(t *testing.T) {
 		t.Fatalf("legacy key normalization = %+v", legacy)
 	}
 
-	tooMany := make([]sfuTrackKey, maxM7HRemoteViewerKeys+1)
-	for i := range tooMany {
-		tooMany[i] = sfuTrackKey{PublisherID: "host", TrackID: fmt.Sprintf("track-%d", i)}
+	atLimit := make([]sfuTrackKey, maxM7HRemoteViewerKeys)
+	for i := range atLimit {
+		atLimit[i] = sfuTrackKey{PublisherID: fmt.Sprintf("host-%d", i/2), TrackID: fmt.Sprintf("track-%d", i)}
 	}
+	accepted, err := (m7hRemoteViewerRequest{Keys: atLimit}).trackKeys()
+	if err != nil {
+		t.Fatalf("exact maximum of %d tracks was rejected: %v", maxM7HRemoteViewerKeys, err)
+	}
+	if len(accepted) != maxM7HRemoteViewerKeys {
+		t.Fatalf("accepted track count = %d, want %d", len(accepted), maxM7HRemoteViewerKeys)
+	}
+	tooMany := append(append([]sfuTrackKey(nil), atLimit...), sfuTrackKey{PublisherID: "host-10", TrackID: "extra"})
 	if _, err := (m7hRemoteViewerRequest{Keys: tooMany}).trackKeys(); err == nil {
-		t.Fatal("expected track-key bound to reject excess tracks")
+		t.Fatal("expected track-key bound to reject twenty-one tracks")
 	}
 }
 

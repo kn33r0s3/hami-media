@@ -317,28 +317,48 @@ test('subscribe requests one exact rendition and rejects unknown layers', async 
   );
 });
 
-test('subscribeTracks sends bounded unique track keys on one viewer connection', async () => {
+test('subscribeTracks carries ten host camera/microphone pairs on one viewer connection', async () => {
   const posts = [];
   const { client, peers } = newClient();
   client._post = async (path, body) => {
     posts.push({ path, body });
     return { answer: 'answer-sdp' };
   };
-
-  await client.subscribeTracks([
-    { publisherID: 'host-1', trackID: 'video-track', kind: 'video' },
-    { publisherID: 'host-1', trackID: 'audio-track', kind: 'audio' },
-    { publisherID: 'host-1', trackID: 'video-track', kind: 'video' }
-  ]);
-
+  const tracks = Array.from({ length: 10 }, (_, index) => {
+    const publisherID = 'host-' + (index + 1);
+    return [
+      { publisherID, trackID: publisherID + '-video', kind: 'video' },
+      { publisherID, trackID: publisherID + '-audio', kind: 'audio' }
+    ];
+  }).flat();
+  await client.subscribeTracks(tracks);
   assert.equal(peers.length, 1);
   assert.equal(posts.length, 1);
   assert.equal(posts[0].path, '/viewer');
-  assert.deepEqual(posts[0].body.keys, [
-    { publisher_id: 'host-1', track_id: 'video-track', layer: 'top' },
-    { publisher_id: 'host-1', track_id: 'audio-track' }
+  assert.equal(posts[0].body.keys.length, 20);
+  assert.deepEqual(posts[0].body.keys.slice(0, 2), [
+    { publisher_id: 'host-1', track_id: 'host-1-video', layer: 'top' },
+    { publisher_id: 'host-1', track_id: 'host-1-audio' }
+  ]);
+  assert.deepEqual(posts[0].body.keys.slice(-2), [
+    { publisher_id: 'host-10', track_id: 'host-10-video', layer: 'top' },
+    { publisher_id: 'host-10', track_id: 'host-10-audio' }
   ]);
   assert.equal(posts[0].body.key, undefined);
+});
+
+test('subscribeTracks rejects more than twenty selected tracks before creating a peer', async () => {
+  const { client, peers } = newClient();
+  const tracks = Array.from({ length: 21 }, (_, index) => ({
+    publisherID: 'host-' + Math.floor(index / 2),
+    trackID: 'track-' + index,
+    kind: index % 2 === 0 ? 'video' : 'audio'
+  }));
+  await assert.rejects(
+    client.subscribeTracks(tracks),
+    error => error.code === 'INVALID_CONFIG' && /20/.test(error.message)
+  );
+  assert.equal(peers.length, 0);
 });
 
 test('subscribeTracks resolves media kinds from the existing member roster', async () => {

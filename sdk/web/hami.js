@@ -631,7 +631,7 @@
     options = options || {};
     if (!this.viewerID) throw HamiError('INVALID_CONFIG', 'viewerID is required before subscribe()');
     if (!Array.isArray(tracks) || tracks.length === 0) throw HamiError('INVALID_CONFIG', 'tracks must contain at least one track');
-    if (tracks.length > 16) throw HamiError('INVALID_CONFIG', 'tracks is limited to 16 entries');
+    if (tracks.length > 20) throw HamiError('INVALID_CONFIG', 'tracks is limited to 20 entries');
     if (this.pc) throw HamiError('ALREADY_SUBSCRIBED', 'this client already has an active viewer connection');
     var requestedLayer = options.layer || this.layer;
     if (LAYERS.indexOf(requestedLayer) === -1) throw HamiError('INVALID_LAYER', 'layer must be one of ' + LAYERS.join(', '));

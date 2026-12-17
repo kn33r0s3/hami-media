@@ -220,6 +220,12 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
   let currentToken = '';
   let currentMode = 'idle';
   let client = null;
+  let stageClient = null;
+  let stageSubscriberID = '';
+  let stageTrackKey = '';
+  let stageFailedAt = 0;
+  let stageSyncGeneration = 0;
+  let stageTrackOwners = new Map();
   const stageSubscriptions = new Map();
   let stageAudioEnabled = false;
   let localStream = null;
@@ -777,11 +783,13 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
       window.clearInterval(hostStatusTimer);
       hostStatusTimer = null;
     }
-    const activeClients = [
-      ...Array.from(stageSubscriptions.values(), entry => entry.client).filter(Boolean),
-      client
-    ].filter(Boolean);
+    stageSyncGeneration++;
+    const activeClients = [stageClient, client].filter(Boolean);
     let mediaLeaveConfirmed = true;
+    stageClient = null;
+    stageSubscriberID = '';
+    stageTrackKey = '';
+    stageTrackOwners.clear();
     stageSubscriptions.clear();
     client = null;
     currentMode = 'idle';
@@ -1141,112 +1149,322 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
   }
 
   function updateStageSummary() {
-    const entries=Array.from(stageSubscriptions.values()),receiving=entries.filter(entry=>entry.receivedMedia).length;
-    $('stageFeedCount').textContent=entries.length+' / 10 hosts';
-    $('stageStatus').textContent=entries.length?receiving+' of '+entries.length+' host feeds receiving media. Feed audio is '+(stageAudioEnabled?'unmuted.':'muted by default.'):'Waiting for the room’s first host. Feed audio is muted by default.';
+    const entries = Array.from(stageSubscriptions.values());
+    const receiving = entries.filter(entry => entry.receivedMedia).length;
+    $('stageFeedCount').textContent = entries.length + ' / 10 hosts';
+    $('stageStatus').textContent = entries.length
+      ? receiving + ' of ' + entries.length + ' host feeds receiving media. Feed audio is ' +
+        (stageAudioEnabled ? 'unmuted.' : 'muted by default.')
+      : 'Waiting for the room’s first host. Feed audio is muted by default.';
   }
-  function updateStageTileStatus(entry,message,state){entry.status.textContent=message;entry.status.dataset.state=state||'warn';updateStageSummary();}
-  function createStageTile(member){
-    const grid=$('stageGrid');if(grid.querySelector('.empty'))grid.replaceChildren();
-    const tile=document.createElement('article');tile.className='stage-tile';
-    const frame=document.createElement('div');frame.className='stage-tile-frame';
-    const video=document.createElement('video');video.className='stage-tile-video';video.autoplay=true;video.playsInline=true;video.muted=!stageAudioEnabled;
-    const placeholder=document.createElement('div');placeholder.className='stage-tile-placeholder';placeholder.textContent=String(member.displayName||member.name||member.id||'H').slice(0,2).toUpperCase();
-    const meta=document.createElement('div');meta.className='stage-tile-meta';
-    const name=document.createElement('strong');name.className='stage-tile-name';name.textContent=member.displayName||member.name||member.id||'Hami Live host';
-    const status=document.createElement('span');status.className='stage-tile-status';status.dataset.state='warn';status.textContent='WAITING';
-    frame.append(video,placeholder);meta.append(name,status);tile.append(frame,meta);grid.append(tile);
-    return{tile,video,placeholder,name,status,trackKey:'',client:null,generation:0,starting:false,updating:false,failedAt:0,receivedMedia:false,hasVideo:false};
+
+  function updateStageTileStatus(entry, message, state) {
+    entry.status.textContent = message;
+    entry.status.dataset.state = state || 'warn';
+    updateStageSummary();
   }
-  async function releaseStagePublisher(publisherID){
-    const entry=stageSubscriptions.get(publisherID);if(!entry)return;
-    entry.generation++;stageSubscriptions.delete(publisherID);
-    const active=entry.client;entry.client=null;
-    if(active){try{await active.leave();}catch(error){console.warn('Hami stage leave:',safeError(error));}}
-    entry.video.srcObject=null;if(entry.tile.parentNode)entry.tile.parentNode.removeChild(entry.tile);updateStageSummary();
+
+  function createStageTile(member) {
+    const grid = $('stageGrid');
+    if (grid.querySelector('.empty')) grid.replaceChildren();
+    const tile = document.createElement('article');
+    tile.className = 'stage-tile';
+    const frame = document.createElement('div');
+    frame.className = 'stage-tile-frame';
+    const video = document.createElement('video');
+    video.className = 'stage-tile-video';
+    video.autoplay = true;
+    video.playsInline = true;
+    video.muted = !stageAudioEnabled;
+    const placeholder = document.createElement('div');
+    placeholder.className = 'stage-tile-placeholder';
+    placeholder.textContent = String(member.displayName || member.name || member.id || 'H').slice(0, 2).toUpperCase();
+    const meta = document.createElement('div');
+    meta.className = 'stage-tile-meta';
+    const name = document.createElement('strong');
+    name.className = 'stage-tile-name';
+    name.textContent = member.displayName || member.name || member.id || 'Hami Live host';
+    const status = document.createElement('span');
+    status.className = 'stage-tile-status';
+    status.dataset.state = 'warn';
+    status.textContent = 'WAITING';
+    frame.append(video, placeholder);
+    meta.append(name, status);
+    tile.append(frame, meta);
+    grid.append(tile);
+    return {tile, video, placeholder, name, status, trackKey:'', renderStream:null, receivedMedia:false, hasVideo:false};
   }
-  async function syncStagePublisher(member,directoryClient,roomId,sessionGeneration){
-    if(!member||!member.id||!directoryClient||currentMode!=='watch'||client!==directoryClient||currentRoomId!==roomId||mediaSessionGeneration!==sessionGeneration)return;
-    let entry=stageSubscriptions.get(member.id);if(!entry){entry=createStageTile(member);stageSubscriptions.set(member.id,entry);}
-    const displayName=member.displayName||member.name||member.id;entry.name.textContent=displayName;entry.placeholder.textContent=String(displayName).slice(0,2).toUpperCase();
-    const tracks=(Array.isArray(member.tracks)?member.tracks:[]).filter(track=>track&&track.id&&(track.kind==='audio'||track.kind==='video')).slice(0,16);
-    const trackKey=tracks.map(track=>track.kind+':'+track.id).sort().join('|');
-    if(entry.trackKey===trackKey&&(entry.starting||entry.client))return;
-    if(entry.trackKey===trackKey&&entry.failedAt&&Date.now()-entry.failedAt<8000)return;
-    if(entry.updating)return;
-    entry.updating=true;const generation=++entry.generation;const previous=entry.client;entry.client=null;entry.starting=false;
-    if(previous){try{await previous.leave();}catch(error){console.warn('Hami stage replacement leave:',safeError(error));}}
-    const isCurrent=()=>stageSubscriptions.get(member.id)===entry&&entry.generation===generation&&mediaSessionGeneration===sessionGeneration&&currentMode==='watch'&&currentRoomId===roomId&&client===directoryClient;
-    if(!isCurrent())return;
-    entry.trackKey=trackKey;entry.updating=false;entry.receivedMedia=false;entry.hasVideo=false;entry.placeholder.classList.remove('hidden');entry.video.srcObject=null;
-    if(!tracks.length){updateStageTileStatus(entry,'WAITING','warn');return;}
-    entry.starting=true;updateStageTileStatus(entry,'CONNECTING','warn');let stageClient;
-    try{
-      stageClient=new HamiClient(clientOptions(currentToken,'subscribe',{
-        viewerID:currentUser.id,subscriberID:currentUser.id+':'+member.id,viewerLeavePath:'/viewer/leave',tokenProvider:directoryClient.tokenProvider,
-        onConnectionState:state=>{
-          if(!isCurrent())return;
-          if(state==='connected'||state==='completed')updateStageTileStatus(entry,entry.receivedMedia?'LIVE':'CONNECTED',entry.receivedMedia?'good':'warn');
-          else if(state==='disconnected')updateStageTileStatus(entry,'RECONNECTING','warn');
-          else if(state==='failed'||state==='closed')updateStageTileStatus(entry,'MEDIA FAILED','bad');
+
+  function releaseStagePublisher(publisherID) {
+    const entry = stageSubscriptions.get(publisherID);
+    if (!entry) return;
+    stageSubscriptions.delete(publisherID);
+    entry.video.srcObject = null;
+    entry.renderStream = null;
+    if (entry.tile.parentNode) entry.tile.parentNode.removeChild(entry.tile);
+    updateStageSummary();
+  }
+
+  async function syncStageSubscriptions(members, directoryClient, roomId, sessionGeneration) {
+    if (!directoryClient || currentMode !== 'watch' || client !== directoryClient ||
+        currentRoomId !== roomId || mediaSessionGeneration !== sessionGeneration) return;
+
+    const stageMembers = Array.isArray(members) ? members.slice(0, 10) : [];
+    const activeIDs = new Set(stageMembers.map(member => member.id).filter(Boolean));
+    for (const publisherID of Array.from(stageSubscriptions.keys())) {
+      if (!activeIDs.has(publisherID)) releaseStagePublisher(publisherID);
+    }
+
+    const selectedTracks = [];
+    for (const member of stageMembers) {
+      if (!member || !member.id) continue;
+      let entry = stageSubscriptions.get(member.id);
+      if (!entry) {
+        entry = createStageTile(member);
+        stageSubscriptions.set(member.id, entry);
+      }
+      const displayName = member.displayName || member.name || member.id;
+      entry.name.textContent = displayName;
+      entry.placeholder.textContent = String(displayName).slice(0, 2).toUpperCase();
+      const available = Array.isArray(member.tracks) ? member.tracks : [];
+      // One camera and one microphone track per host: ten hosts need at most
+      // twenty receive transceivers on this viewer's single HamiClient.
+      const tracks = ['video', 'audio']
+        .map(kind => available.find(track => track && track.id && track.kind === kind))
+        .filter(Boolean);
+      entry.trackKey = tracks.map(track => track.kind + ':' + track.id).join('|');
+      for (const track of tracks) selectedTracks.push({publisherID:member.id,trackID:track.id,kind:track.kind});
+      if (!tracks.length) {
+        entry.receivedMedia = false;
+        entry.hasVideo = false;
+        entry.renderStream = null;
+        entry.video.srcObject = null;
+        updateStageTileStatus(entry, 'WAITING FOR MEDIA', 'warn');
+      }
+    }
+
+    const nextTrackKey = selectedTracks.map(track =>
+      track.publisherID + ':' + track.kind + ':' + track.trackID
+    ).join('|');
+    if (nextTrackKey === stageTrackKey && stageClient) return;
+    if (nextTrackKey === stageTrackKey && stageFailedAt && Date.now() - stageFailedAt < 8000) return;
+
+    const generation = ++stageSyncGeneration;
+    stageTrackKey = nextTrackKey;
+    stageTrackOwners = new Map(selectedTracks.map(track => [track.trackID, track.publisherID]));
+    const previous = stageClient;
+    stageClient = null;
+    for (const entry of stageSubscriptions.values()) {
+      entry.receivedMedia = false;
+      entry.hasVideo = false;
+      entry.renderStream = null;
+      entry.video.srcObject = null;
+      entry.placeholder.classList.remove('hidden');
+    }
+    const isCurrent = () =>
+      stageSyncGeneration === generation &&
+      mediaSessionGeneration === sessionGeneration &&
+      currentMode === 'watch' &&
+      currentRoomId === roomId &&
+      client === directoryClient;
+
+    if (previous) {
+      try { await previous.leave(); }
+      catch (error) { console.warn('Hami stage replacement leave:', safeError(error)); }
+    }
+    if (!isCurrent()) return;
+
+    if (!selectedTracks.length) {
+      stageFailedAt = 0;
+      for (const entry of stageSubscriptions.values()) updateStageTileStatus(entry, 'WAITING FOR MEDIA', 'warn');
+      return;
+    }
+
+    if (!stageSubscriberID || !stageSubscriberID.startsWith(currentUser.id + ':stage:')) {
+      const uniqueID = window.crypto && typeof window.crypto.randomUUID === 'function'
+        ? window.crypto.randomUUID()
+        : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+      stageSubscriberID = currentUser.id + ':stage:' + uniqueID;
+    }
+    for (const entry of stageSubscriptions.values()) {
+      updateStageTileStatus(entry, entry.trackKey ? 'CONNECTING' : 'WAITING FOR MEDIA', 'warn');
+    }
+
+    let activeStageClient = null;
+    const isStageCurrent = () => isCurrent() && stageClient === activeStageClient;
+    try {
+      stageClient = new HamiClient(clientOptions(currentToken, 'subscribe', {
+        viewerID: currentUser.id,
+        subscriberID: stageSubscriberID,
+        viewerLeavePath: '/viewer/leave',
+        tokenProvider: directoryClient.tokenProvider,
+        autoReconnect: true,
+        onConnectionState: state => {
+          if (!isStageCurrent()) return;
+          for (const entry of stageSubscriptions.values()) {
+            if (state === 'connected' || state === 'completed') {
+              updateStageTileStatus(entry,
+                entry.receivedMedia ? (entry.hasVideo ? 'LIVE' : 'AUDIO ONLY') : 'CONNECTED · WAITING',
+                entry.receivedMedia ? 'good' : 'warn');
+            } else if (state === 'disconnected') {
+              updateStageTileStatus(entry, 'RECONNECTING', 'warn');
+            } else if (state === 'failed' || state === 'closed') {
+              updateStageTileStatus(entry, 'MEDIA FAILED', 'bad');
+            }
+          }
         },
-        onError:error=>{if(isCurrent())updateStageTileStatus(entry,'ERROR · '+safeError(error).slice(0,36),'bad');},
-        onTrack:(track,streams)=>{
-          if(!isCurrent())return;
-          const stream=entry.video.srcObject instanceof MediaStream?entry.video.srcObject:new MediaStream();
-          for(const incoming of (Array.isArray(streams)?streams:[]))if(incoming&&typeof incoming.getTracks==='function')for(const incomingTrack of incoming.getTracks())if(!stream.getTracks().some(existing=>existing.id===incomingTrack.id))stream.addTrack(incomingTrack);
-          if(!stream.getTracks().some(existing=>existing.id===track.id))stream.addTrack(track);
-          entry.video.srcObject=stream;entry.video.muted=!stageAudioEnabled;entry.receivedMedia=true;
-          entry.hasVideo=stream.getVideoTracks().some(item=>item.readyState==='live');if(entry.hasVideo)entry.placeholder.classList.add('hidden');
-          updateStageTileStatus(entry,entry.hasVideo?'LIVE':'AUDIO ONLY','good');
-          const playback=entry.video.play();if(playback&&typeof playback.catch==='function')playback.catch(()=>updateStageTileStatus(entry,'TAP TO PLAY','warn'));
+        onError: error => {
+          if (!isStageCurrent()) return;
+          for (const entry of stageSubscriptions.values()) {
+            updateStageTileStatus(entry, 'ERROR · ' + safeError(error).slice(0, 36), 'bad');
+          }
+        },
+        onTrack: (track, streams) => {
+          if (!isStageCurrent()) return;
+          const publisherID = stageTrackOwners.get(track.id);
+          const entry = publisherID ? stageSubscriptions.get(publisherID) : null;
+          if (!entry) return;
+          const stream = entry.renderStream || new MediaStream();
+          for (const incoming of Array.isArray(streams) ? streams : []) {
+            if (!incoming || typeof incoming.getTracks !== 'function') continue;
+            for (const incomingTrack of incoming.getTracks()) {
+              if (stageTrackOwners.get(incomingTrack.id) !== publisherID) continue;
+              if (!stream.getTracks().some(existing => existing.id === incomingTrack.id)) stream.addTrack(incomingTrack);
+            }
+          }
+          if (!stream.getTracks().some(existing => existing.id === track.id)) stream.addTrack(track);
+          entry.renderStream = stream;
+          entry.video.srcObject = stream;
+          entry.video.muted = !stageAudioEnabled;
+          entry.receivedMedia = stream.getTracks().length > 0;
+          entry.hasVideo = stream.getVideoTracks().some(item => item.readyState === 'live');
+          if (entry.hasVideo) entry.placeholder.classList.add('hidden');
+          updateStageTileStatus(entry, entry.hasVideo ? 'LIVE' : 'AUDIO ONLY', 'good');
+          const playback = entry.video.play();
+          if (playback && typeof playback.catch === 'function') {
+            playback.catch(() => updateStageTileStatus(entry, 'TAP TO PLAY', 'warn'));
+          }
         }
       }));
-      entry.client=stageClient;await stageClient.subscribeTracks(tracks.map(track=>({publisherID:member.id,trackID:track.id,kind:track.kind})));
-      if(!isCurrent()){await stageClient.leave().catch(()=>{});return;}
-      await waitForIceConnection(stageClient.pc,'viewer');if(!isCurrent()){await stageClient.leave().catch(()=>{});return;}
-      entry.starting=false;updateStageTileStatus(entry,entry.receivedMedia?(entry.hasVideo?'LIVE':'AUDIO ONLY'):'CONNECTED · WAITING',entry.receivedMedia?'good':'warn');
-    }catch(error){
-      if(stageClient)await stageClient.leave().catch(()=>{});
-      if(isCurrent()){entry.client=null;entry.starting=false;entry.failedAt=Date.now();updateStageTileStatus(entry,'FAILED · RETRYING','bad');setStatus('A stage feed failed to connect: '+safeError(error),'bad','STAGE FEED FAILED');}
+      activeStageClient = stageClient;
+      await stageClient.subscribeTracks(selectedTracks);
+      if (!isStageCurrent()) {
+        await activeStageClient.leave().catch(() => {});
+        if (stageClient === activeStageClient) stageClient = null;
+        return;
+      }
+      await waitForIceConnection(stageClient.pc, 'viewer');
+      if (!isStageCurrent()) {
+        await activeStageClient.leave().catch(() => {});
+        if (stageClient === activeStageClient) stageClient = null;
+        return;
+      }
+      stageFailedAt = 0;
+      for (const entry of stageSubscriptions.values()) {
+        updateStageTileStatus(entry,
+          entry.receivedMedia ? (entry.hasVideo ? 'LIVE' : 'AUDIO ONLY') : 'CONNECTED · WAITING',
+          entry.receivedMedia ? 'good' : 'warn');
+      }
+    } catch (error) {
+      if (activeStageClient) await activeStageClient.leave().catch(() => {});
+      if (isStageCurrent()) {
+        stageClient = null;
+        stageFailedAt = Date.now();
+        for (const entry of stageSubscriptions.values()) updateStageTileStatus(entry, 'FAILED · RETRYING', 'bad');
+        setStatus('The Hami stage could not connect: ' + safeError(error), 'bad', 'STAGE CONNECTION FAILED');
+      }
     }
   }
-  async function refreshMembers(){
-    if(!client||currentMode!=='watch'||refreshingMembers)return;
-    refreshingMembers=true;const directoryClient=client,roomId=currentRoomId,sessionGeneration=mediaSessionGeneration;
-    try{
-      const response=await directoryClient.getMembers(roomId);
-      if(client!==directoryClient||currentMode!=='watch'||currentRoomId!==roomId||mediaSessionGeneration!==sessionGeneration)return;
-      const members=Array.isArray(response.members)?response.members:[],list=$('members');list.replaceChildren();
-      const stageMembers=members.slice(0,10),stageIDs=new Set(stageMembers.map(member=>member.id));
-      for(const publisherID of Array.from(stageSubscriptions.keys()))if(!stageIDs.has(publisherID))void releaseStagePublisher(publisherID);
-      if(!members.length){
-        const empty=document.createElement('div');empty.className='empty';empty.textContent='No publishers in this room yet. This list refreshes automatically.';list.append(empty);
-        const stageEmpty=document.createElement('div');stageEmpty.className='empty';stageEmpty.textContent='Waiting for the room’s first host…';$('stageGrid').replaceChildren(stageEmpty);
-        updateStageSummary();setStatus('Connected to the room. Waiting for a real publisher.','info','WAITING');return;
+
+  async function refreshMembers() {
+    if (!client || currentMode !== 'watch' || refreshingMembers) return;
+    refreshingMembers = true;
+    const directoryClient = client;
+    const roomId = currentRoomId;
+    const sessionGeneration = mediaSessionGeneration;
+    try {
+      const response = await directoryClient.getMembers(roomId);
+      if (client !== directoryClient || currentMode !== 'watch' ||
+          currentRoomId !== roomId || mediaSessionGeneration !== sessionGeneration) return;
+      const members = Array.isArray(response.members) ? response.members : [];
+      const list = $('members');
+      list.replaceChildren();
+      const stageMembers = members.slice(0, 10);
+      void syncStageSubscriptions(stageMembers, directoryClient, roomId, sessionGeneration);
+      if (!members.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty';
+        empty.textContent = 'No publishers in this room yet. This list refreshes automatically.';
+        list.append(empty);
+        const stageEmpty = document.createElement('div');
+        stageEmpty.className = 'empty';
+        stageEmpty.textContent = 'Waiting for the room’s first host…';
+        $('stageGrid').replaceChildren(stageEmpty);
+        updateStageSummary();
+        setStatus('Connected to the room. Waiting for a real publisher.', 'info', 'WAITING');
+        return;
       }
-      let ready=0,waiting=0;
-      for(const member of stageMembers){
-        const tracks=Array.isArray(member.tracks)?member.tracks:[],hasVideo=tracks.some(track=>track&&track.kind==='video'&&track.id),hasAudio=tracks.some(track=>track&&track.kind==='audio'&&track.id);
-        const nameText=member.displayName||member.name||member.id||'Hami Live host';
-        const info=document.createElement('div');info.className='memberinfo';const name=document.createElement('strong');name.textContent=nameText;const detail=document.createElement('small');
-        if(hasVideo){ready++;detail.textContent=tracks.length+' media track(s) · connecting to live feed';}else{waiting++;detail.textContent=hasAudio?'Audio track ready · waiting for video':'Publisher connected · media is starting';}
-        info.append(name,detail);const button=document.createElement('button');button.type='button';button.className='button small primary';button.textContent='SHOW FEED';button.disabled=tracks.length===0;
-        button.addEventListener('click',()=>{const entry=stageSubscriptions.get(member.id);if(entry)entry.tile.scrollIntoView({behavior:'smooth',block:'center'});});
-        const row=document.createElement('div');row.className='member';row.append(avatar(nameText.slice(0,2)),info,button);list.append(row);
-        void syncStagePublisher(member,directoryClient,roomId,sessionGeneration);
+      let ready = 0;
+      let waiting = 0;
+      for (const member of stageMembers) {
+        const tracks = Array.isArray(member.tracks) ? member.tracks : [];
+        const hasVideo = tracks.some(track => track && track.kind === 'video' && track.id);
+        const hasAudio = tracks.some(track => track && track.kind === 'audio' && track.id);
+        const nameText = member.displayName || member.name || member.id || 'Hami Live host';
+        const info = document.createElement('div');
+        info.className = 'memberinfo';
+        const name = document.createElement('strong');
+        name.textContent = nameText;
+        const detail = document.createElement('small');
+        if (hasVideo) {
+          ready++;
+          detail.textContent = tracks.length + ' media track(s) · connecting to live feed';
+        } else {
+          waiting++;
+          detail.textContent = hasAudio ? 'Audio track ready · waiting for video' : 'Publisher connected · media is starting';
+        }
+        info.append(name, detail);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'button small primary';
+        button.textContent = 'SHOW FEED';
+        button.disabled = !tracks.length;
+        button.addEventListener('click', () => {
+          const entry = stageSubscriptions.get(member.id);
+          if (entry) entry.tile.scrollIntoView({behavior: 'smooth', block: 'center'});
+        });
+        const row = document.createElement('div');
+        row.className = 'member';
+        row.append(avatar(nameText.slice(0, 2)), info, button);
+        list.append(row);
       }
-      if(members.length>10)setStatus('The room returned more than ten publishers. This viewer renders the first ten; verify the SFU room publisher ceiling.','warn','STAGE LIMIT');
-      else if(ready>0)setStatus(ready+' publisher(s) have video. Building the simultaneous Hami stage.','info','STAGE CONNECTING');
-      else setStatus(waiting+' publisher(s) joined · waiting for media tracks.','warn','WAITING FOR MEDIA');
+      if (members.length > 10) {
+        setStatus('The room returned more than ten publishers. This viewer renders the first ten; verify the SFU room publisher ceiling.', 'warn', 'STAGE LIMIT');
+      } else if (ready > 0) {
+        setStatus(ready + ' publisher(s) have video. Building the simultaneous Hami stage.', 'info', 'STAGE CONNECTING');
+      } else {
+        setStatus(waiting + ' publisher(s) joined · waiting for media tracks.', 'warn', 'WAITING FOR MEDIA');
+      }
       updateStageSummary();
-    }catch(error){setStatus('Publisher discovery failed: '+safeError(error),'bad','DISCOVERY ERROR');}
-    finally{refreshingMembers=false;}
+    } catch (error) {
+      setStatus('Publisher discovery failed: ' + safeError(error), 'bad', 'DISCOVERY ERROR');
+    } finally {
+      refreshingMembers = false;
+    }
   }
-  function toggleStageAudio(){
-    stageAudioEnabled=!stageAudioEnabled;
-    for(const entry of stageSubscriptions.values()){entry.video.muted=!stageAudioEnabled;if(stageAudioEnabled){const playback=entry.video.play();if(playback&&typeof playback.catch==='function')playback.catch(()=>{});}}
-    $('toggleStageAudio').textContent=stageAudioEnabled?'MUTE ALL':'UNMUTE ALL';$('toggleStageAudio').setAttribute('aria-pressed',String(stageAudioEnabled));updateStageSummary();
+
+  function toggleStageAudio() {
+    stageAudioEnabled = !stageAudioEnabled;
+    for (const entry of stageSubscriptions.values()) {
+      entry.video.muted = !stageAudioEnabled;
+      if (stageAudioEnabled) {
+        const playback = entry.video.play();
+        if (playback && typeof playback.catch === 'function') playback.catch(() => {});
+      }
+    }
+    $('toggleStageAudio').textContent = stageAudioEnabled ? 'MUTE ALL' : 'UNMUTE ALL';
+    $('toggleStageAudio').setAttribute('aria-pressed', String(stageAudioEnabled));
+    updateStageSummary();
   }
 
   async function toggleMute(kind) {
@@ -1330,10 +1548,12 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
     memberRefreshTimer = null;
     hostQueueTimer = null;
     hostStatusTimer = null;
-    const active = [
-      ...Array.from(stageSubscriptions.values(), entry => entry.client).filter(Boolean),
-      client
-    ].filter(Boolean);
+    stageSyncGeneration++;
+    const active = [stageClient, client].filter(Boolean);
+    stageClient = null;
+    stageSubscriberID = '';
+    stageTrackKey = '';
+    stageTrackOwners.clear();
     stageSubscriptions.clear();
     client = null;
     if (localStream) {
