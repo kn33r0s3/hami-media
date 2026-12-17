@@ -204,7 +204,7 @@
     "examples/android/hami-live/app/build.gradle.kts": "118e4b05d820858f3a8bafb95ce18e460d68f46e63be78e161bdfb7faea5a131",
     "examples/android/hami-live/app/src/debug/res/xml/network_security_config.xml": "e0d8be5d00afd5c6082e01cc4b954827879f5fa3510ae976acbaa05a77fe0e15",
     "examples/android/hami-live/app/src/main/AndroidManifest.xml": "0516d738b922e3dd5d69480b818f616bf9759d55b5c37f3ada8d728d01ad58fc",
-    "examples/android/hami-live/app/src/main/assets/index.html": "d3e48c61422e78769ccafa084049f14383905110cd392b689be568f0f9182732",
+    "examples/android/hami-live/app/src/main/assets/index.html": "6e0ac8eb95420643ee909162043509a7ffb83d5398b5dc32ab2af51cb9cf5627",
     "examples/android/hami-live/app/src/main/java/org/hamisystems/hamilive/MainActivity.java": "9450c80b605f465584108f0f4a1cc213fbf6eeed5e4c1f3e6d7686a435406bc5",
     "examples/android/hami-live/app/src/main/js/hami-live-entry.js": "fb3e75d9a340d996282e8b1d72deb32b5cf2709dc1e515a3afbbb9f68a4dca21",
     "examples/android/hami-live/app/src/main/res/drawable/ic_launcher_background.xml": "862333c17be14726aab929ff250ad1ade70344462721d32e643ebb14d80980d4",

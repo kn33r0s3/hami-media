@@ -370,7 +370,7 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
     });
   }
 
-remove single feed helper  function storeAppSession(payload) {
+  function storeAppSession(payload) {
     if (!payload || typeof payload.sessionToken !== 'string' || !payload.sessionToken || !payload.user) {
       throw new Error('The Hami Live app backend did not return a valid account session.');
     }
