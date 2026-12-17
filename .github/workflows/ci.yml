@@ -217,8 +217,8 @@ jobs:
           retention-days: 14
 
   # Build the Android sample which imports the root hami-media-client package.
-  # This verifies the app shell and generated WebView bundle; it is not a
-  # physical-device media acceptance test.
+  # This is an unconfigured developer shell build: it does not embed the
+  # Hami Live app-service origin and is not a customer-installable release.
   hami-live-android:
     runs-on: ubuntu-26.04
     timeout-minutes: 35
@@ -251,13 +251,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "9.9.4"
-      - name: assemble Hami Live debug APK
+      - name: assemble unconfigured Hami Live developer shell (not connected)
         working-directory: examples/android/hami-live
         run: gradle --no-daemon --stacktrace assembleDebug
-      - name: upload Hami Live APK
+      - name: upload unconfigured Hami Live developer shell
         uses: actions/upload-artifact@v4
         with:
-          name: hami-live-android-debug-${{ github.sha }}
+          name: hami-live-android-unconfigured-developer-shell-${{ github.sha }}
           path: examples/android/hami-live/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14

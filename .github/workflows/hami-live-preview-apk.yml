@@ -1,20 +1,12 @@
-name: Hami Live preview APK
+name: Hami Live connected test APK
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/hami-live-preview-apk.yml'
-      - 'examples/android/hami-live/**'
-      - 'sdk/web/**'
-      - 'package.json'
   workflow_dispatch:
     inputs:
       api_origin:
-        description: HTTPS origin of the Hami Live application backend
+        description: HTTPS origin of the deployed Hami Live application backend
         required: true
         type: string
-        default: https://sb-47smsmaxhn7k.vercel.run
 
 jobs:
   build:
@@ -29,22 +21,46 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: validate backend origin
+      - name: validate deployed Hami Live backend and media configuration
         env:
-          HAMI_LIVE_API_ORIGIN: ${{ inputs.api_origin || vars.HAMI_LIVE_API_ORIGIN || 'https://sb-47smsmaxhn7k.vercel.run' }}
+          HAMI_LIVE_API_ORIGIN: ${{ inputs.api_origin }}
         shell: bash
         run: |
+          set -euo pipefail
           if [[ ! "$HAMI_LIVE_API_ORIGIN" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
             echo "The Hami Live API origin must be an HTTPS origin without a path, query or fragment." >&2
             exit 1
           fi
+          health_json="$(curl --fail --silent --show-error --max-time 15 "$HAMI_LIVE_API_ORIGIN/api/health")"
+          printf '%s' "$health_json" | node -e '
+            let body = "";
+            process.stdin.on("data", chunk => body += chunk);
+            process.stdin.on("end", () => {
+              let health;
+              try { health = JSON.parse(body); }
+              catch { console.error("Hami Live /api/health did not return JSON."); process.exit(1); }
+              const checks = {
+                app: health.ok === true,
+                media: health.mediaConfigured === true,
+                publicIce: health.publicIceConfigured === true,
+                turn: health.turnConfigured === true
+              };
+              const failed = Object.entries(checks).filter(([, ok]) => !ok).map(([name]) => name);
+              if (failed.length) {
+                console.error("Hami Live backend is not ready for a connected test APK; failed checks: " + failed.join(", "));
+                process.exit(1);
+              }
+              console.log("Backend health/configuration checks passed: app, Hami Media, public ICE and TURN.");
+              console.log("This verifies configuration only; external ICE/TURN reachability and real media still require separate device/network tests.");
+            });
+          '
       - name: configure Android SDK
         shell: bash
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
           if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
-            echo "Android sdkmanager not found under $SDK_ROOT" >&2
+            echo "Android sdkmanager not found under $SDK_ROOT/cmdline-tools" >&2
             exit 1
           fi
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
@@ -58,23 +74,23 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "9.9.4"
-      - name: assemble preview-connected Hami Live APK
+      - name: assemble connected Hami Live test APK
         working-directory: examples/android/hami-live
         env:
-          HAMI_LIVE_API_ORIGIN: ${{ inputs.api_origin || vars.HAMI_LIVE_API_ORIGIN || 'https://sb-47smsmaxhn7k.vercel.run' }}
+          HAMI_LIVE_API_ORIGIN: ${{ inputs.api_origin }}
         run: |
           gradle --no-daemon --stacktrace -PhamiLiveApiOrigin="$HAMI_LIVE_API_ORIGIN" assembleDebug
       - name: verify embedded application backend
         working-directory: examples/android/hami-live
         env:
-          HAMI_LIVE_API_ORIGIN: ${{ inputs.api_origin || vars.HAMI_LIVE_API_ORIGIN || 'https://sb-47smsmaxhn7k.vercel.run' }}
+          HAMI_LIVE_API_ORIGIN: ${{ inputs.api_origin }}
         run: |
           BUILD_CONFIG="app/build/generated/source/buildConfig/debug/org/hamisystems/hamilive/BuildConfig.java"
           grep -F "$HAMI_LIVE_API_ORIGIN" "$BUILD_CONFIG"
-      - name: upload preview-connected APK
+      - name: upload connected Hami Live test APK
         uses: actions/upload-artifact@v4
         with:
-          name: hami-live-preview-connected-${{ github.run_id }}
+          name: hami-live-connected-test-${{ github.run_id }}
           path: examples/android/hami-live/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
