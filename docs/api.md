@@ -303,7 +303,7 @@ Send a chat message. Either publish or subscribe token accepted.
 
 **Response (200):** `{"sent":"ok"}`
 
-**Errors:** 400 (empty/oversized text, display label or message ID), 401 (bad token), 429 (rate limited). Message IDs and display labels are each limited to 128 UTF-8 bytes; text is limited to 300 bytes. `from` is a user-visible display label, not an authenticated identity claim.
+**Errors:** 400 (empty/oversized text, display label or message ID), 401 (bad token), 429 (rate limited). Message IDs are limited to 256 UTF-8 bytes and display labels to 128 UTF-8 bytes; text is limited to 300 bytes. `from` is a user-visible display label, not an authenticated identity claim.
 
 ### GET /health
 

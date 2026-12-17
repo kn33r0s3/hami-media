@@ -1945,3 +1945,4 @@ Browser token expiry/refresh is PASS at same-host scope, with the synthetic-trig
 - **Regression:** `TestDecodeM7HJSONRejectsTrailingValues` covers one object, trailing whitespace, a second object, and trailing garbage.
 - **Atlas correction:** CI #420 correctly detected that `TestServeChatBoundsReplayMetadataFields` was missing from the chapter 10 test inventory. That declaration is now included alongside the SSE and decoder tests.
 - Test-fixture review corrected the trailing-whitespace JSON case to contain actual newline/tab whitespace, not literal backslash sequences; this ensures the strict decoder test demonstrates valid whitespace acceptance separately from invalid trailing data.
+- Compatibility check: raised the message-ID limit from 128 to 256 UTF-8 bytes after reviewing `HamiClient.sendChat`, which derives IDs from the display label plus timestamp and sequence. The 128-byte display-label bound remains unchanged.

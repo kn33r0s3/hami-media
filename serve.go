@@ -352,7 +352,7 @@ func publisherMediaTracks(router *sfuRouter, publisherID string) []serveMediaTra
 }
 
 const (
-	maxServeChatMessageIDBytes = 128
+	maxServeChatMessageIDBytes = 256
 	maxServeChatDisplayBytes   = 128
 )
 
