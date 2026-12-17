@@ -138,6 +138,13 @@ test-harness subscription reference was corrected; no production reconnect
 code changed. This is same-host loopback evidence only and does not close T02
 or the remote-network gate. Details are in `docs/session-log.md`.
 
+**Incremental T02 initial-ICE diagnostic note (18 December 2026):** Chapter 10
+lists `TestBrowserServeInitialICEFailureReconnect`, a test-only real-Chromium
+scenario that holds the initial publisher answer until authenticated STUN
+Binding rejection is enabled for its exact ICE agent. Its result artifact now
+records fault ordering, rejection counters, and cleanup. The experiment remains
+opt-in and unverified; it is not a production recovery PASS or a release gate.
+
 ## Chapters
 
 1. [System context, repository topology, startup and room ownership](01-system-process-room.md)

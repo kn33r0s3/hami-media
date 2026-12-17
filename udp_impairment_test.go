@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -647,7 +648,7 @@ func TestBrowserServeInitialICEFailureReconnect(t *testing.T) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		var request struct {
 			PublisherID string `json:"publisher_id"`
-			Offer string `json:"offer"`
+			Offer       string `json:"offer"`
 		}
 		if err := json.Unmarshal(body, &request); err != nil || request.PublisherID != targetPublisherID ||
 			!faultClaimed.CompareAndSwap(false, true) {
@@ -663,13 +664,17 @@ func TestBrowserServeInitialICEFailureReconnect(t *testing.T) {
 		mediaHandler.ServeHTTP(recorder, r)
 		if recorder.Code != http.StatusOK {
 			for key, values := range recorder.Header() {
-				for _, value := range values { w.Header().Add(key, value) }
+				for _, value := range values {
+					w.Header().Add(key, value)
+				}
 			}
 			w.WriteHeader(recorder.Code)
 			_, _ = io.Copy(w, recorder.Body)
 			return
 		}
-		var answer struct { Answer string `json:"answer"` }
+		var answer struct {
+			Answer string `json:"answer"`
+		}
 		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
 			setFaultError(fmt.Errorf("decode publisher answer before first ICE check: %w", err))
 			http.Error(w, "initial ICE fault setup failed", http.StatusInternalServerError)
@@ -741,17 +746,17 @@ func TestBrowserServeInitialICEFailureReconnect(t *testing.T) {
 		t.Fatalf("close initial ICE result: %v", err)
 	}
 	var got struct {
-		Pass bool `json:"pass"`
-		NativeICEFailed bool `json:"nativeICEFailed"`
-		HamiICEFailedHandlerObserved bool `json:"hamiICEFailedHandlerObserved"`
-		ICEFailedRecoveryTriggered bool `json:"iceFailedRecoveryTriggered"`
-		PublisherReplacementConnected bool `json:"publisherReplacementConnected"`
-		PublisherIdentityPreserved bool `json:"publisherIdentityPreserved"`
-		ViewerDecodedAfterRecovery bool `json:"viewerDecodedAfterRecovery"`
-		AudioPacketsResumed bool `json:"audioPacketsResumed"`
-		VideoPacketsAndFramesAdvanced bool `json:"videoPacketsAndFramesAdvanced"`
-		CleanupPassed bool `json:"cleanupPassed"`
-		Reason string `json:"reason"`
+		Pass                          bool   `json:"pass"`
+		NativeICEFailed               bool   `json:"nativeICEFailed"`
+		HamiICEFailedHandlerObserved  bool   `json:"hamiICEFailedHandlerObserved"`
+		ICEFailedRecoveryTriggered    bool   `json:"iceFailedRecoveryTriggered"`
+		PublisherReplacementConnected bool   `json:"publisherReplacementConnected"`
+		PublisherIdentityPreserved    bool   `json:"publisherIdentityPreserved"`
+		ViewerDecodedAfterRecovery    bool   `json:"viewerDecodedAfterRecovery"`
+		AudioPacketsResumed           bool   `json:"audioPacketsResumed"`
+		VideoPacketsAndFramesAdvanced bool   `json:"videoPacketsAndFramesAdvanced"`
+		CleanupPassed                 bool   `json:"cleanupPassed"`
+		Reason                        string `json:"reason"`
 	}
 	if err := json.Unmarshal(browserResults["T02InitialICEFailure"], &got); err != nil {
 		t.Fatalf("decode T02InitialICEFailure browser fields: %v", err)
@@ -780,37 +785,41 @@ func TestBrowserServeInitialICEFailureReconnect(t *testing.T) {
 	}
 	activeAgentsAfterCleanup := controller.activeCount()
 	faultEvidence := struct {
-		Applied bool `json:"applied"`
-		AppliedBeforeAnswerReleased bool `json:"appliedBeforeAnswerReleased"`
-		ArmedOrder int64 `json:"armedOrder"`
-		AnswerReleasedOrder int64 `json:"answerReleasedOrder"`
-		ArmedAtUnixNS int64 `json:"armedAtUnixNs"`
-		AnswerReleasedAtUnixNS int64 `json:"answerReleasedAtUnixNs"`
-		AgentID string `json:"agentId,omitempty"`
-		AgentSnapshotFound bool `json:"agentSnapshotFound"`
-		Mode udpImpairmentMode `json:"mode,omitempty"`
-		RejectedAuthenticatedBindingRequests uint64 `json:"rejectedAuthenticatedBindingRequests"`
-		ActiveAgentsAfterCleanup int `json:"activeAgentsAfterCleanup"`
-		SetupError string `json:"setupError,omitempty"`
+		Applied                              bool              `json:"applied"`
+		AppliedBeforeAnswerReleased          bool              `json:"appliedBeforeAnswerReleased"`
+		ArmedOrder                           int64             `json:"armedOrder"`
+		AnswerReleasedOrder                  int64             `json:"answerReleasedOrder"`
+		ArmedAtUnixNS                        int64             `json:"armedAtUnixNs"`
+		AnswerReleasedAtUnixNS               int64             `json:"answerReleasedAtUnixNs"`
+		AgentID                              string            `json:"agentId,omitempty"`
+		AgentSnapshotFound                   bool              `json:"agentSnapshotFound"`
+		Mode                                 udpImpairmentMode `json:"mode,omitempty"`
+		RejectedAuthenticatedBindingRequests uint64            `json:"rejectedAuthenticatedBindingRequests"`
+		ActiveAgentsAfterCleanup             int               `json:"activeAgentsAfterCleanup"`
+		SetupError                           string            `json:"setupError,omitempty"`
 	}{
-		Applied: faultWasApplied,
-		AppliedBeforeAnswerReleased: faultAppliedBeforeAnswer,
-		ArmedOrder: faultArmedOrder,
-		AnswerReleasedOrder: answerReleasedOrder,
-		ArmedAtUnixNS: faultArmedAt,
-		AnswerReleasedAtUnixNS: answerReleasedAt,
-		AgentID: appliedAgentID,
-		AgentSnapshotFound: agentSnapshotFound,
-		Mode: appliedMode,
+		Applied:                              faultWasApplied,
+		AppliedBeforeAnswerReleased:          faultAppliedBeforeAnswer,
+		ArmedOrder:                           faultArmedOrder,
+		AnswerReleasedOrder:                  answerReleasedOrder,
+		ArmedAtUnixNS:                        faultArmedAt,
+		AnswerReleasedAtUnixNS:               answerReleasedAt,
+		AgentID:                              appliedAgentID,
+		AgentSnapshotFound:                   agentSnapshotFound,
+		Mode:                                 appliedMode,
 		RejectedAuthenticatedBindingRequests: rejectedRequests,
-		ActiveAgentsAfterCleanup: activeAgentsAfterCleanup,
-		SetupError: appliedError,
+		ActiveAgentsAfterCleanup:             activeAgentsAfterCleanup,
+		SetupError:                           appliedError,
 	}
 	encodedFaultEvidence, err := json.Marshal(faultEvidence)
-	if err != nil { t.Fatalf("marshal initial ICE fault evidence: %v", err) }
+	if err != nil {
+		t.Fatalf("marshal initial ICE fault evidence: %v", err)
+	}
 	browserResults["T02InitialICEFaultInjection"] = encodedFaultEvidence
 	updatedResults, err := json.MarshalIndent(browserResults, "", "  ")
-	if err != nil { t.Fatalf("marshal initial ICE result with server-side fault evidence: %v", err) }
+	if err != nil {
+		t.Fatalf("marshal initial ICE result with server-side fault evidence: %v", err)
+	}
 	if err := os.WriteFile(resultsPath, updatedResults, 0o600); err != nil {
 		t.Fatalf("persist initial ICE fault evidence: %v", err)
 	}
