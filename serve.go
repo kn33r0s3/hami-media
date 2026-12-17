@@ -469,17 +469,27 @@ func (s *serveState) broker(room string) *sseBroker {
 }
 
 func (s *serveState) subscribeRoom(room string) (*sseBroker, chan sseEvent, bool) {
+	broker, channel, _, ok := s.subscribeRoomWithChat(room)
+	return broker, channel, ok
+}
+
+// subscribeRoomWithChat snapshots replay history and registers the live
+// channel under the same state lock. A chat event therefore belongs to one
+// side of the boundary: replay history or the live queue, never both.
+func (s *serveState) subscribeRoomWithChat(room string) (*sseBroker, chan sseEvent, []serveChatMessage, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closedRooms[room] {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	broker := s.brokers[room]
 	if broker == nil {
 		broker = newSSEBroker()
 		s.brokers[room] = broker
 	}
-	return broker, broker.subscribe(), true
+	channel := broker.subscribe()
+	replay := append([]serveChatMessage(nil), s.chat[room]...)
+	return broker, channel, replay, true
 }
 
 func (s *serveState) openRoom(room string) {
@@ -647,13 +657,18 @@ func (s *serveState) listMembers(room string) []*serveMember {
 
 func (s *serveState) addChat(room string, msg serveChatMessage) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closedRooms[room] {
+		return
+	}
 	msgs := append(s.chat[room], msg)
 	if len(msgs) > 50 {
 		msgs = msgs[len(msgs)-50:]
 	}
 	s.chat[room] = msgs
-	s.mu.Unlock()
-	if broker := s.broker(room); broker != nil {
+	if broker := s.brokers[room]; broker != nil {
+		// Keep state mutation and queue publication within the same lock used
+		// by subscribeRoomWithChat so replay and live delivery cannot overlap.
 		broker.publish(sseEvent{Type: "chat", Data: msg})
 	}
 }
@@ -1769,7 +1784,7 @@ func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room, s
 		writeM7HJSONError(w, http.StatusInternalServerError, fmt.Errorf("streaming unsupported"))
 		return
 	}
-	broker, ch, ok := state.subscribeRoom(room)
+	broker, ch, replay, ok := state.subscribeRoomWithChat(room)
 	if !ok {
 		writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("room %q does not exist", room))
 		return
@@ -1783,8 +1798,8 @@ func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room, s
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
-	// Send recent chat history as initial events.
-	for _, msg := range state.recentChat(room) {
+	// Replay is captured atomically with the live subscription above.
+	for _, msg := range replay {
 		data, _ := json.Marshal(msg)
 		fmt.Fprintf(w, "event: chat\ndata: %s\n\n", data)
 	}

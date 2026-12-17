@@ -145,6 +145,13 @@ Binding rejection is enabled for its exact ICE agent. Its result artifact now
 records fault ordering, rejection counters, and cleanup. The experiment remains
 opt-in and unverified; it is not a production recovery PASS or a release gate.
 
+**Incremental SSE chat replay ordering note (18 December 2026):** The
+serving path now snapshots recent chat and registers the live SSE queue under
+one state lock; chat publication uses the same lock. Chapter 10 lists a
+concurrent regression that proves each message is present exactly once across
+the replay/live boundary. This is local handler-level evidence, not a public
+network or capacity result.
+
 ## Chapters
 
 1. [System context, repository topology, startup and room ownership](01-system-process-room.md)

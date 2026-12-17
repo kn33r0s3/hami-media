@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -72,5 +74,93 @@ func TestSSEBrokerEvictsOverflowedClientForChatReplay(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("replacement SSE client did not receive new room events")
+	}
+}
+
+func TestSSEChatHistoryAndLiveSubscriptionAreGapless(t *testing.T) {
+	const room = "atomic-chat-replay-room"
+	const messageCount = 30
+	const subscriberCount = 8
+
+	state := newServeState()
+	state.openRoom(room)
+	start := make(chan struct{})
+	writerDone := make(chan struct{})
+	go func() {
+		<-start
+		for i := 0; i < messageCount; i++ {
+			state.addChat(room, serveChatMessage{
+				ID:   fmt.Sprintf("message-%02d", i),
+				From: "publisher",
+				Text: fmt.Sprintf("message body %02d", i),
+				At:   time.Now().UTC(),
+			})
+		}
+		close(writerDone)
+	}()
+
+	type subscriptionResult struct {
+		counts map[string]int
+		err    string
+	}
+	results := make(chan subscriptionResult, subscriberCount)
+	var subscribers sync.WaitGroup
+	for i := 0; i < subscriberCount; i++ {
+		subscribers.Add(1)
+		go func() {
+			defer subscribers.Done()
+			<-start
+			broker, events, replay, ok := state.subscribeRoomWithChat(room)
+			if !ok {
+				results <- subscriptionResult{err: "room subscription was rejected"}
+				return
+			}
+			defer broker.unsubscribe(events)
+
+			counts := make(map[string]int, messageCount)
+			for _, message := range replay {
+				counts[message.ID]++
+			}
+			<-writerDone
+			for {
+				select {
+				case event, open := <-events:
+					if !open {
+						results <- subscriptionResult{err: "live event stream closed before replay completed"}
+						return
+					}
+					if event.Type != "chat" {
+						continue
+					}
+					message, valid := event.Data.(serveChatMessage)
+					if !valid {
+						results <- subscriptionResult{err: "live chat event had an unexpected payload type"}
+						return
+					}
+					counts[message.ID]++
+				default:
+					results <- subscriptionResult{counts: counts}
+					return
+				}
+			}
+		}()
+	}
+	close(start)
+	subscribers.Wait()
+	close(results)
+
+	for result := range results {
+		if result.err != "" {
+			t.Fatal(result.err)
+		}
+		if len(result.counts) != messageCount {
+			t.Fatalf("replay/live message IDs = %d, want %d", len(result.counts), messageCount)
+		}
+		for i := 0; i < messageCount; i++ {
+			id := fmt.Sprintf("message-%02d", i)
+			if got := result.counts[id]; got != 1 {
+				t.Fatalf("message %q was delivered %d times across replay and live queue, want exactly once", id, got)
+			}
+		}
 	}
 }

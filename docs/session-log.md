@@ -1923,3 +1923,8 @@ Browser token expiry/refresh is PASS at same-host scope, with the synthetic-trig
 
 - The attempted inline shell here-document in the gofmt step caused GitHub Actions to reject workflow #416 before creating jobs. That diagnostic edit did not run any source checks.
 - Restored the known-good CI workflow and added a standalone `gofmt -d udp_impairment_test.go` step before the existing required formatter gate. The diagnostic prints the formatter diff while leaving source untouched; the original gate remains blocking.
+## 2026-12-18 — SSE chat replay/live ordering bug fix
+
+- **Bug found:** `serveSSE` registered a live channel, then called `recentChat` separately. `addChat` updated history under the state mutex but published to the broker after releasing it. A chat arriving between those operations could be included in the replay snapshot and also queued as a live event, duplicating a message for the reconnecting client.
+- **Fix:** added `subscribeRoomWithChat`, which registers the channel and copies replay history while holding the room-state mutex. `serveSSE` now uses that atomic snapshot. `addChat` publishes to the room broker before releasing the same mutex, so replay and live publication share one ordering boundary; writes to a closed room are ignored.
+- **Regression:** added `TestSSEChatHistoryAndLiveSubscriptionAreGapless`, racing eight SSE subscriptions against 30 messages and requiring every message to appear exactly once in each subscriber's combined replay/live view. CI must run the new test before this fix is considered green.
