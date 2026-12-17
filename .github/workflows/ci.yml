@@ -104,8 +104,6 @@ jobs:
           ./node_modules/.bin/tsc --noEmit --strict --target ES2020 --module ESNext --moduleResolution Bundler --lib DOM,ES2020 consumer.ts
       - name: evidence summary
         run: python3 scripts/test_write_test_summary.py
-      - name: gofmt diff diagnostic
-        run: gofmt -d udp_impairment_test.go
       - name: gofmt
         run: |
           if [ -n "$(gofmt -l .)" ]; then

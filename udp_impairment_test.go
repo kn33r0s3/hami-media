@@ -561,7 +561,6 @@ func TestUDPImpairmentMuxRemovalDisablesAndRemovesUfragState(t *testing.T) {
 	}
 }
 
-
 func parseSDPICECredentials(sdp string) (string, string) {
 	var ufrag, password string
 	for _, rawLine := range strings.Split(sdp, "\n") {
