@@ -1866,3 +1866,10 @@ Browser token expiry/refresh is PASS at same-host scope, with the synthetic-trig
 - **Change:** added a separate CI diagnostic using `HAMI_E2E_DEFER_AGGREGATE_FAILURE=1` and `HAMI_E2E_UDP_IMPAIRMENT_MODE=binding-reject`. It returns a STUN Binding error only for the selected publisher agent, using its test-held ICE password; it does not fake browser state. The diagnostic is explicitly non-gating (`continue-on-error`) and its result/telemetry are uploaded with the existing browser-recovery artifact. The existing aggregate-failure recovery scenario remains a required CI step.
 - **Acceptance rule:** only a recorded real browser `iceConnectionState=failed`, a corresponding HamiClient `ice-failed` recovery trigger, replacement publisher/viewer, stable identities/tracks, resumed audio/video/decode counters, and complete endpoint/agent cleanup can pass this diagnostic. A no-event/timeout result remains FAIL/INCONCLUSIVE and leaves T02 OPEN. This local CI experiment cannot close the second-device/separate-network gate.
 - **Evidence:** source commit containing this diagnostic is recorded by the following CI run and its retained artifact. No public route, firewall, deployment, physical device, production ICE behavior or customer-facing runtime code is changed by this task.
+
+
+## 2026-12-17 — T02 diagnostic workflow correction
+
+- **Correction to the preceding entry:** the first workflow edit at commit `b6ba066dc6dff53d1e082b4c339d255debd3d68d` was malformed during text replacement. GitHub Actions run #407 failed before creating any jobs (`total_count=0`); the authenticated STUN-rejection browser experiment did **not** run and no native ICE result was produced.
+- The workflow is being reconstructed from the valid parent version `3312d92e149b9930fe935ca8db90de9feefa157e`. The aggregate terminal-recovery step remains intact, and the additional binding-reject diagnostic remains separate and non-gating. Do not treat run #407 as a test result.
+- Acceptance remains unchanged: a new run must create the normal jobs and retain the diagnostic result/telemetry artifact before its browser state transitions can be interpreted.
