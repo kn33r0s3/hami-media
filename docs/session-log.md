@@ -1944,3 +1944,4 @@ Browser token expiry/refresh is PASS at same-host scope, with the synthetic-trig
 - **Fix:** reuse one decoder for the first value and require the next decode to return `io.EOF`; concatenated JSON, malformed trailing bytes, or body overflow now fail closed. Valid trailing JSON whitespace remains accepted.
 - **Regression:** `TestDecodeM7HJSONRejectsTrailingValues` covers one object, trailing whitespace, a second object, and trailing garbage.
 - **Atlas correction:** CI #420 correctly detected that `TestServeChatBoundsReplayMetadataFields` was missing from the chapter 10 test inventory. That declaration is now included alongside the SSE and decoder tests.
+- Test-fixture review corrected the trailing-whitespace JSON case to contain actual newline/tab whitespace, not literal backslash sequences; this ensures the strict decoder test demonstrates valid whitespace acceptance separately from invalid trailing data.

@@ -239,7 +239,7 @@ func TestDecodeM7HJSONRejectsTrailingValues(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "single object", body: `{"value":"ok"}`},
-		{name: "single object with trailing whitespace", body: "{\"value\":\"ok\"} \\n\\t"},
+		{name: "single object with trailing whitespace", body: "{\"value\":\"ok\"} \n\t"},
 		{name: "second JSON object", body: `{"value":"ok"} {"value":"second"}`, wantErr: true},
 		{name: "trailing garbage", body: `{"value":"ok"} trailing`, wantErr: true},
 	} {
