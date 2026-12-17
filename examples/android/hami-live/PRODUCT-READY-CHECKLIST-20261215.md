@@ -38,9 +38,17 @@ Status is PASS or FAIL. No claim is promoted by a sandbox/model-only row.
 
 ## Simultaneous multi-host viewer-stage implementation — 2026-12-17
 
-- Hami Live's viewer screen now has a responsive stage grid for up to ten publishers at once; it no longer requires selecting a single publisher into one remote video element.
-- Each active publisher is subscribed through a separate receive-only `HamiClient` from the root `hami-media-client` package, with a distinct subscriber ID and independent cleanup. The directory client remains responsible for room events and chat.
-- The UI mutes stage feeds by default and exposes an explicit all-feed audio toggle. It caps rendered feeds at ten and polls membership to add/remove stage subscriptions.
-- The frontend checker now compiles the application script and rejects regression to the old single-feed subscriber path. CI runs this check directly.
-- **Evidence remains FAIL for real multi-host media acceptance:** this code-path change is not a 2/5/10-host live decode run. No separate-device/public-network/TURN proof is added by the implementation. Repeat real 2-, 5- and 10-host decode tests are still required.
-- A ten-host viewer uses up to ten Hami Media subscriber PeerConnections. At 5,000 viewers that would mean up to 50,000 active viewer subscriptions for a full ten-feed stage, before accounting for publisher connections. No capacity claim follows from the UI implementation; capacity and egress must be measured against the target hardware and actual bitrate.
+- Hami Live's viewer screen renders up to ten active publishers in a responsive stage grid.
+- The stage uses one receive-only `HamiClient` subscription and one viewer PeerConnection, carrying up to twenty selected tracks across ten publishers (one video and one audio track per host). The room-directory client remains separate for room events and chat.
+- Each remote track is mapped back to its publisher tile. Stage audio remains muted by default and the viewer can enable all feed audio together.
+- The SDK, serve-mode request validator and OpenAPI schema share a 20-track ceiling. Focused SDK and Go tests cover exactly 20 accepted tracks and reject 21; the loopback SFU integration test exercises ten publishing PeerConnections and one viewer receiving all twenty tracks.
+- This consolidated topology removes the former ten-viewer-PeerConnection multiplier. It does not reduce media bitrate or forwarded track fanout: 5,000 viewers watching ten camera/microphone pairs still imply up to 100,000 viewer-side track subscriptions. The 5,000-viewer target remains unproven.
+- **Evidence remains FAIL for real multi-host app acceptance:** CI/loopback coverage is not the same as a browser 2/5/10-host live decode run. Separate-device, public-network and TURN media acceptance remain required.
+
+
+## Consolidated ten-host media subscription — 2026-12-17
+
+- Replaced ten separate stage receive PeerConnections with one HamiClient subscription per viewer-stage session.
+- The one connection negotiates up to twenty tracks (ten publisher video + ten publisher audio). The existing directory client still owns room membership/events/chat.
+- Added a ten-publisher/twenty-track Go SFU signaling-and-forwarding integration test and exact-boundary Go/SDK validation. Read the exact commit's Actions run before treating these tests as passed.
+- This change reduces connection count and SDP/ICE overhead; it does not reduce encoded bitrate, egress or track fanout. No 5,000-viewer capacity claim is made.

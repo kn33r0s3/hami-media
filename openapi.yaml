@@ -145,7 +145,7 @@ paths:
                 keys:
                   type: array
                   minItems: 1
-                  maxItems: 16
+                  maxItems: 20
                   description: Ordered track selection for one viewer PeerConnection. Create one receive transceiver per key in the same order and media kind.
                   items:
                     type: object

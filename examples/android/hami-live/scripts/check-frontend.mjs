@@ -19,7 +19,7 @@ for (const required of [
   'new HamiClient(clientOptions(',
   'const stageSubscriptions = new Map()',
   'stageClient.subscribeTracks(',
-  "waitForIceConnection(stageClient.pc,'viewer')",
+  "waitForIceConnection(stageClient.pc, 'viewer')",
   'releaseStagePublisher(publisherID)',
   'toggleStageAudio()',
   'stageFeedCount',
@@ -63,18 +63,21 @@ for (const required of [
 }
 
 
-if (!/subscriberID\s*:\s*currentUser\.id\s*\+\s*['"]:\s*['"]\s*\+\s*member\.id/.test(scripts[0][1])) {
-  throw new Error('Each Hami Live stage feed must use a distinct subscriber ID derived from the viewer and publisher identities.');
-}
-if (/\bsubscriber\b/.test(scripts[0][1])) {
+if (!scripts[0][1].includes('subscriberID: stageSubscriberID') ||
+    !scripts[0][1].includes('stageClient.subscribeTracks(selectedTracks)') ||
+    !scripts[0][1].includes('stageTrackOwners.get(track.id)')) {
+  throw new Error('The ten-host stage must multiplex publisher tracks through one HamiClient subscription.');
+}if (/\bsubscriber\b/.test(scripts[0][1])) {
   throw new Error('The old single-subscriber lifecycle must not remain in the Hami Live page.');
 }
-if (!scripts[0][1].includes('Array.from(stageSubscriptions.values(), entry => entry.client)') ||
+if (!scripts[0][1].includes('const active = [stageClient, client].filter(Boolean)') ||
+    !scripts[0][1].includes('stageSyncGeneration++') ||
+    !scripts[0][1].includes('stageClient = null') ||
     !scripts[0][1].includes('memberRefreshTimer !== null') ||
-    !scripts[0][1].includes('mediaSessionGeneration++')) {
-  throw new Error('Hami Live pagehide cleanup must close every stage client and invalidate pending media callbacks.');
+    !scripts[0][1].includes('mediaSessionGeneration++') ||
+    scripts[0][1].includes('entry.client')) {
+  throw new Error('Hami Live pagehide cleanup must close the shared stage client and directory client and invalidate pending callbacks.');
 }
-
 if (!html.includes('aspect-ratio:9/16') ||
     !scripts[0][1].includes('width: {ideal: 720}') ||
     !scripts[0][1].includes('height: {ideal: 1280}')) {
