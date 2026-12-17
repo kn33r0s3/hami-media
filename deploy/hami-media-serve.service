@@ -8,7 +8,7 @@ Type=simple
 User=hami-media
 Group=hami-media
 EnvironmentFile=/etc/hami-media/serve.env
-ExecStart=/usr/local/bin/hami-media -mode serve -serve-listen 127.0.0.1:8080
+ExecStart=/usr/local/bin/hami-media -mode serve -serve-listen 127.0.0.1:8080 -max-room-publishers=10
 Restart=on-failure
 RestartSec=2
 LimitNOFILE=65536

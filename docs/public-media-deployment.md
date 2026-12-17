@@ -19,6 +19,18 @@ Any serve listener other than an explicit numeric loopback address automatically
 
 The `-serve-public-ip` flag sets the advertised IP, but the UDP port range still must be configured and reachable. Do not set a guessed address: use the actual public address assigned or routed to the SFU host.
 
+## Hami Live room admission
+
+The Hami Live application grants a maximum of ten host seats per room. The
+included Linux systemd unit enforces that same media-plane limit with
+`-max-room-publishers=10`; do not remove it while deploying the Hami Live
+example. Serve mode also has a process-wide default of 100 publishers and
+500 subscribers, shared across all rooms. These numbers are admission
+ceilings, not a capacity benchmark. The default deployment therefore does
+not support 5,000 concurrent viewers. Raising the process subscriber cap
+requires matched-load testing, measured egress, CPU/RAM headroom and a
+sustained multi-room soak on the target server.
+
 ## TURN fallback
 
 When clients may be behind networks that block direct UDP, configure a separately reachable TURN service and provide Hami with the TURN URL and REST shared secret. For example:

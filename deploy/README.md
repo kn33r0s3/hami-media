@@ -1,7 +1,8 @@
 # Self-hosted Hami-media service
 
 This unit runs the browser-facing SFU `-mode serve`, not the internal M7-H
-proof harness.
+proof harness. It enforces the Hami Live product contract of at most **10
+publishers per room** with `-max-room-publishers=10`.
 
 ## Install
 
@@ -66,10 +67,13 @@ viewer.
 
 ## Operational boundary
 
-The configured publisher/subscriber/room values are admission ceilings, not
-measured safe capacity. Set conservative limits for the host, monitor
-`/stats`, keep the metrics listener private, and establish load/soak tests
-before public scale. See [developer integration](../docs/developer-integration.md)
+The systemd unit pins each room to ten publishers. Serve mode otherwise
+defaults to a process-wide ceiling of 100 publishers and 500 subscribers;
+these are admission limits, not measured safe capacity. In particular, the
+shipped configuration does **not** admit 5,000 viewers. Do not raise the
+subscriber ceiling to 5,000 until matched hardware, bitrate, egress and
+sustained multi-room tests justify it. Monitor `/stats`, keep the metrics
+listener private, and establish load/soak tests before public scale. See [developer integration](../docs/developer-integration.md)
 and [known limitations](../docs/known-limitations.md).
 
 If the backend token-issuer service runs under a different Unix account from
