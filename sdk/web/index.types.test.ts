@@ -8,9 +8,13 @@ const options: HamiClientOptions = {
   serverUrl: 'http://localhost:8080',
   token: 'test-token',
   room: 'test-room',
-  onTrack: (_track, _streams, mid) => {
+  onTrack: (_track, _streams, mid, selectedTrack) => {
     const negotiatedMid: string | null = mid;
+    const selectedPublisherID: string | undefined = selectedTrack?.publisherID;
+    const selectedTrackID: string | undefined = selectedTrack?.trackID;
     void negotiatedMid;
+    void selectedPublisherID;
+    void selectedTrackID;
   },
 };
 

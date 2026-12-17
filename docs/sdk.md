@@ -128,8 +128,10 @@ const viewer = new HamiClient({
   room: 'live',
   viewerID: currentUser.id,
   subscriberID: currentUser.id + ':' + publisherID,
-  onTrack: (track, streams, mid) => {
-    // Use mid to identify the receive transceiver when multiplexing publishers.
+  onTrack: (track, streams, mid, selectedTrack) => {
+    // selectedTrack identifies the publisher-scoped Hami track; mid is the
+    // negotiated WebRTC media-section identifier for diagnostics.
+    console.log('Received', selectedTrack?.publisherID, selectedTrack?.trackID, mid);
     video.srcObject = streams[0] ?? new MediaStream([track]);
     video.play().catch(() => showPlayButton());
   }
@@ -223,7 +225,9 @@ or production capacity. See [Known limitations](known-limitations.md).
 
 
 The third `onTrack` argument is the negotiated transceiver MID (`string | null`).
-For a multi-publisher subscription, map the MID to the selected track entry. Do
-not use `MediaStreamTrack.id` alone as a global key: Hami track identity is
-scoped by publisher ID, so different publishers may reuse a track ID such as
-`video`.
+The fourth argument is the exact `HamiSubscriptionTrack` selected for that
+transceiver, or `null` when the SDK cannot associate it (for example, legacy
+receive negotiation). Use the fourth argument to route multi-publisher media;
+do not infer an MID from the selected-track array index and do not use
+`MediaStreamTrack.id` alone as a global key. Hami track IDs are scoped by
+publisher ID, so different publishers may reuse an ID such as `video`.

@@ -691,9 +691,18 @@
     this.pc = pc;
     var self = this;
     var registered = false;
+    var viewerTrackMetadata = new WeakMap();
     pc.ontrack = function (ev) {
       if (self.onTrack) {
-        self.onTrack(ev.track, ev.streams, ev.transceiver ? ev.transceiver.mid : null);
+        var selectedTrack = ev.transceiver
+          ? (viewerTrackMetadata.get(ev.transceiver) || null)
+          : null;
+        self.onTrack(
+          ev.track,
+          ev.streams,
+          ev.transceiver ? ev.transceiver.mid : null,
+          selectedTrack
+        );
       }
     };
     this._attachMediaPeerListeners('viewer', pc);
@@ -705,7 +714,12 @@
         pc.addTransceiver('audio', { direction: 'recvonly' });
       } else {
         for (var ti = 0; ti < keys.length; ti++) {
-          pc.addTransceiver(keys[ti].kind, { direction: 'recvonly' });
+          var receiveTransceiver = pc.addTransceiver(keys[ti].kind, { direction: 'recvonly' });
+          viewerTrackMetadata.set(receiveTransceiver, {
+            publisherID: keys[ti].key.publisher_id,
+            trackID: keys[ti].key.track_id,
+            kind: keys[ti].kind
+          });
         }
       }
       var offer = await pc.createOffer();

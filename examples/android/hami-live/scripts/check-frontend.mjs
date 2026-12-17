@@ -64,15 +64,18 @@ for (const required of [
 
 
 const sdkSource = readFileSync(new URL('../../../../sdk/web/hami.js', import.meta.url), 'utf8');
-if (!sdkSource.includes('self.onTrack(ev.track, ev.streams, ev.transceiver ? ev.transceiver.mid : null)')) {
-  throw new Error('HamiClient onTrack must expose the negotiated media-section MID.');
+if (!sdkSource.includes('viewerTrackMetadata.set(receiveTransceiver, {') ||
+    !sdkSource.includes('viewerTrackMetadata.get(ev.transceiver)') ||
+    !sdkSource.includes('selectedTrack\n        );')) {
+  throw new Error('HamiClient must associate each received transceiver with its exact publisher-scoped selected track.');
 }
 if (!scripts[0][1].includes('subscriberID: stageSubscriberID') ||
     !scripts[0][1].includes('stageClient.subscribeTracks(selectedTracks)') ||
-    !scripts[0][1].includes('stageTracksByMid.get(String(mid))') ||
-    !scripts[0][1].includes('new Map(selectedTracks.map((track, index) => [String(index), track]))') ||
+    !scripts[0][1].includes('onTrack: (track, _streams, _mid, selectedTrack)') ||
+    !scripts[0][1].includes('stageSubscriptions.get(selectedTrack.publisherID)') ||
+    scripts[0][1].includes('stageTracksByMid') ||
     scripts[0][1].includes('stageTrackOwners.get(track.id)')) {
-  throw new Error('The ten-host stage must route a single HamiClient subscription by the negotiated transceiver MID.');
+  throw new Error('The ten-host stage must route by the exact selected track metadata returned by HamiClient.');
 }if (/\bsubscriber\b/.test(scripts[0][1])) {
   throw new Error('The old single-subscriber lifecycle must not remain in the Hami Live page.');
 }

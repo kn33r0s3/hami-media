@@ -11,9 +11,12 @@ function fakePeerConnection(calls, options = {}) {
     iceConnectionState: 'new',
     connectionState: 'new',
     localDescription: null,
+    transceivers: [],
     addTransceiver(track, init) {
       calls.push({ track, init });
-      return {};
+      const transceiver = { mid: ['video-camera-A', 'audio-mic-B', 'section-C'][peer.transceivers.length] || 'section-extra-' + peer.transceivers.length };
+      peer.transceivers.push(transceiver);
+      return transceiver;
     },
     addEventListener(name, handler) {
       const handlers = listeners.get(name) || new Set();
@@ -317,11 +320,17 @@ test('subscribe requests one exact rendition and rejects unknown layers', async 
   );
 });
 
-test('subscribeTracks exposes negotiated MIDs when publishers reuse track IDs', async () => {
+test('subscribeTracks exposes exact publisher-scoped metadata when publishers reuse track IDs', async () => {
   const received = [];
   const { client, peers } = newClient({
-    onTrack(track, streams, mid) {
-      received.push({ trackID: track.id, mid });
+    onTrack(track, streams, mid, selectedTrack) {
+      received.push({
+        trackID: track.id,
+        mid,
+        publisherID: selectedTrack && selectedTrack.publisherID,
+        selectedTrackID: selectedTrack && selectedTrack.trackID,
+        kind: selectedTrack && selectedTrack.kind
+      });
     }
   });
 
@@ -332,20 +341,33 @@ test('subscribeTracks exposes negotiated MIDs when publishers reuse track IDs', 
 
   assert.equal(peers.length, 1);
   assert.equal(typeof peers[0].ontrack, 'function');
+  assert.equal(peers[0].transceivers.length, 2);
   peers[0].ontrack({
     track: { id: 'video', kind: 'video' },
     streams: [],
-    transceiver: { mid: '0' }
+    transceiver: peers[0].transceivers[1]
   });
   peers[0].ontrack({
     track: { id: 'video', kind: 'video' },
     streams: [],
-    transceiver: { mid: '1' }
+    transceiver: peers[0].transceivers[0]
   });
 
   assert.deepEqual(received, [
-    { trackID: 'video', mid: '0' },
-    { trackID: 'video', mid: '1' }
+    {
+      trackID: 'video',
+      mid: 'audio-mic-B',
+      publisherID: 'host-2',
+      selectedTrackID: 'video',
+      kind: 'video'
+    },
+    {
+      trackID: 'video',
+      mid: 'video-camera-A',
+      publisherID: 'host-1',
+      selectedTrackID: 'video',
+      kind: 'video'
+    }
   ]);
 });
 

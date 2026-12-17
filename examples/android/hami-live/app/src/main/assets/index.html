@@ -225,7 +225,6 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
   let stageTrackKey = '';
   let stageFailedAt = 0;
   let stageSyncGeneration = 0;
-  let stageTracksByMid = new Map();
   const stageSubscriptions = new Map();
   let stageAudioEnabled = false;
   let localStream = null;
@@ -789,7 +788,6 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
     stageClient = null;
     stageSubscriberID = '';
     stageTrackKey = '';
-    stageTracksByMid.clear();
     stageSubscriptions.clear();
     client = null;
     currentMode = 'idle';
@@ -1251,9 +1249,6 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
 
     const generation = ++stageSyncGeneration;
     stageTrackKey = nextTrackKey;
-    // Hami track identity is (publisherID, trackID). Track IDs can repeat
-    // across publishers, so associate each receive event by its negotiated MID.
-    stageTracksByMid = new Map(selectedTracks.map((track, index) => [String(index), track]));
     const previous = stageClient;
     stageClient = null;
     for (const entry of stageSubscriptions.values()) {
@@ -1321,11 +1316,8 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
             updateStageTileStatus(entry, 'ERROR · ' + safeError(error).slice(0, 36), 'bad');
           }
         },
-        onTrack: (track, _streams, mid) => {
+        onTrack: (track, _streams, _mid, selectedTrack) => {
           if (!isStageCurrent()) return;
-          const selectedTrack = mid === null || mid === undefined
-            ? null
-            : stageTracksByMid.get(String(mid));
           if (!selectedTrack || selectedTrack.kind !== track.kind) return;
           const entry = stageSubscriptions.get(selectedTrack.publisherID);
           if (!entry) return;
@@ -1553,7 +1545,6 @@ button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;o
     stageClient = null;
     stageSubscriberID = '';
     stageTrackKey = '';
-    stageTracksByMid.clear();
     stageSubscriptions.clear();
     client = null;
     if (localStream) {

@@ -14,6 +14,13 @@ export interface HamiMember {
 export interface HamiMembersResponse {
   members: HamiMember[];
 }
+
+/** A selected publisher-scoped media track returned with an onTrack event. */
+export interface HamiSubscriptionTrack {
+  publisherID: string;
+  trackID: string;
+  kind?: 'audio' | 'video';
+}
 export interface HamiPeersResponse {
   self: string;
   peers: Array<{ id: string; can_relay: boolean }>;
@@ -56,8 +63,13 @@ export interface HamiClientOptions {
   getUserMedia?: (constraints: MediaStreamConstraints) => Promise<MediaStream>;
   eventSourceFactory?: (url: string) => EventSource;
   viewerLeavePath?: string | false;
-  /** The third argument is the negotiated transceiver MID, unique within this viewer PeerConnection. */
-  onTrack?: (track: MediaStreamTrack, streams: MediaStream[], mid: string | null) => void;
+  /** The third argument is the negotiated transceiver MID; the fourth is the exact selected publisher-scoped track. */
+  onTrack?: (
+    track: MediaStreamTrack,
+    streams: MediaStream[],
+    mid: string | null,
+    selectedTrack: HamiSubscriptionTrack | null
+  ) => void;
   onConnectionState?: (state: RTCIceConnectionState) => void;
   onError?: (error: HamiError) => void;
   onMemberJoined?: (member: HamiMember) => void;
@@ -109,11 +121,7 @@ export declare class HamiClient {
     layer?: HamiLayer;
     switching?: boolean;
   }): Promise<HamiSubscribeResult>;
-  subscribeTracks(tracks: Array<{
-    publisherID: string;
-    trackID: string;
-    kind?: 'audio' | 'video';
-  }>, options?: {
+  subscribeTracks(tracks: HamiSubscriptionTrack[], options?: {
     layer?: HamiLayer;
   }): Promise<HamiSubscribeResult>;
   join(): Promise<{ room: string; layer: HamiLayer | 'single' }>;
