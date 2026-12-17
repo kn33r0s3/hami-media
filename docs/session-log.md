@@ -1965,3 +1965,8 @@ Browser token expiry/refresh is PASS at same-host scope, with the synthetic-trig
 - **Fix:** device-key lookup, display-name update, and guest insert now occur inside one serialized database transaction. Database validation also rejects malformed or duplicate guest device-key hashes.
 - **Regression:** `concurrent guest bootstrap requests for one device converge on one app identity` issues two concurrent guest requests with the same device key, checks both sessions resolve to the same user, and verifies exactly one persisted guest record.
 - Test-harness review added the missing `node:crypto` `createHash` import used to verify the persisted device-key digest in the new concurrent guest-bootstrap regression. Production code was unchanged by this fixture correction.
+## 2026-12-18 — Close alternate host-membership leave path
+
+- **Bypass found:** the generic `DELETE /api/rooms/:id/membership` endpoint still removed a co-host membership without media confirmation. A modified client could bypass the protected `/host-seat` endpoint and free its host slot while leaving the Hami publisher alive.
+- **Fix:** generic membership deletion now marks co-hosts `releasing`, calls the same server-authenticated Hami Media publisher-leave operation, and removes their membership only after confirmation. Failures restore the approved host status; room owners cannot delete their own owner membership through this route.
+- **Regressions:** added success/failure cases proving direct membership deletion performs SFU leave, denies future publish after success, preserves the host if Hami cannot confirm, and rejects owner self-deletion.

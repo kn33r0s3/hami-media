@@ -1086,6 +1086,74 @@ test('co-host seat is restored when Hami Media cannot confirm publisher leave', 
   assert.equal(stillAllowed.response.status, 200);
 });
 
+test('co-host membership deletion requires confirmed Hami Media publisher leave', async t => {
+  const f = await fixture(t);
+  const owner = await f.guest('owner-membership-leave-device-123456', 'Room Owner');
+  const host = await f.guest('host-membership-leave-device-123456', 'Co-host');
+  const created = await f.api('/api/rooms', {
+    method: 'POST', body: JSON.stringify({ title: 'Membership Leave Stage' })
+  }, owner.body.sessionToken);
+  const roomId = created.body.room.id;
+  await f.api('/api/rooms/' + roomId + '/token', {
+    method: 'POST', body: JSON.stringify({ role: 'subscribe' })
+  }, host.body.sessionToken);
+  await f.api('/api/rooms/' + roomId + '/host-requests', {
+    method: 'POST', body: JSON.stringify({})
+  }, host.body.sessionToken);
+  await f.api('/api/rooms/' + roomId + '/host-requests/' + host.body.user.id + '/approve', {
+    method: 'POST', body: JSON.stringify({})
+  }, owner.body.sessionToken);
+
+  const left = await f.api('/api/rooms/' + roomId + '/membership', {
+    method: 'DELETE'
+  }, host.body.sessionToken);
+  assert.equal(left.response.status, 200);
+  assert.equal(left.body.left, true);
+  assert.equal(f.publisherLeaves.length, 1);
+  assert.equal(f.publisherLeaves[0].publisher_id, host.body.user.id);
+  const deniedPublish = await f.api('/api/rooms/' + roomId + '/token', {
+    method: 'POST', body: JSON.stringify({ role: 'publish' })
+  }, host.body.sessionToken);
+  assert.equal(deniedPublish.response.status, 403);
+
+  const ownerLeave = await f.api('/api/rooms/' + roomId + '/membership', {
+    method: 'DELETE'
+  }, owner.body.sessionToken);
+  assert.equal(ownerLeave.response.status, 409);
+  assert.equal(ownerLeave.body.code, 'ROOM_OWNER_CANNOT_LEAVE');
+});
+
+test('co-host membership remains active if Hami Media cannot confirm publisher leave', async t => {
+  const f = await fixture(t, { failPublisherLeave: true });
+  const owner = await f.guest('owner-membership-failure-device-123456', 'Room Owner');
+  const host = await f.guest('host-membership-failure-device-123456', 'Co-host');
+  const created = await f.api('/api/rooms', {
+    method: 'POST', body: JSON.stringify({ title: 'Membership Leave Failure Stage' })
+  }, owner.body.sessionToken);
+  const roomId = created.body.room.id;
+  await f.api('/api/rooms/' + roomId + '/token', {
+    method: 'POST', body: JSON.stringify({ role: 'subscribe' })
+  }, host.body.sessionToken);
+  await f.api('/api/rooms/' + roomId + '/host-requests', {
+    method: 'POST', body: JSON.stringify({})
+  }, host.body.sessionToken);
+  await f.api('/api/rooms/' + roomId + '/host-requests/' + host.body.user.id + '/approve', {
+    method: 'POST', body: JSON.stringify({})
+  }, owner.body.sessionToken);
+
+  const left = await f.api('/api/rooms/' + roomId + '/membership', {
+    method: 'DELETE'
+  }, host.body.sessionToken);
+  assert.equal(left.response.status, 503);
+  assert.equal(left.body.code, 'MEDIA_LEAVE_UNAVAILABLE');
+  const status = await f.api('/api/rooms/' + roomId + '/host-status', {}, host.body.sessionToken);
+  assert.equal(status.body.status, 'host');
+  const publish = await f.api('/api/rooms/' + roomId + '/token', {
+    method: 'POST', body: JSON.stringify({ role: 'publish' })
+  }, host.body.sessionToken);
+  assert.equal(publish.response.status, 200);
+});
+
 test('a viewer must join the room before requesting a host seat', async t => {
   const f = await fixture(t);
   const owner = await f.guest('owner-membership-device-key-123456', 'Room Owner');

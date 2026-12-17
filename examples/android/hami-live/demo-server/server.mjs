@@ -1284,7 +1284,54 @@ export async function createDemoServer(options = {}) {
     if (membershipMatch && request.method === 'DELETE') {
       const session = requireSession(request);
       const roomId = membershipMatch[1];
+      let hostRoomToLeave = null;
       await store.update(database => {
+        const room = database.rooms.find(item => item.id === roomId && item.visibility === 'public');
+        const membership = database.memberships.find(item =>
+          item.roomId === roomId && item.userId === session.user.id
+        );
+        if (room?.hostUserId === session.user.id && membership?.role === 'host') {
+          throw new DemoApiError(409, 'ROOM_OWNER_CANNOT_LEAVE', 'The room owner must close the room before leaving its host seat.');
+        }
+        if (membership?.role === 'host') {
+          if (membership.hostRequestStatus === 'releasing') {
+            throw new DemoApiError(409, 'HOST_SEAT_RELEASE_IN_PROGRESS', 'Your Hami Media publisher is already being removed.');
+          }
+          membership.hostRequestStatus = 'releasing';
+          hostRoomToLeave = room ? { ...room } : null;
+        }
+      });
+
+      if (hostRoomToLeave) {
+        try {
+          await leaveMediaPublisher(
+            hostRoomToLeave, session.user.id, selectMediaServer(hostRoomToLeave), fetchImpl, tokenMinter
+          );
+        } catch (error) {
+          await store.update(database => {
+            const membership = database.memberships.find(item =>
+              item.roomId === roomId && item.userId === session.user.id
+            );
+            if (membership && membership.role === 'host' && membership.hostRequestStatus === 'releasing') {
+              membership.hostRequestStatus = 'approved';
+            }
+          });
+          if (error instanceof DemoApiError) throw error;
+          throw new DemoApiError(503, 'MEDIA_LEAVE_UNAVAILABLE', 'Hami Media could not confirm publisher removal. Your host membership remains active.');
+        }
+      }
+
+      await store.update(database => {
+        const membership = database.memberships.find(item =>
+          item.roomId === roomId && item.userId === session.user.id
+        );
+        if (membership?.role === 'host' && membership.hostRequestStatus === 'releasing') {
+          // A host may leave only after the authoritative media leave above.
+          database.memberships = database.memberships.filter(item =>
+            item.roomId !== roomId || item.userId !== session.user.id || item.sample === true
+          );
+          return;
+        }
         database.memberships = database.memberships.filter(item =>
           item.roomId !== roomId || item.userId !== session.user.id || item.sample === true
         );
