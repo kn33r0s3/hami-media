@@ -83,11 +83,19 @@ function validateDatabase(database) {
   const ids = new Set();
   const accountEmails = new Set();
   const accountUsernames = new Set();
+  const guestDeviceKeys = new Set();
   for (const user of database.users) {
     if (!user || typeof user.id !== 'string' || !/^[A-Za-z0-9_-]{3,64}$/.test(user.id) || ids.has(user.id)) {
       throw new Error('Demo database contains an invalid or duplicate user ID.');
     }
     ids.add(user.id);
+    if (user.kind === 'guest') {
+      const deviceKeyHash = String(user.deviceKeyHash || '');
+      if (!/^[0-9a-f]{64}$/.test(deviceKeyHash) || guestDeviceKeys.has(deviceKeyHash)) {
+        throw new Error('Demo database contains an invalid or duplicate guest device key.');
+      }
+      guestDeviceKeys.add(deviceKeyHash);
+    }
     if (user.kind === 'account') {
       const username = String(user.username || '').trim().toLowerCase();
       const email = String(user.email || '').trim().toLowerCase();
@@ -834,22 +842,22 @@ export async function createDemoServer(options = {}) {
         throw new DemoApiError(400, 'INVALID_DEVICE_KEY', 'A valid demo device key is required.');
       }
       const deviceKeyHash = hash(deviceKey);
-      const snapshot = store.snapshot();
-      let user = snapshot.users.find(item => item.deviceKeyHash === deviceKeyHash);
-      if (user) {
-        const nextName = safeDisplayName(input.displayName, user.displayName);
-        if (nextName !== user.displayName) {
-          await store.update(database => {
-            const existing = database.users.find(item => item.id === user.id);
-            if (existing) existing.displayName = nextName;
-          });
-          user = store.snapshot().users.find(item => item.id === user.id);
+      let user = null;
+      await store.update(database => {
+        // Device-key lookup and insert/update share the database write queue.
+        // Concurrent tabs on one device therefore resolve to one stable user.
+        const existing = database.users.find(item =>
+          item.kind === 'guest' && item.deviceKeyHash === deviceKeyHash
+        );
+        if (existing) {
+          existing.displayName = safeDisplayName(input.displayName, existing.displayName);
+          user = existing;
+          return;
         }
-      } else {
         const suffix = randomBytes(2).toString('hex').toUpperCase();
         const userId = 'guest-' + randomUUID().replace(/-/g, '').slice(0, 24);
         const displayName = safeDisplayName(input.displayName, 'Guest ' + suffix);
-        const created = {
+        user = {
           id: userId,
           displayName,
           handle: '@' + userId.slice(-8).toLowerCase(),
@@ -859,9 +867,8 @@ export async function createDemoServer(options = {}) {
           deviceKeyHash,
           createdAt: new Date().toISOString()
         };
-        await store.update(database => { database.users.push(created); });
-        user = created;
-      }
+        database.users.push(user);
+      });
 
       sendJSON(response, 201, await createUserSession(user));
       return;

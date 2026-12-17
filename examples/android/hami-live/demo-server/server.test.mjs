@@ -240,6 +240,30 @@ test('guest sessions persist app identity in JSON without exposing device keys',
   assert.equal(afterLogout.response.status, 401);
 });
 
+test('concurrent guest bootstrap requests for one device converge on one app identity', async t => {
+  const f = await fixture(t);
+  const deviceKey = 'same-device-concurrent-bootstrap-123456';
+  const [first, second] = await Promise.all([
+    f.guest(deviceKey, 'First Tab'),
+    f.guest(deviceKey, 'Second Tab')
+  ]);
+  assert.equal(first.response.status, 201);
+  assert.equal(second.response.status, 201);
+  assert.equal(first.body.user.id, second.body.user.id);
+
+  const current = await f.api('/api/session', {}, first.body.sessionToken);
+  const secondCurrent = await f.api('/api/session', {}, second.body.sessionToken);
+  assert.equal(current.response.status, 200);
+  assert.equal(secondCurrent.response.status, 200);
+  assert.equal(current.body.user.id, secondCurrent.body.user.id);
+
+  const database = JSON.parse(await readFile(f.databasePath, 'utf8'));
+  const deviceKeyHash = createHash('sha256').update(deviceKey).digest('hex');
+  const matchingUsers = database.users.filter(user => user.deviceKeyHash === deviceKeyHash);
+  assert.equal(matchingUsers.length, 1);
+  assert.equal(matchingUsers[0].id, first.body.user.id);
+});
+
 test('app sessions survive backend restart while only token hashes are stored', async t => {
   const f = await fixture(t);
   const guest = await f.guest('restart-device-key-1234567890', 'Restart Guest');

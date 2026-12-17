@@ -1959,3 +1959,8 @@ Browser token expiry/refresh is PASS at same-host scope, with the synthetic-trig
 - **Race protection:** publisher authorization is rechecked inside the serialized database update after asynchronous room provisioning and token signing, so a token request that began before release cannot return a fresh publish grant after the release transition starts.
 - **Token lifetime:** app-issued Hami Media tokens now last 1 minute rather than 10 minutes. HamiClient's app-supplied tokenProvider refreshes before expiry/after 401. This limits residual reuse time for already-issued stateless HMAC tokens; it does not create instantaneous server-side token revocation.
 - **Regressions:** the co-host release test now asserts the authenticated `/publisher/leave` call and 30-second scoped leave token. A failure test verifies the seat is restored and publishing remains available if the SFU cannot confirm cleanup.
+## 2026-12-18 — Concurrent guest identity deduplication
+
+- **Bug found:** guest creation first looked up `deviceKeyHash` using a snapshot, then unconditionally appended a new user in the serialized write. Two simultaneous first-time guest requests using the same device key could both miss the snapshot and persist different guest user IDs for one device.
+- **Fix:** device-key lookup, display-name update, and guest insert now occur inside one serialized database transaction. Database validation also rejects malformed or duplicate guest device-key hashes.
+- **Regression:** `concurrent guest bootstrap requests for one device converge on one app identity` issues two concurrent guest requests with the same device key, checks both sessions resolve to the same user, and verifies exactly one persisted guest record.
