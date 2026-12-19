@@ -279,6 +279,112 @@ func TestAdaptiveDirectFanoutDoesNotMutateSharedPacket(t *testing.T) {
 	}
 }
 
+func TestRTCPDerivedRTTCalculationAndValidation(t *testing.T) {
+	baseTime := time.Date(2026, 12, 19, 8, 50, 0, 0, time.UTC)
+
+	// Zero RTT must be explicitly distinguished from unknown RTT.
+	lsrZero := compactNTP(baseTime)
+	zeroRTT, ok := computeRTCPRTT(baseTime, baseTime, lsrZero, 0, true)
+	if !ok || zeroRTT != 0 {
+		t.Fatalf("zero RTT = (%v, %t), want (0, true)", zeroRTT, ok)
+	}
+
+	// Unknown RTT when LSR == 0.
+	if rtt, ok := computeRTCPRTT(baseTime, baseTime, 0, 0, false); ok {
+		t.Fatalf("LSR=0 unexpectedly produced valid RTT %v", rtt)
+	}
+
+	// Normal 120ms RTT with DLSR = 30ms (total A - LSR = 150ms).
+	sentAt := baseTime
+	arrival := baseTime.Add(150 * time.Millisecond)
+	dlsr := uint32((30 * time.Millisecond * 65536) / time.Second)
+	rtt, ok := computeRTCPRTT(arrival, sentAt, compactNTP(sentAt), dlsr, true)
+	if !ok || rtt < 119*time.Millisecond || rtt > 121*time.Millisecond {
+		t.Fatalf("120ms RTT = (%v, %t), want ~120ms and true", rtt, ok)
+	}
+
+	// Unsigned 32-bit compact-NTP wraparound: LSR = 0xfffffff0, A = 0x00001000 (diff = 4112 ticks ~= 62.74ms).
+	lsrWrap := uint32(0xfffffff0)
+	aWrap := uint32(0x00001000)
+	wrappedRTT, ok := computeRTCPRTTFromCompact(aWrap, lsrWrap, 0)
+	if !ok || wrappedRTT < 62*time.Millisecond || wrappedRTT > 64*time.Millisecond {
+		t.Fatalf("wrapped RTT = (%v, %t), want ~62.7ms and true", wrappedRTT, ok)
+	}
+
+	// Invalid report where DLSR exceeds (A - LSR).
+	if badRTT, ok := computeRTCPRTT(arrival, sentAt, compactNTP(sentAt), dlsr*10, true); ok {
+		t.Fatalf("excessive DLSR unexpectedly produced RTT %v", badRTT)
+	}
+
+	// Stale SR (> 30s old) must be rejected.
+	if staleRTT, ok := computeRTCPRTT(baseTime.Add(45*time.Second), baseTime, compactNTP(baseTime), 0, true); ok {
+		t.Fatalf("stale SR unexpectedly produced RTT %v", staleRTT)
+	}
+}
+
+func TestAdaptiveReceiverReportHighRTTStepsDown(t *testing.T) {
+	api := webrtc.NewAPI()
+	router, err := newSFURouter(api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = router.close() }()
+
+	pc, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pc.Close() }()
+	localTrack, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
+		MimeType:  webrtc.MimeTypeH264,
+		ClockRate: 90000,
+	}, "video-0", "stream-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender, err := pc.AddTrack(localTrack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	senderSSRC := uint32(sender.GetParameters().Encodings[0].SSRC)
+
+	controller := newAdaptiveRenditionController("top")
+	initialEstimate := controller.estimateKbps()
+	sub := &sfuSubscription{
+		viewerID:   "viewer-rr-rtt",
+		sender:     sender,
+		adaptation: controller,
+		candidateSources: []*sfuPublishedTrack{
+			{key: sfuTrackKey{Layer: "base"}},
+			{key: sfuTrackKey{Layer: "middle"}},
+			{key: sfuTrackKey{Layer: "top"}},
+		},
+	}
+
+	now := time.Now()
+	srTime := now.Add(-300 * time.Millisecond)
+	sub.recordSenderReport(compactNTP(srTime), srTime)
+	dlsr := uint32((50 * time.Millisecond * 65536) / time.Second)
+	rr := &rtcp.ReceiverReport{
+		Reports: []rtcp.ReceptionReport{
+			{SSRC: senderSSRC, FractionLost: 0, LastSenderReport: compactNTP(srTime), Delay: dlsr},
+		},
+	}
+	for sample := 0; sample < 4; sample++ {
+		router.handleViewerRTCPPacket(sub, rr)
+	}
+
+	if !sub.rttKnown.Load() {
+		t.Fatal("expected subscription rttKnown to be true after valid ReceiverReport")
+	}
+	if gotRTT := sub.rttMs.Load(); gotRTT < 240 || gotRTT > 270 {
+		t.Fatalf("subscription rttMs = %d, want ~250ms", gotRTT)
+	}
+	if got := controller.estimateKbps(); got >= initialEstimate {
+		t.Fatalf("bandwidth estimate after 250ms RTT = %d kbps, want < %d kbps", got, initialEstimate)
+	}
+}
+
 // 6.6: keyframe-aligned switching, no gap > 1 GOP (2 s).
 func TestClusterCKeyframeAlignedSwitching(t *testing.T) {
 	now := time.Now()

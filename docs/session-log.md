@@ -1,5 +1,12 @@
 # Session log
 
+## 2026-12-19 — T04 RTCP-derived RTT (RFC 3550 A - LSR - DLSR) wired into adaptation
+
+- **Track and order:** T04 — Media correctness, loss recovery, quality, and adaptation (`5/11`; `T00` maintenance gate `1/11`).
+- **Scope item:** RTCP-derived subscriber RTT measurement and bandwidth adaptation (`adaptation.go`, `main.go` `sfuSubscription.observeReceiverReport`).
+- **Existing owners:** `adaptation.go` (`compactNTP`, `computeRTCPRTTFromCompact`, `computeRTCPRTT`, `observeLossReportWithRTT`, `bandwidthEstimator.update`), `main.go` (`sfuSubscription.recordSenderReport`, `lookupSenderReport`, `observeReceiverReport`, `rttKnown`, `rttMs`), `cluster_c_section6_test.go`.
+- **Implementation & fail-before/pass-after:** Added compact 32-bit NTP (`1/65536 s`) RTT calculation $RTT = A - LSR - DLSR$ with unsigned 32-bit wraparound handling, `LSR == 0` unknown-RTT vs `0 ms` RTT distinction, Sender Report freshness validation (`sfuRTCPMaxSenderReportAge = 30s`), invalid `DLSR > A - LSR` rejection, and `10s` plausibility cap. Wired into `sfuSubscription.observeReceiverReport` and `adaptiveRenditionController.observeLossReportWithRTT`. `TestRTCPDerivedRTTCalculationAndValidation`, `TestAdaptiveReceiverReportHighRTTStepsDown`, and `TestClusterC*` passed (`1.095s`), `-race` passed (`1.675s`), and `go vet ./...` passed.
+
 ## 2026-12-19 — T04 shared-packet isolation fix for adaptive direct fan-out
 
 - **Track and order:** T04 — Media correctness, loss recovery, quality, and adaptation (`5/11`; `T00` maintenance gate `1/11`).

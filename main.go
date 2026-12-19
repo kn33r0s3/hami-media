@@ -5956,6 +5956,9 @@ type sfuSubscription struct {
 	writeRTPOverride      func(*rtp.Packet) error
 	rembReceived          atomic.Uint64
 	bandwidthEstimateKbps atomic.Int64
+	rttKnown              atomic.Bool
+	rttMs                 atomic.Int64
+	srSentAtByLSR         map[uint32]time.Time
 	ridSwitches           atomic.Uint64
 	rtpQueueEnqueued      atomic.Uint64
 	rtpQueueDequeued      atomic.Uint64
@@ -12077,6 +12080,35 @@ func (s *sfuSubscription) observeREMB(remb *rtcp.ReceiverEstimatedMaximumBitrate
 	s.bandwidthEstimateKbps.Store(int64(estimate))
 }
 
+// recordSenderReport records an outgoing RTCP Sender Report compact NTP
+// timestamp so matching ReceiverReports can be validated for freshness.
+func (s *sfuSubscription) recordSenderReport(lsr uint32, sentAt time.Time) {
+	if lsr == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.srSentAtByLSR == nil {
+		s.srSentAtByLSR = make(map[uint32]time.Time, 8)
+	}
+	for recordedLSR, recordedAt := range s.srSentAtByLSR {
+		if sentAt.Sub(recordedAt) > sfuRTCPMaxSenderReportAge {
+			delete(s.srSentAtByLSR, recordedLSR)
+		}
+	}
+	s.srSentAtByLSR[lsr] = sentAt
+}
+
+func (s *sfuSubscription) lookupSenderReport(lsr uint32) (sentAt time.Time, tracked bool, found bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.srSentAtByLSR) == 0 {
+		return time.Time{}, false, false
+	}
+	sentAt, found = s.srSentAtByLSR[lsr]
+	return sentAt, true, found
+}
+
 func (s *sfuSubscription) observeReceiverReport(rr *rtcp.ReceiverReport) {
 	if rr == nil || len(rr.Reports) == 0 {
 		return
@@ -12085,12 +12117,28 @@ func (s *sfuSubscription) observeReceiverReport(rr *rtcp.ReceiverReport) {
 	if !ok {
 		return
 	}
+	now := time.Now()
 	for _, report := range rr.Reports {
 		if report.SSRC != senderSSRC {
 			continue
 		}
+		var (
+			rttValueMs int
+			rttValid   bool
+		)
+		if report.LastSenderReport != 0 {
+			sentAt, tracked, found := s.lookupSenderReport(report.LastSenderReport)
+			if !tracked || found {
+				if rtt, ok := computeRTCPRTT(now, sentAt, report.LastSenderReport, report.Delay, tracked && found); ok {
+					rttValueMs = int(rtt / time.Millisecond)
+					rttValid = true
+					s.rttMs.Store(int64(rttValueMs))
+					s.rttKnown.Store(true)
+				}
+			}
+		}
 		lossFraction := float64(report.FractionLost) / 255.0
-		estimate, _, accepted := adaptation.observeLossReport(lossFraction, time.Now(), availableRIDs)
+		estimate, _, accepted := adaptation.observeLossReportWithRTT(lossFraction, rttValueMs, rttValid, now, availableRIDs)
 		if accepted {
 			s.bandwidthEstimateKbps.Store(int64(estimate))
 		}

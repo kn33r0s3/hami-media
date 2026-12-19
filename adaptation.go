@@ -240,8 +240,53 @@ func (e *bandwidthEstimator) estimate() int {
 	return e.estimateKbps
 }
 
-const sfuAdaptiveFeedbackMaxAge = 3 * time.Second
-const sfuAdaptiveMinimumSamples = 2
+const (
+	sfuAdaptiveFeedbackMaxAge = 3 * time.Second
+	sfuAdaptiveMinimumSamples = 2
+	sfuRTCPMaxSenderReportAge = 30 * time.Second
+	sfuRTCPMaxPlausibleRTT    = 10 * time.Second
+	ntpUnixEpochOffsetSeconds = uint64(2208988800)
+)
+
+// compactNTP converts a wall-clock timestamp into RFC 3550 32-bit compact NTP
+// format (units of 1/65536 seconds).
+func compactNTP(t time.Time) uint32 {
+	sec := uint64(t.Unix()) + ntpUnixEpochOffsetSeconds
+	frac := (uint64(t.Nanosecond()) << 32) / 1_000_000_000
+	return uint32(((sec & 0xffff) << 16) | ((frac >> 16) & 0xffff))
+}
+
+// computeRTCPRTTFromCompact computes RTT = A - LSR - DLSR in compact NTP
+// units (1/65536 s) with unsigned 32-bit wraparound and plausibility checks.
+func computeRTCPRTTFromCompact(arrivalCompact, lsr, dlsr uint32) (time.Duration, bool) {
+	if lsr == 0 {
+		return 0, false
+	}
+	elapsed := arrivalCompact - lsr
+	if elapsed < dlsr {
+		return 0, false
+	}
+	rttCompact := elapsed - dlsr
+	rtt := (time.Duration(rttCompact) * time.Second) / 65536
+	if rtt > sfuRTCPMaxPlausibleRTT {
+		return 0, false
+	}
+	return rtt, true
+}
+
+// computeRTCPRTT computes RTCP-derived RTT with Sender Report freshness checks.
+// When hasSRTime is true, sentAt must be within sfuRTCPMaxSenderReportAge.
+func computeRTCPRTT(arrival, sentAt time.Time, lsr, dlsr uint32, hasSRTime bool) (time.Duration, bool) {
+	if lsr == 0 {
+		return 0, false
+	}
+	if hasSRTime {
+		if arrival.Before(sentAt) || arrival.Sub(sentAt) > sfuRTCPMaxSenderReportAge {
+			return 0, false
+		}
+	}
+	return computeRTCPRTTFromCompact(compactNTP(arrival), lsr, dlsr)
+}
 
 type adaptiveRenditionController struct {
 	mu             sync.Mutex
@@ -293,12 +338,29 @@ func (c *adaptiveRenditionController) observeLossReport(
 	now time.Time,
 	availableRIDs []string,
 ) (int, string, bool) {
+	return c.observeLossReportWithRTT(lossFraction, 0, false, now, availableRIDs)
+}
+
+// observeLossReportWithRTT feeds an RTCP ReceiverReport fraction-lost sample
+// and an optional RTCP-derived RTT (distinguishing unknown RTT from 0 ms) into
+// the adaptive controller.
+func (c *adaptiveRenditionController) observeLossReportWithRTT(
+	lossFraction float64,
+	rttMs int,
+	rttKnown bool,
+	now time.Time,
+	availableRIDs []string,
+) (int, string, bool) {
 	if lossFraction < 0 {
 		lossFraction = 0
 	} else if lossFraction > 1 {
 		lossFraction = 1
 	}
-	estimate := c.estimator.update(c.estimator.estimate(), lossFraction, 0)
+	effectiveRTT := 0
+	if rttKnown && rttMs >= 0 {
+		effectiveRTT = rttMs
+	}
+	estimate := c.estimator.update(c.estimator.estimate(), lossFraction, effectiveRTT)
 	return c.recordBandwidthEstimate(estimate, now, availableRIDs)
 }
 
