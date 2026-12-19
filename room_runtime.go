@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 var errSFURoomNotFound = errors.New("SFU room does not exist")
@@ -407,6 +409,109 @@ func (server *m7hRemoteSFUServer) metricsHandler() http.Handler {
 	})
 }
 
+const sfuReceiverFeedbackFreshnessWindow = 30 * time.Second
+
+// sfuReceiverFeedbackMetrics contains only anonymized subscription-level
+// snapshots. The raw samples are private to the stats snapshot and are never
+// serialized or persisted.
+type sfuReceiverFeedbackMetrics struct {
+	EligibleSubscriptions              int      `json:"eligible_subscriptions"`
+	ReceiverReportFreshSubscriptions   int      `json:"receiver_report_fresh_subscriptions"`
+	ReceiverRTTFreshSubscriptions      int      `json:"receiver_rtt_fresh_subscriptions"`
+	ReceiverFeedbackFreshnessWindowMS  int      `json:"receiver_feedback_freshness_window_ms"`
+	ReceiverRTTP50MS                   *float64 `json:"receiver_rtt_p50_ms,omitempty"`
+	ReceiverRTTP95MS                   *float64 `json:"receiver_rtt_p95_ms,omitempty"`
+	ReceiverLossP50Fraction            *float64 `json:"receiver_loss_p50_fraction,omitempty"`
+	ReceiverLossP95Fraction            *float64 `json:"receiver_loss_p95_fraction,omitempty"`
+	ReceiverLossMaxFraction            *float64 `json:"receiver_loss_max_fraction,omitempty"`
+	rttSamplesMS                       []float64 `json:"-"`
+	lossSamples                        []float64 `json:"-"`
+}
+
+func (metrics *sfuReceiverFeedbackMetrics) add(other sfuReceiverFeedbackMetrics) {
+	metrics.EligibleSubscriptions += other.EligibleSubscriptions
+	metrics.ReceiverReportFreshSubscriptions += other.ReceiverReportFreshSubscriptions
+	metrics.ReceiverRTTFreshSubscriptions += other.ReceiverRTTFreshSubscriptions
+	if other.ReceiverFeedbackFreshnessWindowMS > metrics.ReceiverFeedbackFreshnessWindowMS {
+		metrics.ReceiverFeedbackFreshnessWindowMS = other.ReceiverFeedbackFreshnessWindowMS
+	}
+	metrics.rttSamplesMS = append(metrics.rttSamplesMS, other.rttSamplesMS...)
+	metrics.lossSamples = append(metrics.lossSamples, other.lossSamples...)
+}
+
+func (metrics *sfuReceiverFeedbackMetrics) finish() {
+	metrics.ReceiverRTTP50MS = nearestRankPercentile(metrics.rttSamplesMS, 50)
+	metrics.ReceiverRTTP95MS = nearestRankPercentile(metrics.rttSamplesMS, 95)
+	metrics.ReceiverLossP50Fraction = nearestRankPercentile(metrics.lossSamples, 50)
+	metrics.ReceiverLossP95Fraction = nearestRankPercentile(metrics.lossSamples, 95)
+	if len(metrics.lossSamples) > 0 {
+		ordered := append([]float64(nil), metrics.lossSamples...)
+		sort.Float64s(ordered)
+		maximum := ordered[len(ordered)-1]
+		metrics.ReceiverLossMaxFraction = &maximum
+	}
+}
+
+func nearestRankPercentile(samples []float64, percentile int) *float64 {
+	if len(samples) == 0 || percentile < 1 || percentile > 100 {
+		return nil
+	}
+	ordered := append([]float64(nil), samples...)
+	sort.Float64s(ordered)
+	rank := (len(ordered)*percentile + 99) / 100
+	if rank < 1 {
+		rank = 1
+	}
+	value := ordered[rank-1]
+	return &value
+}
+
+// receiverFeedbackStats runs only from the stats path, outside RTP forwarding.
+// The denominator is adaptive subscriptions; regular non-adaptive subscriptions
+// are intentionally not counted as eligible for this controller-feedback metric.
+func (router *sfuRouter) receiverFeedbackStats(now time.Time) sfuReceiverFeedbackMetrics {
+	metrics := sfuReceiverFeedbackMetrics{
+		ReceiverFeedbackFreshnessWindowMS: int(sfuReceiverFeedbackFreshnessWindow / time.Millisecond),
+		rttSamplesMS: []float64{},
+		lossSamples:  []float64{},
+	}
+	if router == nil {
+		return metrics
+	}
+	router.mu.RLock()
+	for _, viewer := range router.viewers {
+		if viewer == nil {
+			continue
+		}
+		for _, subscription := range viewer.subscriptions {
+			if subscription == nil || subscription.adaptation == nil {
+				continue
+			}
+			metrics.EligibleSubscriptions++
+			reportAt := subscription.receiverReportAtUnixNano.Load()
+			if reportAt > 0 {
+				age := now.Sub(time.Unix(0, reportAt))
+				if age >= 0 && age <= sfuReceiverFeedbackFreshnessWindow {
+					metrics.ReceiverReportFreshSubscriptions++
+					metrics.lossSamples = append(metrics.lossSamples,
+						float64(subscription.receiverReportFractionLost.Load())/255.0)
+				}
+			}
+			rttAt := subscription.rttObservedAtUnixNano.Load()
+			if subscription.rttKnown.Load() && rttAt > 0 {
+				age := now.Sub(time.Unix(0, rttAt))
+				if age >= 0 && age <= sfuReceiverFeedbackFreshnessWindow {
+					metrics.ReceiverRTTFreshSubscriptions++
+					metrics.rttSamplesMS = append(metrics.rttSamplesMS, float64(subscription.rttMs.Load()))
+				}
+			}
+		}
+	}
+	router.mu.RUnlock()
+	metrics.finish()
+	return metrics
+}
+
 type sfuForwardingMetrics struct {
 	RTPIngressPackets        uint64  `json:"rtp_ingress_packets"`
 	RTPIngressPayloadBytes   uint64  `json:"rtp_ingress_payload_bytes"`
@@ -502,6 +607,7 @@ type sfuServerStats struct {
 	Subscriptions int            `json:"subscriptions"`
 	Rooms         []sfuRoomStats `json:"rooms"`
 	sfuForwardingMetrics
+	ReceiverFeedback *sfuReceiverFeedbackMetrics `json:"receiver_feedback,omitempty"`
 	ProcessCPUSeconds float64 `json:"process_cpu_seconds"`
 	ProcessCPUError   string  `json:"process_cpu_error,omitempty"`
 	ProcessHeapAlloc  uint64  `json:"process_heap_alloc_bytes"`
@@ -529,6 +635,8 @@ func (server *m7hRemoteSFUServer) statsSnapshot() sfuServerStats {
 		if server.router != nil {
 			result.Tracks, _, result.Subscriptions, _ = server.router.counts()
 			result.sfuForwardingMetrics = server.router.forwardingStats()
+			feedback := server.router.receiverFeedbackStats(time.Now())
+			result.ReceiverFeedback = &feedback
 		}
 		result.Rooms = []sfuRoomStats{{
 			RoomID: server.roomID, Publishers: result.Publishers,
@@ -540,6 +648,9 @@ func (server *m7hRemoteSFUServer) statsSnapshot() sfuServerStats {
 
 	names := root.rooms.listRooms()
 	result.RoomCount = len(names)
+	var receiverFeedback sfuReceiverFeedbackMetrics
+	feedbackObserved := false
+	snapshotAt := time.Now()
 	for _, name := range names {
 		room, ok := root.rooms.getRoom(name)
 		if !ok {
@@ -559,6 +670,9 @@ func (server *m7hRemoteSFUServer) statsSnapshot() sfuServerStats {
 		runtime.mu.RUnlock()
 		roomStats.Tracks, _, roomStats.Subscriptions, _ = runtime.router.counts()
 		roomStats.sfuForwardingMetrics = runtime.router.forwardingStats()
+		roomFeedback := runtime.router.receiverFeedbackStats(snapshotAt)
+		receiverFeedback.add(roomFeedback)
+		feedbackObserved = true
 		release()
 		result.Publishers += roomStats.Publishers
 		result.Subscribers += roomStats.Subscribers
@@ -568,6 +682,10 @@ func (server *m7hRemoteSFUServer) statsSnapshot() sfuServerStats {
 		result.Rooms = append(result.Rooms, roomStats)
 	}
 	result.sfuForwardingMetrics.finish()
+	if feedbackObserved {
+		receiverFeedback.finish()
+		result.ReceiverFeedback = &receiverFeedback
+	}
 	return result
 }
 

@@ -377,6 +377,12 @@ func TestAdaptiveReceiverReportHighRTTStepsDown(t *testing.T) {
 	if !sub.rttKnown.Load() {
 		t.Fatal("expected subscription rttKnown to be true after valid ReceiverReport")
 	}
+	if sub.rttObservedAtUnixNano.Load() == 0 || sub.receiverReportAtUnixNano.Load() == 0 {
+		t.Fatal("valid ReceiverReport did not populate feedback freshness timestamps")
+	}
+	if gotLoss := sub.receiverReportFractionLost.Load(); gotLoss != 0 {
+		t.Fatalf("stored ReceiverReport fraction lost = %d, want 0", gotLoss)
+	}
 	if gotRTT := sub.rttMs.Load(); gotRTT < 240 || gotRTT > 270 {
 		t.Fatalf("subscription rttMs = %d, want ~250ms", gotRTT)
 	}

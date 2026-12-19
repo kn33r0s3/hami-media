@@ -91,6 +91,7 @@ This crosswalk is the quickest way to locate the owning source for a runtime beh
 | Fault injection and impairment | `faultinject.go`, `impairment.go` | `main.go` proof configuration |
 | Hami Core learning/ledger | `internal/hamicore/core.go`, `discovery.go` | `architecture.go`, `delivery.go`, `operator.go`, platform readers |
 | Hami Core delivery intelligence | `internal/hamicore/core.go` (`Run` dispatch), `delivery_intelligence.go` | hash-verified `core.go` ledger reader; `delivery.go` observation schema; `discovery.go` REAL/TEST/MOCK/HYPOTHESIS classes; `delivery_intelligence_test.go`; `docs/hami-core-v0.md` |
+| Receiver-feedback evidence bridge | `main.go` (`sfuSubscription.observeReceiverReport`), `room_runtime.go` (`receiverFeedbackStats`), `serve.go` (authenticated stats redaction), `internal/hamicore/core.go` and `delivery.go` | RTCP-derived RTT/fraction-lost freshness; 30-second adaptive-subscription aggregate; hash-chained Core ledger and delivery-intelligence percentiles; no viewer identifiers |
 | Hami Core managed SFU trials | `internal/hamicore/operator.go` | root executable HTTP/Pion endpoints; `core.go` ledger |
 | Direct media experiment | `internal/hamicore/directmedia.go`, `directmedia_worker.go` | `core.go`, OS readers; intentionally separate from SFU |
 | Direct browser-to-browser WebRTC | `peer_signal.go`, `sdk/web/hami-direct.js` | `serve.go`, `sdk/web/hami.js` |

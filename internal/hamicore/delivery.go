@@ -99,6 +99,15 @@ type coreDeliveryDeltas struct {
 	PacketLoss                        coreDeliveryMetric       `json:"packet_loss_packets"`
 	Retransmissions                   coreDeliveryMetric       `json:"retransmission_packets"`
 	PerTrackForwarding                coreDeliveryMetric       `json:"per_track_forwarding"`
+	ReceiverFeedbackEligibleSubscriptionCount coreDeliveryMetric `json:"receiver_feedback_eligible_subscription_count"`
+	ReceiverReportFreshSubscriptionCount coreDeliveryMetric `json:"receiver_report_fresh_subscription_count"`
+	ReceiverRTTFreshSubscriptionCount coreDeliveryMetric `json:"receiver_rtt_fresh_subscription_count"`
+	ReceiverReportCoverageFraction coreDeliveryMetric `json:"receiver_report_coverage_fraction"`
+	ReceiverRTTP50MS coreDeliveryMetric `json:"receiver_rtt_p50_ms"`
+	ReceiverRTTP95MS coreDeliveryMetric `json:"receiver_rtt_p95_ms"`
+	ReceiverLossP50Fraction coreDeliveryMetric `json:"receiver_loss_p50_fraction"`
+	ReceiverLossP95Fraction coreDeliveryMetric `json:"receiver_loss_p95_fraction"`
+	ReceiverLossMaxFraction coreDeliveryMetric `json:"receiver_loss_max_fraction"`
 	Rooms                             []coreDeliveryRoomDelta  `json:"rooms"`
 }
 
@@ -199,10 +208,11 @@ func buildCoreDeliveryObservation(
 		Endpoint:      sfu.Endpoint,
 		SFU:           sfu,
 		MetricAvailability: map[string]string{
-			"packet_loss":          "unavailable_stats_api_does_not_expose_loss",
+			"packet_loss":          "unavailable_packet_loss_counts_not_exposed_by_stats_api",
 			"retransmissions":      "unavailable_stats_api_does_not_expose_retransmissions",
 			"per_track_forwarding": "unavailable_stats_api_exposes_room_aggregates_not_track_counters",
 			"server_rss":           "unavailable_stats_api_exposes_heap_alloc_not_rss",
+			"receiver_feedback_scope": "unavailable_stats_response_omitted_receiver_feedback",
 		},
 		Entities: []coreEntity{
 			{ID: "hami-sfu", Kind: "media_server", Status: "observed", Attributes: map[string]string{"metrics_source": "authenticated_loopback_stats"}},
@@ -221,6 +231,14 @@ func buildCoreDeliveryObservation(
 		"subscriber_count":            {"subscribers"},
 		"process_heap_alloc_bytes":    {"process_heap_alloc_bytes"},
 		"process_cpu_seconds":         {"process_cpu_seconds"},
+		"receiver_feedback_eligible_subscriptions": {"receiver_feedback:eligible_subscriptions", "receiver_feedback:receiver_feedback_freshness_window_ms"},
+		"receiver_report_fresh_subscriptions":      {"receiver_feedback:receiver_report_fresh_subscriptions", "receiver_feedback:receiver_feedback_freshness_window_ms"},
+		"receiver_rtt_fresh_subscriptions":         {"receiver_feedback:receiver_rtt_fresh_subscriptions", "receiver_feedback:receiver_feedback_freshness_window_ms"},
+		"receiver_rtt_p50_ms":                      {"receiver_feedback:receiver_rtt_p50_ms", "receiver_feedback:receiver_feedback_freshness_window_ms"},
+		"receiver_rtt_p95_ms":                      {"receiver_feedback:receiver_rtt_p95_ms", "receiver_feedback:receiver_feedback_freshness_window_ms"},
+		"receiver_loss_p50_fraction":               {"receiver_feedback:receiver_loss_p50_fraction", "receiver_feedback:receiver_feedback_freshness_window_ms"},
+		"receiver_loss_p95_fraction":               {"receiver_feedback:receiver_loss_p95_fraction", "receiver_feedback:receiver_feedback_freshness_window_ms"},
+		"receiver_loss_max_fraction":               {"receiver_feedback:receiver_loss_max_fraction", "receiver_feedback:receiver_feedback_freshness_window_ms"},
 	} {
 		status := "available_from_authenticated_hami_stats"
 		for _, field := range fieldNames {
@@ -236,6 +254,9 @@ func buildCoreDeliveryObservation(
 		observation.MetricAvailability["rtp_payload_bytes"] = "available_from_authenticated_hami_stats"
 	} else {
 		observation.MetricAvailability["rtp_payload_bytes"] = "unavailable_one_or_more_payload_counters_missing"
+	}
+	if available["receiver_feedback:receiver_feedback_freshness_window_ms"] && sfu.ReceiverFeedback != nil && sfu.ReceiverFeedback.ReceiverFeedbackFreshnessWindowMS > 0 {
+		observation.MetricAvailability["receiver_feedback_scope"] = "available_anonymized_adaptive_subscription_level_latest_values"
 	}
 	if len(host.NetworkInterfaces) == 0 {
 		observation.MetricAvailability["per_interface_network"] = "unavailable_platform_reader_or_no_non_loopback_interfaces"
@@ -419,7 +440,49 @@ func buildCoreDeliveryDeltas(
 		PacketLoss:                        unavailableMetric("packets", "stats API does not expose packet loss"),
 		Retransmissions:                   unavailableMetric("packets", "stats API does not expose retransmissions"),
 		PerTrackForwarding:                unavailableMetric("status", "stats API exposes forwarding aggregates per room, not per track"),
+		ReceiverFeedbackEligibleSubscriptionCount: unavailableMetric("subscriptions", "receiver feedback object or eligibility count unavailable"),
+		ReceiverReportFreshSubscriptionCount: unavailableMetric("subscriptions", "receiver feedback object or report count unavailable"),
+		ReceiverRTTFreshSubscriptionCount: unavailableMetric("subscriptions", "receiver feedback object or RTT count unavailable"),
+		ReceiverReportCoverageFraction: unavailableMetric("fraction", "requires authenticated feedback counts and positive eligible-subscription denominator"),
+		ReceiverRTTP50MS: unavailableMetric("milliseconds", "no fresh valid RTT samples"),
+		ReceiverRTTP95MS: unavailableMetric("milliseconds", "no fresh valid RTT samples"),
+		ReceiverLossP50Fraction: unavailableMetric("fraction", "no fresh RTCP fraction-lost samples"),
+		ReceiverLossP95Fraction: unavailableMetric("fraction", "no fresh RTCP fraction-lost samples"),
+		ReceiverLossMaxFraction: unavailableMetric("fraction", "no fresh RTCP fraction-lost samples"),
 		Rooms:                             []coreDeliveryRoomDelta{},
+	}
+	if feedback := sfu.ReceiverFeedback; feedback != nil &&
+		available["receiver_feedback:receiver_feedback_freshness_window_ms"] &&
+		feedback.ReceiverFeedbackFreshnessWindowMS > 0 {
+		if available["receiver_feedback:eligible_subscriptions"] {
+			result.ReceiverFeedbackEligibleSubscriptionCount = metric(float64(feedback.EligibleSubscriptions), "subscriptions")
+		}
+		if available["receiver_feedback:receiver_report_fresh_subscriptions"] {
+			result.ReceiverReportFreshSubscriptionCount = metric(float64(feedback.ReceiverReportFreshSubscriptions), "subscriptions")
+			if feedback.EligibleSubscriptions > 0 {
+				result.ReceiverReportCoverageFraction = metric(float64(feedback.ReceiverReportFreshSubscriptions)/float64(feedback.EligibleSubscriptions), "fraction")
+			} else {
+				result.ReceiverReportCoverageFraction = unavailableMetric("fraction", "there are no eligible adaptive subscriptions")
+			}
+		}
+		if available["receiver_feedback:receiver_rtt_fresh_subscriptions"] {
+			result.ReceiverRTTFreshSubscriptionCount = metric(float64(feedback.ReceiverRTTFreshSubscriptions), "subscriptions")
+		}
+		if available["receiver_feedback:receiver_rtt_p50_ms"] && feedback.ReceiverRTTP50MS != nil {
+			result.ReceiverRTTP50MS = metric(*feedback.ReceiverRTTP50MS, "milliseconds")
+		}
+		if available["receiver_feedback:receiver_rtt_p95_ms"] && feedback.ReceiverRTTP95MS != nil {
+			result.ReceiverRTTP95MS = metric(*feedback.ReceiverRTTP95MS, "milliseconds")
+		}
+		if available["receiver_feedback:receiver_loss_p50_fraction"] && feedback.ReceiverLossP50Fraction != nil {
+			result.ReceiverLossP50Fraction = metric(*feedback.ReceiverLossP50Fraction, "fraction")
+		}
+		if available["receiver_feedback:receiver_loss_p95_fraction"] && feedback.ReceiverLossP95Fraction != nil {
+			result.ReceiverLossP95Fraction = metric(*feedback.ReceiverLossP95Fraction, "fraction")
+		}
+		if available["receiver_feedback:receiver_loss_max_fraction"] && feedback.ReceiverLossMaxFraction != nil {
+			result.ReceiverLossMaxFraction = metric(*feedback.ReceiverLossMaxFraction, "fraction")
+		}
 	}
 	if previous == nil {
 		return result

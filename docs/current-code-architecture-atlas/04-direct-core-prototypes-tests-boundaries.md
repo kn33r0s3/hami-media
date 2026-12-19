@@ -179,3 +179,21 @@ These are not optional footnotes. They determine which arrows are real and which
 - No proven P2P/direct media win in the SFU CPU benchmark.
 - No proven ≥2× matched LiveKit OSS CPU-per-packet advantage established by architecture alone.
 
+
+
+### Receiver-feedback evidence bridge (19 December 2026)
+
+The T04 serving path stores the latest matching RTCP ReceiverReport
+fraction-lost value and valid RTCP-derived RTT with freshness timestamps in
+subscription atomics. `room_runtime.go` samples those atomics only on the
+stats path, aggregates eligible adaptive subscriptions over a 30-second
+window, and calculates nearest-rank percentiles across the combined room
+sample set. `serve.go` removes the nested feedback object from unauthenticated
+`/stats`; `internal/hamicore/core.go` validates the nested contract;
+`delivery.go` records availability and first-sample gauges; and
+`delivery_intelligence.go` summarizes those gauges.
+
+No viewer identifiers, SSRCs, packet sequences, or raw per-viewer records
+are exported. A sample is an adaptive subscription (usually a viewer-to-track
+relation), not a unique viewer. These metrics do not yet represent unique
+viewer goodput, decoded quality, or playout delay.

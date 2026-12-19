@@ -187,6 +187,18 @@ type coreSFURoomObservation struct {
 	RTPQueueWaitMeanNS       float64 `json:"rtp_queue_wait_mean_ns"`
 }
 
+type coreSFUReceiverFeedbackObservation struct {
+	EligibleSubscriptions              int      `json:"eligible_subscriptions"`
+	ReceiverReportFreshSubscriptions   int      `json:"receiver_report_fresh_subscriptions"`
+	ReceiverRTTFreshSubscriptions      int      `json:"receiver_rtt_fresh_subscriptions"`
+	ReceiverFeedbackFreshnessWindowMS  int      `json:"receiver_feedback_freshness_window_ms"`
+	ReceiverRTTP50MS                   *float64 `json:"receiver_rtt_p50_ms,omitempty"`
+	ReceiverRTTP95MS                   *float64 `json:"receiver_rtt_p95_ms,omitempty"`
+	ReceiverLossP50Fraction            *float64 `json:"receiver_loss_p50_fraction,omitempty"`
+	ReceiverLossP95Fraction            *float64 `json:"receiver_loss_p95_fraction,omitempty"`
+	ReceiverLossMaxFraction            *float64 `json:"receiver_loss_max_fraction,omitempty"`
+}
+
 type coreSFUObservation struct {
 	ObservedAt               time.Time                `json:"observed_at_utc"`
 	Endpoint                 string                   `json:"endpoint"`
@@ -209,6 +221,7 @@ type coreSFUObservation struct {
 	ProcessCPUError          string                   `json:"process_cpu_error,omitempty"`
 	ProcessHeapAlloc         uint64                   `json:"process_heap_alloc_bytes"`
 	ProcessGoroutines        int                      `json:"process_goroutines"`
+	ReceiverFeedback         *coreSFUReceiverFeedbackObservation `json:"receiver_feedback,omitempty"`
 	Rooms                    []coreSFURoomObservation `json:"rooms"`
 }
 
@@ -700,6 +713,33 @@ func observeCoreSFUWithAvailability(ctx context.Context, endpoint, adminKey stri
 		math.IsNaN(stats.RTPQueueWaitMeanNS) || math.IsInf(stats.RTPQueueWaitMeanNS, 0) || stats.RTPQueueWaitMeanNS < 0 {
 		return coreSFUObservation{}, nil, errors.New("stats response contained an invalid measurement")
 	}
+	if feedback := stats.ReceiverFeedback; feedback != nil {
+		if feedback.EligibleSubscriptions < 0 ||
+			feedback.ReceiverReportFreshSubscriptions < 0 ||
+			feedback.ReceiverRTTFreshSubscriptions < 0 ||
+			feedback.ReceiverFeedbackFreshnessWindowMS <= 0 ||
+			feedback.EligibleSubscriptions > stats.Subscriptions ||
+			feedback.ReceiverReportFreshSubscriptions > feedback.EligibleSubscriptions ||
+			feedback.ReceiverRTTFreshSubscriptions > feedback.ReceiverReportFreshSubscriptions {
+			return coreSFUObservation{}, nil, errors.New("stats response contained invalid receiver-feedback counts")
+		}
+		for _, value := range []*float64{
+			feedback.ReceiverRTTP50MS, feedback.ReceiverRTTP95MS,
+			feedback.ReceiverLossP50Fraction, feedback.ReceiverLossP95Fraction, feedback.ReceiverLossMaxFraction,
+		} {
+			if value != nil && (!finite(*value) || *value < 0) {
+				return coreSFUObservation{}, nil, errors.New("stats response contained an invalid receiver-feedback percentile")
+			}
+		}
+		if (feedback.ReceiverRTTP50MS != nil && feedback.ReceiverRTTP95MS != nil && *feedback.ReceiverRTTP50MS > *feedback.ReceiverRTTP95MS) ||
+			(feedback.ReceiverLossP50Fraction != nil && feedback.ReceiverLossP95Fraction != nil && *feedback.ReceiverLossP50Fraction > *feedback.ReceiverLossP95Fraction) ||
+			(feedback.ReceiverLossP95Fraction != nil && feedback.ReceiverLossMaxFraction != nil && *feedback.ReceiverLossP95Fraction > *feedback.ReceiverLossMaxFraction) ||
+			(feedback.ReceiverLossP50Fraction != nil && *feedback.ReceiverLossP50Fraction > 1) ||
+			(feedback.ReceiverLossP95Fraction != nil && *feedback.ReceiverLossP95Fraction > 1) ||
+			(feedback.ReceiverLossMaxFraction != nil && *feedback.ReceiverLossMaxFraction > 1) {
+			return coreSFUObservation{}, nil, errors.New("stats response contained unordered or out-of-range receiver-feedback percentiles")
+		}
+	}
 	seenRooms := make(map[string]bool, len(stats.Rooms))
 	for _, room := range stats.Rooms {
 		if room.RoomID == "" || seenRooms[room.RoomID] {
@@ -722,6 +762,14 @@ func observeCoreSFUWithAvailability(ctx context.Context, endpoint, adminKey stri
 	available := make(map[string]bool, len(fields))
 	for name := range fields {
 		available[name] = true
+	}
+	if rawFeedback, ok := fields["receiver_feedback"]; ok && string(rawFeedback) != "null" {
+		var feedbackFields map[string]json.RawMessage
+		if err := json.Unmarshal(rawFeedback, &feedbackFields); err == nil {
+			for name := range feedbackFields {
+				available["receiver_feedback:"+name] = true
+			}
+		}
 	}
 	if roomsRaw, ok := fields["rooms"]; ok {
 		var rawRooms []json.RawMessage

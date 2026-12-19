@@ -144,11 +144,15 @@ intervals. These are descriptive summaries, not confidence intervals,
 capacity guarantees, or forecasts. A repeat-count gate is reported separately
 and does not turn the measurements into a statistical guarantee.
 
-The serving path now also consumes RTCP ReceiverReport loss feedback for
-rendition step-down in the T04 media-control path. That control signal is not
-yet exported as time-aligned per-subscriber evidence in the aggregate stats
-ledger, so this Core report does not claim to measure the effectiveness of
-individual viewer adaptation.
+The serving path consumes RTCP ReceiverReport loss feedback and RTCP-derived
+RTT in the T04 media-control path. The authenticated `/stats` response now
+exports anonymized adaptive-subscription counts, freshness coverage, and
+nearest-rank RTT/loss percentiles over a 30-second window. A subscription is
+usually a viewer-to-track relation, not a unique viewer; multi-track viewers
+can contribute multiple samples. These latest fresh feedback snapshots help
+Core measure whether the controller is receiving network feedback. They do
+not prove that an adaptation improved decoded quality, goodput, or playout
+continuity.
 
 Four research models remain explicitly blocked until their required signals
 exist: per-viewer sustainable bandwidth, marginal media value per bit,
@@ -159,3 +163,16 @@ those models honestly.
 
 This is a T10 research aid only. It does not close T02-T09, change an SFU
 default, alter the RTP hot path, or establish a production recommendation.
+
+
+### Receiver-feedback metrics
+
+Delivery Intelligence v1 reports eligible adaptive-subscription count,
+fresh ReceiverReport coverage, fresh RTT sample count, RTT p50/p95, and
+RTCP fraction-lost p50/p95/max. Percentiles are calculated over the combined
+subscription-level samples from active rooms, using nearest rank. The
+freshness window is 30 seconds. Missing nested fields or percentiles remain
+unavailable; a measured zero loss fraction or zero RTT remains a real zero.
+
+This bridge is read-only. It does not change adaptation thresholds, selected
+renditions, RTP forwarding, queues, retransmission, or topology.

@@ -98,6 +98,15 @@ func buildCoreDeliveryIntelligenceReport(events []coreLedgerEvent, minSamples in
 		{name: "mean_forwarded_payload_mbps_per_active_subscriber", formula: "forwarded_payload_bytes_per_second * 8 / 1000000 / active_subscribers", unit: "Mbps/active_subscriber", scope: "Room/server aggregate divided by the active subscriber count at the sample; an average, not an individual viewer measurement.", interpretation: "Describes average forwarded payload intensity; it cannot reveal the worst-connected subscriber or individual track demand."},
 		{name: "forwarded_to_ingress_payload_ratio", formula: "forwarded_rtp_payload_bytes_delta / ingress_rtp_payload_bytes_delta", unit: "ratio", scope: "Hami SFU aggregate RTP payload counters for the same valid sampling interval.", interpretation: "Measures fanout amplification of RTP payload within the SFU counters, not total Internet egress cost."},
 		{name: "host_wide_transmit_to_forwarded_payload_ratio", formula: "aligned_host_interface_transmit_bytes_per_second / forwarded_rtp_payload_bytes_per_second", unit: "ratio", scope: "Host-wide non-loopback interface transmit counters divided by Hami forwarded payload; unrelated host processes are included.", interpretation: "A diagnostic comparison only. It must not be reported as Hami-only wire overhead or physical replication cost."},
+		{name: "receiver_feedback_eligible_subscription_count", formula: "count(active subscriptions with the adaptive rendition controller enabled)", unit: "subscriptions", scope: "Active adaptive video subscriptions eligible for RTCP-feedback-driven adaptation; this is not a unique-viewer count.", interpretation: "Denominator population for receiver feedback coverage."},
+		{name: "receiver_report_fresh_subscription_count", formula: "count(eligible subscriptions with a matching ReceiverReport no older than 30 seconds)", unit: "subscriptions", scope: "Adaptive video subscriptions with fresh matching RTCP ReceiverReports.", interpretation: "Coverage numerator; does not count unique viewers."},
+		{name: "receiver_rtt_fresh_subscription_count", formula: "count(eligible subscriptions with a valid RTCP-derived RTT no older than 30 seconds)", unit: "subscriptions", scope: "Adaptive video subscriptions with fresh Sender-Report-derived RTT.", interpretation: "Number of subscriptions contributing RTT percentile samples."},
+		{name: "receiver_report_coverage_fraction", formula: "receiver_report_fresh_subscription_count / receiver_feedback_eligible_subscription_count", unit: "fraction", scope: "Fresh RTCP feedback coverage among adaptive subscriptions; one viewer with multiple tracks may contribute multiple subscriptions.", interpretation: "Zero is a measured zero-coverage sample; unavailable means missing contract or zero eligible-subscription denominator."},
+		{name: "receiver_rtt_p50_ms", formula: "nearest_rank_percentile(fresh per-subscription RTCP-derived RTT samples, 50)", unit: "milliseconds", scope: "Nearest-rank p50 over active adaptive subscriptions with valid RTT samples no older than 30 seconds.", interpretation: "RTCP-derived RTT distribution summary, not receiver playout latency."},
+		{name: "receiver_rtt_p95_ms", formula: "nearest_rank_percentile(fresh per-subscription RTCP-derived RTT samples, 95)", unit: "milliseconds", scope: "Nearest-rank p95 over active adaptive subscriptions with valid RTT samples no older than 30 seconds.", interpretation: "Upper-tail transport RTT signal across measured subscriptions, not a receiver playout-latency metric."},
+		{name: "receiver_loss_p50_fraction", formula: "nearest_rank_percentile(fresh ReceiverReport fraction-lost values / 255, 50)", unit: "fraction", scope: "Latest fresh RTCP 8-bit fraction-lost value per adaptive subscription; not packet count or whole-session loss rate.", interpretation: "Subscription-level RTCP interval fraction-lost distribution summary."},
+		{name: "receiver_loss_p95_fraction", formula: "nearest_rank_percentile(fresh ReceiverReport fraction-lost values / 255, 95)", unit: "fraction", scope: "Latest fresh RTCP 8-bit fraction-lost value per adaptive subscription; not packet count or whole-session loss rate.", interpretation: "Upper-tail subscription-level RTCP interval fraction-lost signal."},
+		{name: "receiver_loss_max_fraction", formula: "max(fresh ReceiverReport fraction-lost values / 255)", unit: "fraction", scope: "Latest fresh RTCP 8-bit fraction-lost value per adaptive subscription; not packet count or whole-session loss rate.", interpretation: "Worst reported adaptive-subscription RTCP interval fraction-lost sample in the current snapshot."},
 	}
 
 	values := make(map[string][]float64, len(definitions))
@@ -112,7 +121,7 @@ func buildCoreDeliveryIntelligenceReport(events []coreLedgerEvent, minSamples in
 		EvidenceEventIDs: []string{},
 		Metrics:          []coreDeliveryIntelligenceMetric{},
 		BlockedAnalyses: []coreDeliveryIntelligenceBlockedAnalysis{
-			{Name: "sustainable_bandwidth_envelope_per_viewer", Status: "blocked_missing_telemetry", Reason: "The current stats endpoint provides room/server aggregates, not receiver-specific goodput, delay, or feedback trends.", RequiredSignals: []string{"per-subscriber unique received media goodput over timestamped windows", "per-subscriber RTT or transport feedback and a stable baseline RTT", "per-subscriber queue-delay trend or equivalent congestion signal", "sample freshness, loss/reordering context, and measurement validity"}},
+			{Name: "sustainable_bandwidth_envelope_per_viewer", Status: "blocked_missing_telemetry", Reason: "The stats contract now exports anonymized subscription-level RTCP loss/RTT distributions, but it still lacks unique-viewer received goodput, queue-delay trends, a stable per-viewer baseline, and cross-track attribution.", RequiredSignals: []string{"per-viewer unique received media goodput over timestamped windows", "per-viewer RTT baseline and queue-delay trend, not only RTCP report percentiles", "freshness, loss/reordering context, and measurement validity", "privacy-safe cross-track aggregation for subscriptions belonging to one viewer"}},
 			{Name: "marginal_media_value_per_bit_allocation", Status: "blocked_missing_telemetry", Reason: "Aggregate counters do not expose per-track/per-subscriber layer costs or measured quality outcomes.", RequiredSignals: []string{"per-subscriber and per-track selected-layer bitrate", "application-provided importance weights for tracks", "measured quality or continuity outcome for each candidate layer", "available layer/rendition capability and keyframe-switch constraints"}},
 			{Name: "deadline_weighted_packet_repair", Status: "blocked_missing_telemetry", Reason: "The current stats endpoint does not expose packet-level NACK, retransmission success, packet deadlines, or receiver playout deadlines.", RequiredSignals: []string{"packet/sequence identity and media deadline", "RTT distribution and retransmission arrival probability", "queue residence time and retransmission success/failure", "receiver playout or frame-continuity impact"}},
 			{Name: "topology_break_even_surface", Status: "blocked_missing_telemetry", Reason: "One-host aggregate observations cannot price multi-node paths or compare real topology failure domains.", RequiredSignals: []string{"per-node CPU, memory, NIC capacity, and metered egress", "inter-node link bandwidth, RTT, loss, and transfer cost", "per-room placement and replication path evidence", "node/edge failure probability and recovery measurements"}},
@@ -121,6 +130,9 @@ func buildCoreDeliveryIntelligenceReport(events []coreLedgerEvent, minSamples in
 			"Median and median absolute deviation summarize observed intervals; they are not confidence intervals, capacity guarantees, or forecasts.",
 			"Host interface counters include unrelated host processes and cannot be attributed exclusively to Hami-media.",
 			"Forwarded RTP payload counters exclude RTP/UDP/IP, DTLS/SRTP, link, and other transport overhead.",
+			"Receiver feedback is aggregated per adaptive subscription (usually one viewer-to-track relation), not per unique viewer; multi-track viewers may contribute multiple samples.",
+			"RTCP fraction-lost is the latest 8-bit interval fraction divided by 255, not a packet-loss count or whole-session loss rate.",
+			"RTCP RTT/loss percentiles use only samples within the declared 30-second freshness window and do not measure receiver playout latency.",
 			"Aggregate per-subscriber averages do not describe the distribution or worst viewer.",
 			"Only valid interval deltas are summarized; cumulative first samples and reset/unaligned counters are not treated as rates.",
 		},
@@ -206,6 +218,33 @@ func buildCoreDeliveryIntelligenceReport(events []coreLedgerEvent, minSamples in
 		}
 		if hostRatio, ok := coreDeliveryMetricValue(observation.Deltas.HostTransmitToForwardedPayload); ok && hostRatio >= 0 {
 			add("host_wide_transmit_to_forwarded_payload_ratio", hostRatio)
+		}
+		if value, ok := coreDeliveryMetricValue(observation.Deltas.ReceiverFeedbackEligibleSubscriptionCount); ok && value >= 0 {
+			add("receiver_feedback_eligible_subscription_count", value)
+		}
+		if value, ok := coreDeliveryMetricValue(observation.Deltas.ReceiverReportFreshSubscriptionCount); ok && value >= 0 {
+			add("receiver_report_fresh_subscription_count", value)
+		}
+		if value, ok := coreDeliveryMetricValue(observation.Deltas.ReceiverRTTFreshSubscriptionCount); ok && value >= 0 {
+			add("receiver_rtt_fresh_subscription_count", value)
+		}
+		if value, ok := coreDeliveryMetricValue(observation.Deltas.ReceiverReportCoverageFraction); ok && value >= 0 && value <= 1 {
+			add("receiver_report_coverage_fraction", value)
+		}
+		if value, ok := coreDeliveryMetricValue(observation.Deltas.ReceiverRTTP50MS); ok && value >= 0 {
+			add("receiver_rtt_p50_ms", value)
+		}
+		if value, ok := coreDeliveryMetricValue(observation.Deltas.ReceiverRTTP95MS); ok && value >= 0 {
+			add("receiver_rtt_p95_ms", value)
+		}
+		if value, ok := coreDeliveryMetricValue(observation.Deltas.ReceiverLossP50Fraction); ok && value >= 0 && value <= 1 {
+			add("receiver_loss_p50_fraction", value)
+		}
+		if value, ok := coreDeliveryMetricValue(observation.Deltas.ReceiverLossP95Fraction); ok && value >= 0 && value <= 1 {
+			add("receiver_loss_p95_fraction", value)
+		}
+		if value, ok := coreDeliveryMetricValue(observation.Deltas.ReceiverLossMaxFraction); ok && value >= 0 && value <= 1 {
+			add("receiver_loss_max_fraction", value)
 		}
 		if intervalHasMetric {
 			report.ValidIntervalCount++

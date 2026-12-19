@@ -192,3 +192,14 @@ deadline-weighted packet repair, and topology break-even until the current
 telemetry can support those models. Chapter 7 maps the new declarations;
 Appendix B maps its five tests. This is a T10 research aid: no RTP hot-path,
 SFU forwarding, queue, adaptation, or serving default is modified.
+
+
+**Receiver-feedback bridge (19 December 2026):** T04's matching
+ReceiverReport loss and RTCP-derived RTT samples now flow to an authenticated
+nested stats object with a 30-second freshness window. Hami Core's existing
+delivery observer records eligible adaptive-subscription counts, fresh
+feedback counts, RTT p50/p95 and RTCP fraction-lost p50/p95/max. Multi-room
+percentiles use combined raw samples rather than averages of room percentiles.
+The sample unit is an adaptive viewer-to-track subscription, not a unique
+viewer. This does not establish received goodput or playout quality, and no
+live adaptation policy was changed.

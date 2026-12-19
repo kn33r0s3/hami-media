@@ -422,6 +422,39 @@ func TestBrowserStatsRequireAdminForRoomNames(t *testing.T) {
 			t.Fatalf("acquire room %q: %v", sample.roomID, err)
 		}
 		router := runtime.router
+		feedbackSamples := []struct {
+			viewer string
+			loss uint32
+			lossAge time.Duration
+			rtt int64
+			rttAge time.Duration
+		}{
+			{viewer: "private-viewer-a", loss: 0, lossAge: time.Second, rtt: 100, rttAge: time.Second},
+			{viewer: "private-viewer-stale", loss: 255, lossAge: 31*time.Second, rtt: 999, rttAge: 31*time.Second},
+		}
+		if sample.roomID == "room-b" {
+			feedbackSamples = []struct {
+				viewer string
+				loss uint32
+				lossAge time.Duration
+				rtt int64
+				rttAge time.Duration
+			}{
+				{viewer: "private-viewer-b", loss: 128, lossAge: 2*time.Second, rtt: 300, rttAge: 2*time.Second},
+			}
+		}
+		now := time.Now()
+		router.mu.Lock()
+		for _, sample := range feedbackSamples {
+			subscription := &sfuSubscription{adaptation: newAdaptiveRenditionController("top")}
+			subscription.receiverReportFractionLost.Store(sample.loss)
+			subscription.receiverReportAtUnixNano.Store(now.Add(-sample.lossAge).UnixNano())
+			subscription.rttKnown.Store(true)
+			subscription.rttMs.Store(sample.rtt)
+			subscription.rttObservedAtUnixNano.Store(now.Add(-sample.rttAge).UnixNano())
+			router.viewers[sample.viewer] = &sfuViewer{subscriptions: map[sfuTrackKey]*sfuSubscription{{}: subscription}}
+		}
+		router.mu.Unlock()
 		router.rtpIngressPackets.Store(sample.ingressPackets)
 		router.rtpIngressPayloadBytes.Store(sample.ingressBytes)
 		router.rtpForwarded.Store(sample.forwardedPackets)
@@ -449,6 +482,9 @@ func TestBrowserStatsRequireAdminForRoomNames(t *testing.T) {
 	if publicResponse.Code != http.StatusOK || publicStats.RoomCount != 2 || len(publicStats.Rooms) != 0 {
 		t.Fatalf("unauthorized stats response exposed room details: status=%d stats=%+v", publicResponse.Code, publicStats)
 	}
+	if publicStats.ReceiverFeedback != nil {
+		t.Fatalf("unauthenticated /stats exposed receiver feedback aggregates: %+v", publicStats.ReceiverFeedback)
+	}
 	if publicStats.RTPIngressPackets != 13 || publicStats.RTPQueueDrops != 3 ||
 		publicStats.RTPForwardedPayloadBytes != 1000 || publicStats.RTPForwardWriteSamples != 3 ||
 		publicStats.RTPForwardWriteMeanNS < 533 || publicStats.RTPForwardWriteMeanNS > 534 {
@@ -465,6 +501,14 @@ func TestBrowserStatsRequireAdminForRoomNames(t *testing.T) {
 	}
 	if adminResponse.Code != http.StatusOK || len(adminStats.Rooms) != 2 {
 		t.Fatalf("authorized stats response omitted room details: status=%d stats=%+v", adminResponse.Code, adminStats)
+	}
+	if adminStats.ReceiverFeedback == nil ||
+		adminStats.ReceiverFeedback.EligibleSubscriptions != 3 ||
+		adminStats.ReceiverFeedback.ReceiverReportFreshSubscriptions != 2 ||
+		adminStats.ReceiverFeedback.ReceiverRTTFreshSubscriptions != 2 ||
+		adminStats.ReceiverFeedback.ReceiverRTTP50MS == nil || *adminStats.ReceiverFeedback.ReceiverRTTP50MS != 100 ||
+		adminStats.ReceiverFeedback.ReceiverRTTP95MS == nil || *adminStats.ReceiverFeedback.ReceiverRTTP95MS != 300 {
+		t.Fatalf("authenticated stats receiver feedback = %+v", adminStats.ReceiverFeedback)
 	}
 	if adminStats.RTPQueueDrops != 3 || adminStats.RTPQueueWaitSamples != 6 ||
 		adminStats.RTPQueueWaitMeanNS < 166 || adminStats.RTPQueueWaitMeanNS > 167 {

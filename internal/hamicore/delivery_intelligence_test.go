@@ -30,6 +30,15 @@ func TestCoreDeliveryIntelligenceUsesMedianAndMAD(t *testing.T) {
 				RTPForwardedPackets:             counter(100, "packets"),
 				ForwardedPerActiveSubscriber:    metric(float64(index+1)*125_000, "bytes/second/subscriber"),
 				ForwardedToIngressAmplification: metric(fanout[index], "ratio"),
+				ReceiverFeedbackEligibleSubscriptionCount: metric(float64((index+1)*4), "subscriptions"),
+				ReceiverReportFreshSubscriptionCount: metric(float64((index+1)*2), "subscriptions"),
+				ReceiverRTTFreshSubscriptionCount: metric(float64(index+1), "subscriptions"),
+				ReceiverReportCoverageFraction: metric([]float64{0.5, 0.75, 1}[index], "fraction"),
+				ReceiverRTTP50MS: metric([]float64{50, 100, 200}[index], "milliseconds"),
+				ReceiverRTTP95MS: metric([]float64{100, 200, 400}[index], "milliseconds"),
+				ReceiverLossP50Fraction: metric([]float64{0, 0.02, 0.04}[index], "fraction"),
+				ReceiverLossP95Fraction: metric([]float64{0.01, 0.03, 0.05}[index], "fraction"),
+				ReceiverLossMaxFraction: metric([]float64{0.02, 0.04, 0.06}[index], "fraction"),
 			},
 		}
 		if _, err := appendCoreEvent(store, "delivery_observation", "hami-core-delivery-test-fixture/v1", observation); err != nil {
@@ -73,6 +82,15 @@ func TestCoreDeliveryIntelligenceUsesMedianAndMAD(t *testing.T) {
 	assertMetric("queue_drops_per_1000_forwarded_packets", 20, 10)
 	assertMetric("mean_forwarded_payload_mbps_per_active_subscriber", 2, 1)
 	assertMetric("forwarded_to_ingress_payload_ratio", 2, 1)
+	assertMetric("receiver_feedback_eligible_subscription_count", 8, 4)
+	assertMetric("receiver_report_fresh_subscription_count", 4, 2)
+	assertMetric("receiver_rtt_fresh_subscription_count", 2, 1)
+	assertMetric("receiver_report_coverage_fraction", 0.75, 0.25)
+	assertMetric("receiver_rtt_p50_ms", 100, 50)
+	assertMetric("receiver_rtt_p95_ms", 200, 100)
+	assertMetric("receiver_loss_p50_fraction", 0.02, 0.02)
+	assertMetric("receiver_loss_p95_fraction", 0.03, 0.02)
+	assertMetric("receiver_loss_max_fraction", 0.04, 0.02)
 	for _, blocked := range report.BlockedAnalyses {
 		if blocked.Status != "blocked_missing_telemetry" || len(blocked.RequiredSignals) == 0 {
 			t.Fatalf("unsupported analysis was not explicitly blocked: %+v", blocked)

@@ -1214,6 +1214,7 @@ func browserStatsHandler(server *m7hRemoteSFUServer) http.HandlerFunc {
 		stats := root.statsSnapshot()
 		if root.admin == nil || !root.admin.adminAuth(r) {
 			stats.Rooms = nil
+			stats.ReceiverFeedback = nil
 		}
 		writeM7HJSON(w, http.StatusOK, stats)
 	}

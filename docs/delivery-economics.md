@@ -44,13 +44,20 @@ counter timestamps, not the requested delay, as each rate denominator.
 | `host_transmit_to_forwarded_payload_ratio` | Numerically compares host TX rate with SFU forwarded payload rate only when sample intervals align. It is not a Hami-only traffic ratio and must not be interpreted as protocol overhead or physical replication. |
 
 RTP payload counters exclude the RTP header, extensions, UDP/IP, DTLS/SRTP,
-Ethernet/Wi-Fi framing, and retransmission traffic. The current `/stats`
-contract exposes aggregate packet/payload counters, queue depth/drops, room
-counts, process CPU seconds, heap allocation, and goroutine count. It does not
-expose packet loss, retransmissions, per-track counters, or server RSS; these
-are emitted as explicitly unavailable rather than zero. Host link counters
-include unrelated applications. They cannot establish AP airtime, multicast
-replication, WAN bytes, or per-stream costs.
+Ethernet/Wi-Fi framing, and retransmission traffic. The authenticated
+`/stats` contract additionally exposes a nested `receiver_feedback` object:
+the count of adaptive subscriptions eligible for feedback, fresh matching
+ReceiverReport count, fresh valid RTT count, a 30-second freshness window,
+nearest-rank RTT p50/p95, and RTCP fraction-lost p50/p95/max. It contains no
+viewer IDs, SSRCs, or packet sequence numbers. One subscription is usually a
+viewer-to-track relation; a multi-track viewer can contribute multiple
+samples. These are latest fresh control-feedback snapshots, not unique-viewer
+goodput or playout-quality measurements. The unauthenticated `/stats`
+response omits this nested object. Packet-loss counts, retransmission counts,
+per-track counters, and server RSS remain unavailable and are reported as
+unavailable rather than zero. Host link counters include unrelated
+applications. They cannot establish AP airtime, multicast replication, WAN
+bytes, or per-stream costs.
 
 Counter decreases, missing metrics, invalid intervals, interface-set changes,
 and arithmetic overflow make affected deltas unavailable. Host and SFU rates
@@ -163,3 +170,33 @@ for a matched run. No claim that Hami beats LiveKit is supported.
    telemetry before claiming radio savings.
 5. Run the preregistered matched Hami/LiveKit OSS test on the same Linux host
    and separate load generator; report failed and incomplete runs as such.
+
+
+## Receiver feedback and adaptive-subscription coverage
+
+The nested `receiver_feedback` object is computed only in the stats/control
+plane. It iterates active router subscriptions and counts only subscriptions
+with an adaptive rendition controller as eligible. A matching ReceiverReport
+is fresh for at most 30 seconds. RTCP fraction-lost is stored as the latest
+8-bit report value divided by 255; this is an interval fraction, not a count
+of packets lost. RTT samples are included only after a valid Sender-Report /
+ReceiverReport RTT calculation and only while their timestamp is fresh.
+
+Percentiles use nearest rank: `rank = ceil(p * n)`, with p50 and p95
+calculated over the combined raw sample set across all active rooms. Room
+percentiles are never averaged together. A zero loss fraction or zero RTT is
+a real measurement. Missing fields, no eligible adaptive subscriptions, or
+no fresh samples remain unavailable rather than being coerced to zero.
+
+The added Core metrics are:
+- `receiver_feedback_eligible_subscription_count`
+- `receiver_report_fresh_subscription_count`
+- `receiver_rtt_fresh_subscription_count`
+- `receiver_report_coverage_fraction`
+- `receiver_rtt_p50_ms` and `receiver_rtt_p95_ms`
+- `receiver_loss_p50_fraction`, `receiver_loss_p95_fraction`, and `receiver_loss_max_fraction`
+
+These summaries improve feedback visibility but do not yet provide the unique
+viewer goodput, baseline queue-delay trend, cross-track attribution, decoded
+frame quality, or playout deadlines needed to estimate sustainable per-viewer
+bandwidth or optimise quality per bit.

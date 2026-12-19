@@ -202,7 +202,7 @@ func TestCoreDeliveryStatsIntegrationRequiresBearerAndTracksMissingFields(t *tes
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"active_rooms":1,"publishers":1,"subscribers":2,"rtp_ingress_packets":10,"rtp_ingress_payload_bytes":1000,"rtp_forwarded_packets":20,"rtp_forwarded_payload_bytes":2000,"rtp_queue_drops":1,"rooms":[{"room_id":"room-a","rtp_ingress_packets":10,"rtp_forwarded_payload_bytes":2000}]}`))
+		_, _ = w.Write([]byte(`{"active_rooms":1,"publishers":1,"subscribers":2,"subscriptions":2,"receiver_feedback":{"eligible_subscriptions":2,"receiver_report_fresh_subscriptions":1,"receiver_rtt_fresh_subscriptions":1,"receiver_feedback_freshness_window_ms":30000,"receiver_rtt_p50_ms":150,"receiver_rtt_p95_ms":220,"receiver_loss_p50_fraction":0.03,"receiver_loss_p95_fraction":0.08,"receiver_loss_max_fraction":0.08},"rtp_ingress_packets":10,"rtp_ingress_payload_bytes":1000,"rtp_forwarded_packets":20,"rtp_forwarded_payload_bytes":2000,"rtp_queue_drops":1,"rooms":[{"room_id":"room-a","rtp_ingress_packets":10,"rtp_forwarded_payload_bytes":2000}]}`))
 	}))
 	defer server.Close()
 
@@ -213,11 +213,40 @@ func TestCoreDeliveryStatsIntegrationRequiresBearerAndTracksMissingFields(t *tes
 	if !authorized || !available["rtp_ingress_payload_bytes"] ||
 		available["rtp_forwarded_payload_bytes"] != true ||
 		available["room:room-a:rtp_forwarded_payload_bytes"] != true ||
-		available["room:room-a:rtp_ingress_payload_bytes"] {
+		available["room:room-a:rtp_ingress_payload_bytes"] ||
+		!available["receiver_feedback:eligible_subscriptions"] ||
+		!available["receiver_feedback:receiver_report_fresh_subscriptions"] ||
+		!available["receiver_feedback:receiver_rtt_fresh_subscriptions"] ||
+		!available["receiver_feedback:receiver_feedback_freshness_window_ms"] ||
+		!available["receiver_feedback:receiver_rtt_p50_ms"] ||
+		!available["receiver_feedback:receiver_loss_p95_fraction"] {
 		t.Fatalf("auth or metric availability incorrect: authorized=%t availability=%v", authorized, available)
 	}
 	if observation.ObservedAt.IsZero() {
 		t.Fatal("stats capture timestamp missing")
+	}
+	if observation.ReceiverFeedback == nil ||
+		observation.ReceiverFeedback.EligibleSubscriptions != 2 ||
+		observation.ReceiverFeedback.ReceiverReportFreshSubscriptions != 1 ||
+		observation.ReceiverFeedback.ReceiverRTTFreshSubscriptions != 1 ||
+		observation.ReceiverFeedback.ReceiverFeedbackFreshnessWindowMS != 30000 ||
+		observation.ReceiverFeedback.ReceiverRTTP50MS == nil ||
+		*observation.ReceiverFeedback.ReceiverRTTP50MS != 150 ||
+		observation.ReceiverFeedback.ReceiverLossP95Fraction == nil ||
+		*observation.ReceiverFeedback.ReceiverLossP95Fraction != 0.08 {
+		t.Fatalf("receiver feedback fields not decoded: %+v", observation.ReceiverFeedback)
+	}
+	deltas := buildCoreDeliveryDeltas(observation, coreObservation{}, coreDeliveryHostObservation{}, available, nil)
+	if deltas.ReceiverReportCoverageFraction.Status != "available" ||
+		deltas.ReceiverReportCoverageFraction.Value == nil || *deltas.ReceiverReportCoverageFraction.Value != 0.5 ||
+		deltas.ReceiverRTTP50MS.Value == nil || *deltas.ReceiverRTTP50MS.Value != 150 {
+		t.Fatalf("first-sample feedback gauges = %+v", deltas)
+	}
+	withoutFeedback := buildCoreDeliveryDeltas(coreSFUObservation{Subscriptions: 2}, coreObservation{}, coreDeliveryHostObservation{}, nil, nil)
+	if withoutFeedback.ReceiverReportCoverageFraction.Status != "unavailable" ||
+		withoutFeedback.ReceiverRTTP50MS.Status != "unavailable" ||
+		withoutFeedback.ReceiverLossP95Fraction.Status != "unavailable" {
+		t.Fatalf("missing feedback was converted to zero: %+v", withoutFeedback)
 	}
 }
 

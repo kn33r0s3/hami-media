@@ -5956,9 +5956,12 @@ type sfuSubscription struct {
 	writeRTPOverride      func(*rtp.Packet) error
 	rembReceived          atomic.Uint64
 	bandwidthEstimateKbps atomic.Int64
-	rttKnown              atomic.Bool
-	rttMs                 atomic.Int64
-	srSentAtByLSR         map[uint32]time.Time
+	rttKnown                   atomic.Bool
+	rttMs                      atomic.Int64
+	rttObservedAtUnixNano      atomic.Int64
+	receiverReportFractionLost atomic.Uint32
+	receiverReportAtUnixNano   atomic.Int64
+	srSentAtByLSR              map[uint32]time.Time
 	ridSwitches           atomic.Uint64
 	rtpQueueEnqueued      atomic.Uint64
 	rtpQueueDequeued      atomic.Uint64
@@ -12122,6 +12125,8 @@ func (s *sfuSubscription) observeReceiverReport(rr *rtcp.ReceiverReport) {
 		if report.SSRC != senderSSRC {
 			continue
 		}
+		s.receiverReportFractionLost.Store(uint32(report.FractionLost))
+		s.receiverReportAtUnixNano.Store(now.UnixNano())
 		var (
 			rttValueMs int
 			rttValid   bool
@@ -12134,6 +12139,7 @@ func (s *sfuSubscription) observeReceiverReport(rr *rtcp.ReceiverReport) {
 					rttValid = true
 					s.rttMs.Store(int64(rttValueMs))
 					s.rttKnown.Store(true)
+					s.rttObservedAtUnixNano.Store(now.UnixNano())
 				}
 			}
 		}
