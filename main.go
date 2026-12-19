@@ -11295,7 +11295,8 @@ func (s *sfuSubscription) enqueueRTPFromSourceWithCopy(
 	if source == nil {
 		source = s.currentSource()
 	}
-	if s.adaptiveSourceMode.Load() {
+	adaptive := s.adaptiveSourceMode.Load()
+	if adaptive {
 		if source == nil {
 			return false, nil
 		}
@@ -11320,8 +11321,10 @@ func (s *sfuSubscription) enqueueRTPFromSourceWithCopy(
 	}
 
 	queued := queuedRTPForViewer(packet, l, enqueuedAt)
-	if forceCopy && !queued.ownsPacketCopy {
-		// Shard job packets return to the pool after fan-out; queue entries outlive that job.
+	if (forceCopy || adaptive) && !queued.ownsPacketCopy {
+		// Shard job packets return to the pool after fan-out, and adaptive
+		// subscriptions rewrite SequenceNumber/Timestamp in prepareAdaptivePacket;
+		// isolate the header copy so shared packets stay immutable.
 		queued.packet = copyRTPPacketWithSharedPayload(packet)
 		queued.ownsPacketCopy = true
 	}

@@ -1,5 +1,12 @@
 # Session log
 
+## 2026-12-19 — T04 shared-packet isolation fix for adaptive direct fan-out
+
+- **Track and order:** T04 — Media correctness, loss recovery, quality, and adaptation (`5/11`; `T00` maintenance gate `1/11`).
+- **Scope item:** preserve immutable shared RTP payload/header fan-out (`AGENTS.md` forwarding invariant; `T04` RTP sequence/timestamp isolation during layer switching).
+- **Existing owners:** `main.go` (`sfuSubscription.enqueueRTPFromSourceWithCopy`, `prepareAdaptivePacket`), `cluster_c_section6_test.go`.
+- **Fail-before / pass-after:** `TestAdaptiveDirectFanoutDoesNotMutateSharedPacket` failed before the fix (`shared input packet mutated in-place: seq/ts = 600/102345, want 100/90000`) because `enqueueRTPFromSource` passes `forceCopy=false` on the default `HAMI_SFU_EGRESS_SHARDS=0` direct fan-out path while `prepareAdaptivePacket` rewrites `SequenceNumber` and `Timestamp` in-place when `adaptiveSourceMode` is active. Updated `enqueueRTPFromSourceWithCopy` in `main.go` to isolate a pooled header copy (`copyRTPPacketWithSharedPayload`) when `forceCopy || adaptive` is true, preserving the zero-copy fast path for non-adaptive subscriptions without header extensions. `TestAdaptiveDirectFanoutDoesNotMutateSharedPacket` and `TestClusterC*` passed (`0.771s`), `-race` passed (`1.672s`), and `go vet ./...` passed.
+
 ## 2026-12-19 — T04 RTCP ReceiverReport loss-driven rendition step-down
 
 - **Track and order:** T04 — Media correctness, loss recovery, quality, and adaptation (`5/11`; `T00` maintenance gate `1/11`). `T04` remains OPEN for WAN loss/jitter/bandwidth matrices, TWCC/GCC, and real-browser decode-under-loss verification.

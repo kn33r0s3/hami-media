@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -212,6 +213,69 @@ func TestAdaptiveReceiverReportLossStepsDown(t *testing.T) {
 	now := time.Now()
 	if !controller.targetReady("middle", now) && !controller.targetReady("base", now) {
 		t.Fatalf("expected step-down target (middle or base) to become ready after sustained ReceiverReport loss; estimate=%d kbps", controller.estimateKbps())
+	}
+}
+
+func TestAdaptiveDirectFanoutDoesNotMutateSharedPacket(t *testing.T) {
+	api := webrtc.NewAPI()
+	router, err := newSFURouter(api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = router.close() }()
+
+	key := sfuTrackKey{PublisherID: "pub-1", TrackID: "video-0", Layer: "top"}
+	source := &sfuPublishedTrack{key: key}
+
+	sub := &sfuSubscription{
+		viewerID: "viewer-adaptive",
+		key:      key,
+		source:   source,
+		rtpQueue: make(chan queuedRTP, 4),
+		active:   true,
+		rtpSequenceOffsets: map[sfuTrackKey]uint16{
+			key: 500,
+		},
+		rtpTimestampOffsets: map[sfuTrackKey]uint32{
+			key: 12345,
+		},
+	}
+	sub.activeSource.Store(source)
+	sub.adaptiveSourceMode.Store(true)
+
+	var writtenSeq uint16
+	var writtenTS uint32
+	sub.writeRTPOverride = func(p *rtp.Packet) error {
+		writtenSeq = p.SequenceNumber
+		writtenTS = p.Timestamp
+		return nil
+	}
+
+	shared := &rtp.Packet{
+		Header: rtp.Header{
+			Version:        2,
+			PayloadType:    102,
+			SequenceNumber: 100,
+			Timestamp:      90000,
+			SSRC:           0x12345678,
+			Marker:         true,
+		},
+		Payload: []byte{0x65, 0x01, 0x02},
+	}
+
+	dropped, err := sub.enqueueRTPFromSource(source, shared, layerKey, time.Now())
+	if err != nil || dropped {
+		t.Fatalf("enqueueRTPFromSource failed: dropped=%t err=%v", dropped, err)
+	}
+	queued := <-sub.rtpQueue
+	router.forwardQueuedRTP(sub, queued)
+	releaseQueuedRTP(queued)
+
+	if writtenSeq != 600 || writtenTS != 102345 {
+		t.Fatalf("adaptive output seq/ts = %d/%d, want 600/102345", writtenSeq, writtenTS)
+	}
+	if shared.SequenceNumber != 100 || shared.Timestamp != 90000 {
+		t.Fatalf("shared input packet mutated in-place: seq/ts = %d/%d, want 100/90000", shared.SequenceNumber, shared.Timestamp)
 	}
 }
 
