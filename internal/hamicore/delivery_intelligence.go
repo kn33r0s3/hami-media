@@ -35,20 +35,20 @@ type coreDeliveryIntelligenceBlockedAnalysis struct {
 }
 
 type coreDeliveryIntelligenceReport struct {
-	Version                  string                                   `json:"version"`
-	LedgerIntegrityVerified  bool                                     `json:"ledger_integrity_verified"`
-	EvidenceClass            coreEvidenceClass                         `json:"evidence_class"`
-	SourceEvidenceClasses    []coreEvidenceClass                       `json:"source_evidence_classes"`
-	Status                   string                                   `json:"status"`
-	ObservationCount         int                                      `json:"observation_count"`
-	ValidIntervalCount       int                                      `json:"valid_interval_count"`
-	FirstObservedAt          string                                   `json:"first_observed_at_utc,omitempty"`
-	LastObservedAt           string                                   `json:"last_observed_at_utc,omitempty"`
-	EvidenceEventIDs         []string                                 `json:"evidence_event_ids"`
-	Metrics                  []coreDeliveryIntelligenceMetric         `json:"metrics"`
-	BlockedAnalyses          []coreDeliveryIntelligenceBlockedAnalysis `json:"blocked_analyses"`
-	Limitations              []string                                 `json:"limitations"`
-	Guardrails               []string                                 `json:"guardrails"`
+	Version                 string                                    `json:"version"`
+	LedgerIntegrityVerified bool                                      `json:"ledger_integrity_verified"`
+	EvidenceClass           coreEvidenceClass                         `json:"evidence_class"`
+	SourceEvidenceClasses   []coreEvidenceClass                       `json:"source_evidence_classes"`
+	Status                  string                                    `json:"status"`
+	ObservationCount        int                                       `json:"observation_count"`
+	ValidIntervalCount      int                                       `json:"valid_interval_count"`
+	FirstObservedAt         string                                    `json:"first_observed_at_utc,omitempty"`
+	LastObservedAt          string                                    `json:"last_observed_at_utc,omitempty"`
+	EvidenceEventIDs        []string                                  `json:"evidence_event_ids"`
+	Metrics                 []coreDeliveryIntelligenceMetric          `json:"metrics"`
+	BlockedAnalyses         []coreDeliveryIntelligenceBlockedAnalysis `json:"blocked_analyses"`
+	Limitations             []string                                  `json:"limitations"`
+	Guardrails              []string                                  `json:"guardrails"`
 }
 
 type coreDeliveryIntelligenceMetricDefinition struct {
@@ -106,12 +106,12 @@ func buildCoreDeliveryIntelligenceReport(events []coreLedgerEvent, minSamples in
 	}
 
 	report := coreDeliveryIntelligenceReport{
-		Version:                 coreDeliveryIntelligenceVersion,
-		EvidenceClass:           coreEvidenceHypothesis,
-		Status:                  "no_delivery_observations",
-		EvidenceEventIDs:        []string{},
-		Metrics:                 []coreDeliveryIntelligenceMetric{},
-		BlockedAnalyses:         []coreDeliveryIntelligenceBlockedAnalysis{
+		Version:          coreDeliveryIntelligenceVersion,
+		EvidenceClass:    coreEvidenceHypothesis,
+		Status:           "no_delivery_observations",
+		EvidenceEventIDs: []string{},
+		Metrics:          []coreDeliveryIntelligenceMetric{},
+		BlockedAnalyses: []coreDeliveryIntelligenceBlockedAnalysis{
 			{Name: "sustainable_bandwidth_envelope_per_viewer", Status: "blocked_missing_telemetry", Reason: "The current stats endpoint provides room/server aggregates, not receiver-specific goodput, delay, or feedback trends.", RequiredSignals: []string{"per-subscriber unique received media goodput over timestamped windows", "per-subscriber RTT or transport feedback and a stable baseline RTT", "per-subscriber queue-delay trend or equivalent congestion signal", "sample freshness, loss/reordering context, and measurement validity"}},
 			{Name: "marginal_media_value_per_bit_allocation", Status: "blocked_missing_telemetry", Reason: "Aggregate counters do not expose per-track/per-subscriber layer costs or measured quality outcomes.", RequiredSignals: []string{"per-subscriber and per-track selected-layer bitrate", "application-provided importance weights for tracks", "measured quality or continuity outcome for each candidate layer", "available layer/rendition capability and keyframe-switch constraints"}},
 			{Name: "deadline_weighted_packet_repair", Status: "blocked_missing_telemetry", Reason: "The current stats endpoint does not expose packet-level NACK, retransmission success, packet deadlines, or receiver playout deadlines.", RequiredSignals: []string{"packet/sequence identity and media deadline", "RTT distribution and retransmission arrival probability", "queue residence time and retransmission success/failure", "receiver playout or frame-continuity impact"}},

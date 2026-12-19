@@ -147,7 +147,7 @@ func TestCoreDeliveryIntelligenceCommandIsReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.Stdout = writer
-	runErr := runCoreDeliveryIntelligenceCommand([]string{"-store", store})
+	runErr := Run([]string{"delivery-intelligence", "-store", store})
 	_ = writer.Close()
 	os.Stdout = oldStdout
 	output, readErr := io.ReadAll(reader)
