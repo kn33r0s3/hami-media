@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/pion/rtcp"
+	"github.com/pion/webrtc/v4"
 )
 
 // 6.1: one profile config file, read by SDP/queues/caches.
@@ -148,6 +151,67 @@ func TestAdaptiveREMBTargetUsesAvailableLayersAndExpires(t *testing.T) {
 	}
 	if got := controller.current(); got != "middle" {
 		t.Fatalf("current RID after stale feedback = %q, want middle", got)
+	}
+}
+
+func TestAdaptiveReceiverReportLossStepsDown(t *testing.T) {
+	api := webrtc.NewAPI()
+	router, err := newSFURouter(api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = router.close() }()
+
+	pc, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pc.Close() }()
+	localTrack, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
+		MimeType:  webrtc.MimeTypeH264,
+		ClockRate: 90000,
+	}, "video-0", "stream-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender, err := pc.AddTrack(localTrack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := sender.GetParameters()
+	if len(params.Encodings) == 0 || params.Encodings[0].SSRC == 0 {
+		t.Fatal("expected non-zero sender SSRC")
+	}
+	senderSSRC := uint32(params.Encodings[0].SSRC)
+
+	controller := newAdaptiveRenditionController("top")
+	initialEstimate := controller.estimateKbps()
+	sub := &sfuSubscription{
+		viewerID:   "viewer-rr-loss",
+		sender:     sender,
+		adaptation: controller,
+		candidateSources: []*sfuPublishedTrack{
+			{key: sfuTrackKey{Layer: "base"}},
+			{key: sfuTrackKey{Layer: "middle"}},
+			{key: sfuTrackKey{Layer: "top"}},
+		},
+	}
+
+	rr := &rtcp.ReceiverReport{
+		Reports: []rtcp.ReceptionReport{
+			{SSRC: senderSSRC, FractionLost: 64}, // 25% packet loss
+		},
+	}
+	for sample := 0; sample < 6; sample++ {
+		router.handleViewerRTCPPacket(sub, rr)
+	}
+
+	if got := controller.estimateKbps(); got >= initialEstimate {
+		t.Fatalf("bandwidth estimate after 25%% loss ReceiverReports = %d kbps, want < %d kbps", got, initialEstimate)
+	}
+	now := time.Now()
+	if !controller.targetReady("middle", now) && !controller.targetReady("base", now) {
+		t.Fatalf("expected step-down target (middle or base) to become ready after sustained ReceiverReport loss; estimate=%d kbps", controller.estimateKbps())
 	}
 }
 

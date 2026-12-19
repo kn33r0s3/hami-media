@@ -1,5 +1,12 @@
 # Session log
 
+## 2026-12-19 — T04 RTCP ReceiverReport loss-driven rendition step-down
+
+- **Track and order:** T04 — Media correctness, loss recovery, quality, and adaptation (`5/11`; `T00` maintenance gate `1/11`). `T04` remains OPEN for WAN loss/jitter/bandwidth matrices, TWCC/GCC, and real-browser decode-under-loss verification.
+- **Scope item:** bitrate adaptation and layer switching under packet loss (`adaptation.go`, `main.go` `sfuRouter` RTCP feedback path).
+- **Existing owners:** `adaptation.go` (`adaptiveRenditionController.observeREMB`, `observeLossReport`, `recordBandwidthEstimate`, `bandwidthEstimator.update`), `main.go` (`sfuRouter.readViewerFeedback` -> `handleViewerRTCPPacket`, `sfuSubscription.observeREMB`, `observeReceiverReport`, `adaptationInputs`), `cluster_c_section6_test.go`.
+- **Fail-before / pass-after:** Added `TestAdaptiveReceiverReportLossStepsDown` in `cluster_c_section6_test.go` feeding 25% loss `rtcp.ReceiverReport` packets into `sfuRouter.handleViewerRTCPPacket`. Before the fix, `ReceiverReport` packets were not routed to `adaptiveRenditionController`, leaving `estimateKbps` stuck at `1200` kbps (`cluster_c_section6_test.go:210` failed). After extracting `handleViewerRTCPPacket` + `observeReceiverReport` in `main.go` and `observeLossReport` + `recordBandwidthEstimate` in `adaptation.go`, `TestAdaptiveReceiverReportLossStepsDown` and `TestClusterC*` passed (`0.778s`), `go test -race -run '^(TestAdaptiveReceiverReportLossStepsDown|TestAdaptiveREMBTargetUsesAvailableLayersAndExpires)$'` passed (`1.651s`), and `go vet ./...` passed.
+
 ## 2026-12-19 — T09 V5 preregistration amendment (Option A) & uncertified 720p30 M5 ladder
 
 - **Track and order:** T09 — Matched LiveKit OSS verification (`10/11`, `V5` amendment only; no `T09` benchmark run executed). `T02–T08` remain upstream.

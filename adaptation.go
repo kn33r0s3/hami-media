@@ -283,6 +283,30 @@ func (c *adaptiveRenditionController) observeREMB(
 		return c.estimateKbps(), "", false
 	}
 	estimate := c.estimator.update(throughputKbps, 0, 0)
+	return c.recordBandwidthEstimate(estimate, now, availableRIDs)
+}
+
+// observeLossReport feeds an RTCP ReceiverReport fraction-lost sample (0..1)
+// against the current estimated throughput into the adaptive controller.
+func (c *adaptiveRenditionController) observeLossReport(
+	lossFraction float64,
+	now time.Time,
+	availableRIDs []string,
+) (int, string, bool) {
+	if lossFraction < 0 {
+		lossFraction = 0
+	} else if lossFraction > 1 {
+		lossFraction = 1
+	}
+	estimate := c.estimator.update(c.estimator.estimate(), lossFraction, 0)
+	return c.recordBandwidthEstimate(estimate, now, availableRIDs)
+}
+
+func (c *adaptiveRenditionController) recordBandwidthEstimate(
+	estimate int,
+	now time.Time,
+	availableRIDs []string,
+) (int, string, bool) {
 	targetRID := selectAvailableLayerForBandwidth(defaultProfileConfig(), estimate, availableRIDs)
 	if targetRID == "" {
 		return estimate, "", false

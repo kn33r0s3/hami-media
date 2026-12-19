@@ -11946,82 +11946,118 @@ func (r *sfuRouter) forwardFeedback(subscription *sfuSubscription) {
 			return
 		}
 		for _, packet := range packets {
-			if nack, ok := packet.(*rtcp.TransportLayerNack); ok {
-				// M6-H attempt 10: never handle a NACK in the read
-				// loop. handleNACK's synchronous retransmit work
-				// (up to 512 WriteRTP calls per NACK, capped by
-				// maxSequencesPerNACK) drowned this
-				// loop at 5 fps and starved PLI/FIR (attempt 9:
-				// 132/1,000 tracks). Queue it for the worker and
-				// return to ReadRTCP at once.
-				subscription.mu.RLock()
-				if subscription.active {
-					subscription.enqueueNACK(nack)
-				}
-				subscription.mu.RUnlock()
-				continue
-			}
-			if remb, ok := packet.(*rtcp.ReceiverEstimatedMaximumBitrate); ok {
-				subscription.observeREMB(remb)
-				continue
-			}
-			// FIX 8: drop a duplicate PLI/FIR (a re-sent feedback
-			// from the retry loop, or a late-arriving original).
-			// The first copy is the one that counts; a second copy
-			// forwarded upstream would break the wait's
-			// exact-equality check (one PLI/FIR per viewer).
-			// M7-H attempt 4: count PLI/FIR at receipt, before
-			// translation. A packet that arrived but was rejected
-			// (wrong SSRC) or arrived after deactivation still
-			// arrived — that is exactly what "received" must mean,
-			// so this counts unconditionally.
-			now := time.Now()
-			switch packet.(type) {
-			case *rtcp.PictureLossIndication:
-				if subscription.shouldDeduplicateFeedback("pli", now) {
-					continue
-				}
-				subscription.recordPLIReceivedAt(now)
-			case *rtcp.FullIntraRequest:
-				if subscription.shouldDeduplicateFeedback("fir", now) {
-					continue
-				}
-				subscription.recordFIRReceivedAt(now)
-			}
-			translated, kind, err := r.translateFeedback(subscription, packet)
-			if err != nil {
-				r.recordError(fmt.Errorf("translate viewer %s feedback: %w", subscription.viewerID, err))
-				continue
-			}
-			if translated == nil {
-				continue
-			}
-			subscription.mu.RLock()
-			if !subscription.active {
-				subscription.mu.RUnlock()
+			if !r.handleViewerRTCPPacket(subscription, packet) {
 				return
-			}
-			subscription.mu.RUnlock()
-			source := subscription.currentSource()
-			if source != nil {
-				r.enqueueUpstreamFeedback(source, translated, kind, subscription)
 			}
 		}
 	}
 }
 
-func (s *sfuSubscription) observeREMB(remb *rtcp.ReceiverEstimatedMaximumBitrate) {
-	if remb == nil || s.sender == nil {
-		return
+// handleViewerRTCPPacket dispatches one RTCP packet read from a viewer's
+// sender; returns false only when the subscription is inactive and the read
+// loop should exit.
+func (r *sfuRouter) handleViewerRTCPPacket(subscription *sfuSubscription, packet rtcp.Packet) bool {
+	if nack, ok := packet.(*rtcp.TransportLayerNack); ok {
+		// M6-H attempt 10: never handle a NACK in the read
+		// loop. handleNACK's synchronous retransmit work
+		// (up to 512 WriteRTP calls per NACK, capped by
+		// maxSequencesPerNACK) drowned this
+		// loop at 5 fps and starved PLI/FIR (attempt 9:
+		// 132/1,000 tracks). Queue it for the worker and
+		// return to ReadRTCP at once.
+		subscription.mu.RLock()
+		if subscription.active {
+			subscription.enqueueNACK(nack)
+		}
+		subscription.mu.RUnlock()
+		return true
+	}
+	if remb, ok := packet.(*rtcp.ReceiverEstimatedMaximumBitrate); ok {
+		subscription.observeREMB(remb)
+		return true
+	}
+	if rr, ok := packet.(*rtcp.ReceiverReport); ok {
+		subscription.observeReceiverReport(rr)
+		return true
+	}
+	// FIX 8: drop a duplicate PLI/FIR (a re-sent feedback
+	// from the retry loop, or a late-arriving original).
+	// The first copy is the one that counts; a second copy
+	// forwarded upstream would break the wait's
+	// exact-equality check (one PLI/FIR per viewer).
+	// M7-H attempt 4: count PLI/FIR at receipt, before
+	// translation. A packet that arrived but was rejected
+	// (wrong SSRC) or arrived after deactivation still
+	// arrived — that is exactly what "received" must mean,
+	// so this counts unconditionally.
+	now := time.Now()
+	switch packet.(type) {
+	case *rtcp.PictureLossIndication:
+		if subscription.shouldDeduplicateFeedback("pli", now) {
+			return true
+		}
+		subscription.recordPLIReceivedAt(now)
+	case *rtcp.FullIntraRequest:
+		if subscription.shouldDeduplicateFeedback("fir", now) {
+			return true
+		}
+		subscription.recordFIRReceivedAt(now)
+	}
+	translated, kind, err := r.translateFeedback(subscription, packet)
+	if err != nil {
+		r.recordError(fmt.Errorf("translate viewer %s feedback: %w", subscription.viewerID, err))
+		return true
+	}
+	if translated == nil {
+		return true
+	}
+	subscription.mu.RLock()
+	if !subscription.active {
+		subscription.mu.RUnlock()
+		return false
+	}
+	subscription.mu.RUnlock()
+	source := subscription.currentSource()
+	if source != nil {
+		r.enqueueUpstreamFeedback(source, translated, kind, subscription)
+	}
+	return true
+}
+
+func (s *sfuSubscription) adaptationInputs() (uint32, *adaptiveRenditionController, []string, bool) {
+	if s.sender == nil {
+		return 0, nil, nil, false
 	}
 	params := s.sender.GetParameters()
 	if len(params.Encodings) == 0 || params.Encodings[0].SSRC == 0 {
+		return 0, nil, nil, false
+	}
+	s.mu.RLock()
+	adaptation := s.adaptation
+	candidates := append([]*sfuPublishedTrack(nil), s.candidateSources...)
+	s.mu.RUnlock()
+	if adaptation == nil {
+		return 0, nil, nil, false
+	}
+	availableRIDs := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		availableRIDs = append(availableRIDs, candidate.key.Layer)
+	}
+	return uint32(params.Encodings[0].SSRC), adaptation, availableRIDs, true
+}
+
+func (s *sfuSubscription) observeREMB(remb *rtcp.ReceiverEstimatedMaximumBitrate) {
+	if remb == nil {
+		return
+	}
+	senderSSRC, adaptation, availableRIDs, ok := s.adaptationInputs()
+	if !ok {
 		return
 	}
 	if len(remb.SSRCs) > 0 {
 		matches := false
 		for _, ssrc := range remb.SSRCs {
-			if ssrc == uint32(params.Encodings[0].SSRC) {
+			if ssrc == senderSSRC {
 				matches = true
 				break
 			}
@@ -12030,23 +12066,33 @@ func (s *sfuSubscription) observeREMB(remb *rtcp.ReceiverEstimatedMaximumBitrate
 			return
 		}
 	}
-	s.mu.RLock()
-	adaptation := s.adaptation
-	candidates := append([]*sfuPublishedTrack(nil), s.candidateSources...)
-	s.mu.RUnlock()
-	if adaptation == nil {
-		return
-	}
-	availableRIDs := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		availableRIDs = append(availableRIDs, candidate.key.Layer)
-	}
 	estimate, _, accepted := adaptation.observeREMB(remb.Bitrate, time.Now(), availableRIDs)
 	if !accepted {
 		return
 	}
 	s.rembReceived.Add(1)
 	s.bandwidthEstimateKbps.Store(int64(estimate))
+}
+
+func (s *sfuSubscription) observeReceiverReport(rr *rtcp.ReceiverReport) {
+	if rr == nil || len(rr.Reports) == 0 {
+		return
+	}
+	senderSSRC, adaptation, availableRIDs, ok := s.adaptationInputs()
+	if !ok {
+		return
+	}
+	for _, report := range rr.Reports {
+		if report.SSRC != senderSSRC {
+			continue
+		}
+		lossFraction := float64(report.FractionLost) / 255.0
+		estimate, _, accepted := adaptation.observeLossReport(lossFraction, time.Now(), availableRIDs)
+		if accepted {
+			s.bandwidthEstimateKbps.Store(int64(estimate))
+		}
+		return
+	}
 }
 
 func (r *sfuRouter) nackWorker(subscription *sfuSubscription) {
