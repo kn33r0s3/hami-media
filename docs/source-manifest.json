@@ -141,7 +141,7 @@
     "docs/current-code-architecture-atlas/06-main-go-symbol-groups.md": "69bcfcbf805d0ccda4615a2502b871f8a0fb8029cb0c8fdb690f613e03bd20ac",
     "docs/current-code-architecture-atlas/07-main-go-and-hamicore-symbols-part-1.md": "19fa0ec6e059012da25ebdb37eac5c3bc89786db7a06b800f803fa9bc9e5c5dc",
     "docs/current-code-architecture-atlas/08-hamicore-livestate-packager-symbols.md": "d699418f0bf765a281936f884cca7881b3c6f4e3f47a390c7f93e1aeee5062cf",
-    "docs/current-code-architecture-atlas/09-go-test-inventory-part-1.md": "730bf8b5300f2088228ad994c22a6ed087a5e97f6ad811fc7e45d605aceaebca",
+    "docs/current-code-architecture-atlas/09-go-test-inventory-part-1.md": "30f0f18c2369e907d1226c0113f41352b2c77b013ebfaedbcba939b0faebe800",
     "docs/current-code-architecture-atlas/10-go-test-inventory-part-2.md": "468d4ff12a08761197b5f17754881623f075f381808cb1e142153842d132d126",
     "docs/current-code-architecture-atlas/11-browser-and-scripts-inventory.md": "ab7952e950ca3149dbe26317c837dfdff7959fde831341e04d50bc6fd1367d25",
     "docs/current-code-architecture-atlas/12-repository-assets-crosswalk-dependencies.md": "d1474f0ac8008c8958cb4e7146f97bc587fb5e46ae4e560b6966d82a4e99c2bf",
