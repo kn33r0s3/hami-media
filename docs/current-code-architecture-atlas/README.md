@@ -178,3 +178,17 @@ The atlas is a source-pinned architecture and inventory, not a guarantee that ev
 
 
 **Incremental Hami Live application integration (14 December 2026):** Chapter 11 now records the independent app-owned account and room-directory backend under examples/android/hami-live/demo-server. Hami Live owns email/username account records, demo JSON storage, guest/account session issuance and app-room membership/placement. It continues to import the root hami-media-client package as its only media client. The backend provisions rooms and requests scoped tokens through existing Hami Media admin/token interfaces, then exposes only the SDK client routes behind a same-origin proxy. The customer screen supports email/password account creation and sign-in plus guest entry. The JSON database and process-memory sessions are demo-only; external-network audio/video and physical-device acceptance remain open.
+
+
+**Incremental Hami Core delivery-intelligence note (19 December 2026):** The
+read-only `hami-media core delivery-intelligence` command is wired through
+`internal/hamicore/core.go` into
+`internal/hamicore/delivery_intelligence.go`. It reads only hash-verified
+`delivery_observation` events from the existing Core ledger, reports median
+and median absolute deviation for five supported aggregate delivery metrics,
+and retains event IDs and source evidence classes. It explicitly blocks
+per-viewer sustainable bandwidth, marginal media value per bit,
+deadline-weighted packet repair, and topology break-even until the current
+telemetry can support those models. Chapter 7 maps the new declarations;
+Appendix B maps its five tests. This is a T10 research aid: no RTP hot-path,
+SFU forwarding, queue, adaptation, or serving default is modified.

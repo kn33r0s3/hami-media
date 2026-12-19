@@ -90,6 +90,7 @@ This crosswalk is the quickest way to locate the owning source for a runtime beh
 | Benchmark scoring and stall attribution | `latency.go`, `stallgate.go`, `main.go` | `latency_measure_test.go`, proof tests |
 | Fault injection and impairment | `faultinject.go`, `impairment.go` | `main.go` proof configuration |
 | Hami Core learning/ledger | `internal/hamicore/core.go`, `discovery.go` | `architecture.go`, `delivery.go`, `operator.go`, platform readers |
+| Hami Core delivery intelligence | `internal/hamicore/core.go` (`Run` dispatch), `delivery_intelligence.go` | hash-verified `core.go` ledger reader; `delivery.go` observation schema; `discovery.go` REAL/TEST/MOCK/HYPOTHESIS classes; `delivery_intelligence_test.go`; `docs/hami-core-v0.md` |
 | Hami Core managed SFU trials | `internal/hamicore/operator.go` | root executable HTTP/Pion endpoints; `core.go` ledger |
 | Direct media experiment | `internal/hamicore/directmedia.go`, `directmedia_worker.go` | `core.go`, OS readers; intentionally separate from SFU |
 | Direct browser-to-browser WebRTC | `peer_signal.go`, `sdk/web/hami-direct.js` | `serve.go`, `sdk/web/hami.js` |
