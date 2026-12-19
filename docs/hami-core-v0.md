@@ -115,3 +115,47 @@ operations, and unbounded hardware control.
 
 No commit, push, deployment, firewall change, or public service exposure was
 performed.
+
+
+## Delivery Intelligence v1 (read-only)
+
+Hami Core exposes a read-only summary command:
+
+```sh
+./hami-media core delivery-intelligence -store results/hami-core-v0/knowledge.jsonl -min-samples 3
+```
+
+The command reads the hash-verified append-only ledger and summarizes only
+`delivery_observation` records. It does not open a network connection, write
+to the ledger, or change Hami-media runtime behavior.
+
+The first measurement set is intentionally narrow:
+
+| Metric | Formula | Boundary |
+|---|---|---|
+| SFU CPU cost density | CPU seconds / GiB of forwarded RTP payload | SFU process CPU; payload bytes only |
+| Queue-drop density | server queue drops / 1,000 forwarded RTP packets | Server queue pressure, not receiver packet loss |
+| Average subscriber payload intensity | forwarded payload Mbps / active subscribers | Aggregate average, not an individual viewer |
+| Fanout amplification | forwarded RTP payload / ingress RTP payload | SFU payload counters only |
+| Host transmit comparison | host-wide interface transmit / forwarded RTP payload | Includes unrelated host processes |
+
+The report uses the median and median absolute deviation (MAD) across available
+intervals. These are descriptive summaries, not confidence intervals,
+capacity guarantees, or forecasts. A repeat-count gate is reported separately
+and does not turn the measurements into a statistical guarantee.
+
+The serving path now also consumes RTCP ReceiverReport loss feedback for
+rendition step-down in the T04 media-control path. That control signal is not
+yet exported as time-aligned per-subscriber evidence in the aggregate stats
+ledger, so this Core report does not claim to measure the effectiveness of
+individual viewer adaptation.
+
+Four research models remain explicitly blocked until their required signals
+exist: per-viewer sustainable bandwidth, marginal media value per bit,
+deadline-weighted packet repair, and topology break-even. The current
+authenticated stats endpoint exposes room/server aggregates; it does not
+expose the receiver-specific and packet-deadline signals needed to estimate
+those models honestly.
+
+This is a T10 research aid only. It does not close T02-T09, change an SFU
+default, alter the RTP hot path, or establish a production recommendation.

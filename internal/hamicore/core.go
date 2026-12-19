@@ -556,6 +556,8 @@ func Run(args []string) error {
 		return runCoreObserveSFUCommand(args[1:])
 	case "observe-delivery":
 		return runCoreObserveDeliveryCommand(args[1:])
+	case "delivery-intelligence":
+		return runCoreDeliveryIntelligenceCommand(args[1:])
 	case "cycle":
 		return runCoreCycleCommand(args[1:])
 	case "evolve":
@@ -579,7 +581,7 @@ func Run(args []string) error {
 	case "verify":
 		return runCoreVerifyCommand(args[1:])
 	default:
-		return fmt.Errorf("unknown core command %q (want observe, observe-sfu, observe-delivery, cycle, evolve, investigate, operate, direct-media, discover, discovery-agent, agent, prepare-livekit, probe-gpu, verify)", args[0])
+		return fmt.Errorf("unknown core command %q (want observe, observe-sfu, observe-delivery, delivery-intelligence, cycle, evolve, investigate, operate, direct-media, discover, discovery-agent, agent, prepare-livekit, probe-gpu, verify)", args[0])
 	}
 }
 
@@ -591,6 +593,8 @@ func printHamiCoreUsage(out io.Writer) {
 	fmt.Fprintln(out, "  hami-media core observe-sfu [-store PATH] [-url http://127.0.0.1:8095/stats]")
 	fmt.Fprintln(out, "  hami-media core observe-delivery [-store PATH] [-url http://127.0.0.1:8095/stats] [-interval 5s] [-count 10]")
 	fmt.Fprintln(out, "    Records authenticated SFU counters, host/interface network counters, valid interval deltas, and delivery-economics ratios.")
+	fmt.Fprintln(out, "  hami-media core delivery-intelligence [-store PATH] [-min-samples 3]")
+	fmt.Fprintln(out, "    Reads verified delivery evidence and reports descriptive metrics plus unavailable research inputs; read-only.")
 	fmt.Fprintln(out, "  hami-media core cycle [-store PATH]")
 	fmt.Fprintln(out, "  hami-media core evolve [-store PATH]")
 	fmt.Fprintln(out, "  hami-media core investigate [-store PATH]")
