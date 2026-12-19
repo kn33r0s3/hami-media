@@ -1,5 +1,17 @@
 # Session log
 
+## 2026-12-19 — T09 V5 preregistration amendment (Option A) & uncertified 720p30 M5 ladder
+
+- **Track and order:** T09 — Matched LiveKit OSS verification (`10/11`, `V5` amendment only; no `T09` benchmark run executed). `T02–T08` remain upstream.
+- **Scope item:** `V5` — append-only amendment resolving the `5 fps` vs `720p30` preregistration mismatch in `docs/livekit-comparison-oss.md` (§10) while keeping `docs/benchmark-preregistration.json` immutable.
+- **Owner decision:** Option A (`720p30` at exact `1.2 Mbps` target bitrate, `60s @ 30 fps` derived `1,800`-frame per-viewer gate, zero unexplained frame loss, zero queue drops, `p95 <= 100 ms`, `p99 <= 150 ms`). Approvals `7.9` and `8.11` remain unapproved (`BLOCKED_EXTERNAL`).
+- **Uncertified local M5 `720p30` (`1.2 Mbps`) `sfu-single` observations (`-allow-unsafe-host`, `1f9ca68`):**
+  - `1 × 100` (`60s`): `100/100` viewers, `0` drops, `1,802/1,802` frames, `p50=3.89 ms`, `p95=7.53 ms`, `p99=16.27 ms`, `173.8 MiB` RSS (`measurement_pass=true`), `+0.00M` swap / `+0` `Swapouts`.
+  - `1 × 300` (`62s`): `300/300` viewers, `0` drops, `1,862/1,862` frames, `p50=10.55 ms`, `p95=27.65 ms`, `p99=89.88 ms`, `467.0 MiB` RSS (`bad_viewers=0`; `measurement_pass=false` solely due to `-allow-unsafe-host`), `+0.00M` swap / `+0` `Swapouts`.
+  - `1 × 500` (`62s`, `HAMI_SFU_EGRESS_SHARDS=0` vs `8`): `SHARDS=0` achieved `482/500` 0-drop (`76` drops), `p99=207.27 ms`, `718.4 MiB` RSS; `SHARDS=8` degraded to `249/500` 0-drop (`2,665` drops), `p99=301.54 ms`, `763.7 MiB` RSS — confirming direct fan-out (`SHARDS=0`) remains the right default.
+  - `2 × 500` (`60s`): `563/1,000` 0-drop (`5,525` drops), `p99=315.68 ms`, `1,520.3 MiB` RSS, `+0.00M` swap / `+0` `Swapouts`.
+  - `4 × 500` (`60s`): `399/2,000` 0-drop (`24,426` drops), `p99=519.26 ms`, `3,317.1 MiB` RSS, `+0.00M` swap / `+0` `Swapouts`.
+
 ## 2026-12-19 — T02–T10 verification & token-refresh browser fixture alignment (TEST)
 
 - **Track and order:** T02 — Session lifecycle, signaling, reconnect, and recovery (`3/11`, parent maintenance gate `T00` `1/11`). T02 remains OPEN for remote/separate-network recovery and native `iceConnectionState=failed`.

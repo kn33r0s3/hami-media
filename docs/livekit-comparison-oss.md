@@ -129,3 +129,14 @@ If falsified, this document is updated to say so, and Rule 1 applies: nothing in
 **G2 is open.** The current working tree contains public ICE address/UDP range configuration for `serve`, browser tokens carrying short-lived TURN REST credentials, and SDK code that applies those TURN settings. The TURN server REST-auth path is also present. Those implementation changes have passed the recorded local safe test suite, but the source changes are not yet synced, and no viewer on a different network has been shown to receive media through the advertised SFU/TURN addresses. Do not label G2 resolved until that remote media receipt and corresponding TURN relay allocation are observed. This draft does not support a claim about public serving until then.
 
 Before any number in §4 is quoted publicly, G2 (real socket serving) must be resolved and a fresh `scripts/test-all.sh` run recorded under `results/test-all/`. Until then this doc is internal-only.
+
+---
+
+## 10. Amendment 2026-12-19 (V5 — Owner-selected Option A: 720p30 workload reconciliation)
+
+**Status:** append-only amendment to the frozen `2026-11-25` preregistration ([benchmark-preregistration.json](./benchmark-preregistration.json)). The frozen JSON and original win bar (`2x` CPU/RSS per subscriber per Mbps or `2x` viewers at `p99 <= 150 ms`) remain **immutable**.
+
+- **Owner decision (19 Dec 2026):** Selected **Option A** — align the matched LiveKit OSS `v1.13.11` comparison workload to **`720p30` (`1280×720`, `30 fps`, H.264 baseline, `bf=0`, keyframe interval `2s`, exact `1.2 Mbps` / `1,200 kbps` target bitrate)** instead of the `5 fps` (`302/302` frame) clip.
+- **Matching frame-count gate:** The receiver frame gate is derived directly from the exact `60`-second, `30`-fps source (**`1,800` frames per viewer** for a `60s` steady-state window, zero unexplained frame loss, zero queue drops, `p95 <= 100 ms`, `p99 <= 150 ms`). Both Hami-media and LiveKit OSS must ingest the exact same `1.2 Mbps`, `30 fps` source clip and frame gate.
+- **Optimization target:** Maximize `(successfully delivered media bits) / (server CPU cost)` subject to the latency, loss, and queue-drop constraints above, alongside raw CPU/RSS, delivered bitrate, `p95`/`p99`, recovery, and run-to-run variance across at least three stable trials (`V12`).
+- **Remaining prerequisite before `T09` execution:** Dedicated Linux host + separate load-generator machine (`V6`) and upstream `T02–T08` gates remain `BLOCKED_EXTERNAL` / open. No matched LiveKit comparison result is claimed by this amendment.

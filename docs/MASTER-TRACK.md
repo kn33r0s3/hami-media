@@ -496,11 +496,15 @@ commands, exit codes, and evidence artifacts when work is performed.
    reproducible from the recorded commit and configuration, with hashes
    recorded before any comparison run.
 5. **V5 — Amend the preregistration for the clip/profile mismatch** — parent
-   track: T09. **Evidence: REPORTED.** Resolve the 5-fps clip versus 720p30
-   contradiction using the owner's explicit choice of option A or B. Do not
-   alter the frozen preregistration. **Acceptance:** a dated, append-only
-   amendment with the selected source metadata and matching frame gate is
-   committed before any run. **Blocked until the owner selects A or B.**
+   track: T09. **Status: COMPLETE (amendment committed 19 Dec 2026).**
+   Resolved the 5-fps clip versus 720p30 contradiction per the owner's explicit
+   selection of **Option A** (`720p30` at exact `1.2 Mbps` target bitrate with
+   the `60`-second, `30`-fps derived **`1,800`-frame** per-viewer gate). The
+   frozen `docs/benchmark-preregistration.json` and
+   original win bar remain immutable; the dated, append-only amendment is
+   recorded in `docs/livekit-comparison-oss.md` §10 before any matched run.
+   `T09` execution remains blocked on `V6` (dedicated Linux host and separate
+   load generator) and upstream `T02–T08` gates.
 6. **V6 — Prepare Linux host and separate load generator** — parent track:
    T09. **Evidence: REPORTED.** Use owner-provided infrastructure and record
    its hardware/software baseline. **Acceptance:** both systems and network
