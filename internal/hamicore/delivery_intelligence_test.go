@@ -3,6 +3,7 @@ package hamicore
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,7 +25,7 @@ func TestCoreDeliveryIntelligenceUsesMedianAndMAD(t *testing.T) {
 			Deltas: coreDeliveryDeltas{
 				SFUIntervalSeconds:              metric(intervals[index], "seconds"),
 				ServerCPUPercentOfOneCore:       metric(100, "percent"),
-				RTPForwardedPayloadBytes:        counter(1 << 30, "bytes"),
+				RTPForwardedPayloadBytes:        counter(1<<30, "bytes"),
 				RTPQueueDrops:                   counter(queueDrops[index], "packets"),
 				RTPForwardedPackets:             counter(100, "packets"),
 				ForwardedPerActiveSubscriber:    metric(float64(index+1)*125_000, "bytes/second/subscriber"),
@@ -130,7 +131,7 @@ func TestCoreDeliveryIntelligenceCommandIsReadOnly(t *testing.T) {
 		Deltas: coreDeliveryDeltas{
 			SFUIntervalSeconds:        metric(1, "seconds"),
 			ServerCPUPercentOfOneCore: metric(10, "percent"),
-			RTPForwardedPayloadBytes:  counter(1 << 20, "bytes"),
+			RTPForwardedPayloadBytes:  counter(1<<20, "bytes"),
 		},
 	}
 	if _, err := appendCoreEvent(store, "delivery_observation", "hami-core-delivery-test-fixture/v1", observation); err != nil {
@@ -149,7 +150,7 @@ func TestCoreDeliveryIntelligenceCommandIsReadOnly(t *testing.T) {
 	runErr := runCoreDeliveryIntelligenceCommand([]string{"-store", store})
 	_ = writer.Close()
 	os.Stdout = oldStdout
-	output, readErr := os.ReadAll(reader)
+	output, readErr := io.ReadAll(reader)
 	_ = reader.Close()
 	if runErr != nil {
 		t.Fatalf("run delivery-intelligence: %v", runErr)
