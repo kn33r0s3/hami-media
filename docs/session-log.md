@@ -1,5 +1,31 @@
 # Session log
 
+## 2026-12-19 — T02–T10 verification & token-refresh browser fixture alignment (TEST)
+
+- **Track and order:** T02 — Session lifecycle, signaling, reconnect, and recovery (`3/11`, parent maintenance gate `T00` `1/11`). T02 remains OPEN for remote/separate-network recovery and native `iceConnectionState=failed`.
+- **Scope:** Revalidate all locally runnable T02 browser recovery gates, full Go unit/integration and race suites, browser SDK suite, and T00–T10 readiness/blocker boundaries on `c2483cc` (`main`).
+- **Existing owners:** `sdk/web/hami.js` (`_attachMediaPeerListeners`, `_handleMediaPeerState`, `_beginMediaReconnect`, `_recoverMediaPeer`), `test/browser_e2e.mjs` (`T02TokenRefresh`, `T02TerminalFailure`, `T02UDPImpairment`, `T02ServerRestart`), `token_refresh_test.go`, `server_restart_test.go`, `udp_impairment_test.go`.
+- **Fix applied (`test/browser_e2e.mjs:3938`):** `TestBrowserServeTokenRefreshReconnect` hung inside Chromium 156 native `RTCPeerConnection.close()` (`pc.close.started` emitted without `pc.close.completed`) after the 60-second expiry wait while using the default fake capture device (`syntheticVideo = false`). Switching `startPublisher('demo', 't02-token-publisher', '1m', true)` to the existing moving-canvas `syntheticVideo = true` fixture (matching the other T02 recovery scenarios) resolved the renderer stall; `TestBrowserServeTokenRefreshReconnect` then passed (`62.81s`, `pass: true`, `providerCalls: 1` publisher / `2` viewer, `publisherTokenRefreshed: true`, `viewerTokenRefreshed: true`, `publisherIdentityPreserved: true`, `viewerIdentityPreserved: true`, `cleanedEndpoints: true`).
+- **Local browser recovery results (macOS arm64, Chrome for Testing `156.0.8078.4`):**
+  - `TestBrowserServeTerminalFailureReconnect`: PASS (`30.23s`; `aggregateFailureRecoveryPass: true`, `genuineICEFailed: false`, `publisherOnlyImpairmentObserved: true` with `824` dropped reads / `46` dropped writes vs `0`/`0` on viewer, `viewerMediaRecovered: true` `30 -> 60` frames, `audioPacketsResumed: true`, `ghostCheck: true`, `automaticCleanupPassed: true`).
+  - `TestBrowserServeServerRestartRecovery`: PASS (`24.59s`).
+  - `TestBrowserServeUDPImpairmentReconnect`: PASS (`40.22s`).
+  - `TestBrowserServeTokenRefreshReconnect`: PASS (`62.81s`).
+  - `TestBrowserServeInitialICEFailureReconnect` (non-gating native-ICE diagnostic `HAMI_RUN_BROWSER_INITIAL_ICE_FAILURE=1`): exited 1 as expected (`91.42s`; `232` rejected STUN Binding requests, `genuineICEFailed: false`, `cleanupPassed: true`).
+- **Full non-browser validation:**
+  - `node --test sdk/web/hami.test.js sdk/web/livestate.test.js sdk/web/hami-direct.test.js sdk/web/peertree.test.js sdk/web/index.test.js`: 78/78 passed.
+  - `go vet ./...`: exit 0.
+  - `go test -count=1 ./...`: PASS (`hami-media` `218.020s`, `internal/hamicore` `15.309s`, `internal/livestate` `1.802s`, `outputs` `1.121s`; `cmd/hami-core` and `cmd/hami-packager` have no test files).
+  - `go test -race -count=1 ./...`: PASS (`hami-media` `228.284s`, `internal/hamicore` `20.512s`, `internal/livestate` `1.727s`, `outputs` `2.136s`).
+  - `python3 scripts/test_source_manifest.py`: 5/5 passed; `python3 scripts/test_write_test_summary.py`: 1/1 passed.
+  - `python3 scripts/leak-scan.py .`: `333 files, 0 leak(s)`.
+  - `python3 scripts/atlas-coverage.py`: PASS (`13 chapters, 16 local links`; non-fatal stale-pin warning vs `c2483cc`).
+- **Remaining `BLOCKED_EXTERNAL` / host gates across T02–T10:**
+  - **T02 / T03:** Separate-network / real-phone mobile-data testing (`docs/approval-register.md` item `7.9` awaiting owner approval; no public HTTPS/ICE/TURN deployment).
+  - **T05:** M5 MacBook capacity repeat blocked by host swap preflight (`sysctl vm.swapusage`: `used = 3927.94M` > `512 MiB` limit); named low-end PC (`1,024` identities) and `10+5,000` real-media target require dedicated hardware/runs.
+  - **T07:** External penetration test (`8.11` awaiting approval); `govulncheck` not installed on host.
+  - **T08 / T09 / T10:** Multi-host failover (`T08`), matched LiveKit OSS v1.13.11 benchmark (`T09` blocked by V5 preregistration A/B choice and V6 separate Linux host/load generator), and downstream `T10` differentiators remain open.
+
 ## 2026-12-13 — T02 aggregate-disconnect recovery and exact-main CI (TEST)
 
 - **Track and order:** T02 — Session lifecycle, signaling, reconnect, and recovery; 3/11. T02 remains OPEN.

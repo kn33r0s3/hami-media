@@ -3935,7 +3935,7 @@ async function main() {
     // ICE gathering and first signaling exchange. The old 2s TTL occasionally
     // expired before POST /publisher on slower CI runners, so the test failed
     // before it reached the intended reconnect/refresh scenario.
-    const publisher = await startPublisher('demo', 't02-token-publisher', '1m');
+    const publisher = await startPublisher('demo', 't02-token-publisher', '1m', true);
     const viewer = await startViewer('demo', 't02-token-viewer', 1, '1m');
     const initialPublisherToken = await publisher.cdp.evalScript(`client.token`);
     const initialViewerToken = await viewer.cdp.evalScript(`(() => {
