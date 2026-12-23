@@ -167,3 +167,18 @@ that local uncommitted or untracked changes were checked.
 
 No VM, browser, network, capacity, or LiveKit benchmark was run for this
 documentation-only change. No runtime or production capability is claimed.
+
+## 2026-12-23 — T05 max-scale proof configuration regression
+
+**Task anchor**
+- Track/order: T05 capacity; T00 remains the recurring repository-truth gate.
+- Exact scope clause: T05 purpose, “make room availability and active media capacity measurable, predictable, and safely admitted.”
+- Existing owner: `main.go:buildSFUScaleProofConfig`, `sfuScaleMaxViewersPerPublisher`, `sfuScaleMaxViewers`, and the existing scale-config tests in `main_test.go`.
+- Classification: the scale builder and 500-per-publisher / 10,000-total code limits already exist; exact 20 × 400 configuration coverage was absent.
+- Acceptance: assert 20 publisher tracks, 8,000 selected viewer mappings, 400 mappings per track, a distinct fault injector per viewer, 5-fps interval, RTCP exercise, and the existing strict latency-scoring settings.
+
+**Change:** add `TestBuildSFUScaleProofConfigSupportsTwentyByFourHundred` beside the existing 20 × 500 configuration test. This verifies configuration construction only; it does not create PeerConnections, send RTP, or measure capacity.
+
+**Execution status:** not run in this environment. The available Go toolchain is 1.23.2 while `go.mod` requires Go 1.26.0, and this environment cannot resolve GitHub for a checkout. The owner directed a push so the exact test can be run on the Mac. This is the one-time handoff exception recorded in `docs/stop-rules.md`, not a VM test pass.
+
+**Evidence boundary:** `capacity.go` automatic anchors remain unchanged at 20 publishers / 7,500 viewers. The six historical 20 × 8,000 strict passes recorded in `REPORT.md` and `docs/capacity.md` are not upgraded to a current-HEAD result. No runtime, capacity, security, or release claim is made.

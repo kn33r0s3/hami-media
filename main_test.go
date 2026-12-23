@@ -2000,6 +2000,67 @@ func TestBuildSFUScaleProofConfigSupportsTwentyByFiveHundred(t *testing.T) {
 	}
 }
 
+func TestBuildSFUScaleProofConfigSupportsTwentyByFourHundred(t *testing.T) {
+	const (
+		publishers          = 20
+		viewersPerPublisher = 400
+		totalViewers         = publishers * viewersPerPublisher
+	)
+
+	config, err := buildSFUScaleProofConfig(publishers, viewersPerPublisher)
+	if err != nil {
+		t.Fatalf("build 20-publisher/400-viewer config: %v", err)
+	}
+	if got, want := config.proofID, "m6h-scale-p20-vpp400-v8000-fps5"; got != want {
+		t.Fatalf("proof ID = %q, want %q", got, want)
+	}
+	if len(config.tracks) != publishers || len(config.viewerTrackIndexes) != totalViewers {
+		t.Fatalf("scale config has %d publishers and %d viewers, want %d and %d",
+			len(config.tracks), len(config.viewerTrackIndexes), publishers, totalViewers)
+	}
+	if len(config.faultInjection) != totalViewers {
+		t.Fatalf("scale config has %d viewer fault injectors, want %d",
+			len(config.faultInjection), totalViewers)
+	}
+
+	seenInjectors := make(map[*faultInjector]struct{}, totalViewers)
+	for viewerIndex := 1; viewerIndex <= totalViewers; viewerIndex++ {
+		viewerID := fmt.Sprintf("hami-sfu-viewer-%d", viewerIndex)
+		injector := config.faultInjection[viewerID]
+		if injector == nil {
+			t.Fatalf("scale config has no fault injector for %s", viewerID)
+		}
+		if _, exists := seenInjectors[injector]; exists {
+			t.Fatalf("scale config reuses a fault injector for %s", viewerID)
+		}
+		seenInjectors[injector] = struct{}{}
+	}
+	if config.videoInterval != 200*time.Millisecond {
+		t.Fatalf("video interval = %s, want 200ms (5 fps)", config.videoInterval)
+	}
+	if config.feedbackSettleDelay != 60*time.Second {
+		t.Fatalf("feedback settle delay = %s, want 60s for scale proofs", config.feedbackSettleDelay)
+	}
+	if !config.measureLatency || !config.exerciseRTCP ||
+		config.scoringMode != sfuScoringStrict ||
+		config.maxP99 != LatencyP99Max ||
+		config.maxDissolved != 0.01 {
+		t.Fatalf("proof gates = latency %t, RTCP %t, scoring %q, p99 %s, dissolved %g",
+			config.measureLatency, config.exerciseRTCP, config.scoringMode,
+			config.maxP99, config.maxDissolved)
+	}
+
+	viewersPerTrack := make([]int, len(config.tracks))
+	for _, trackIndex := range config.viewerTrackIndexes {
+		viewersPerTrack[trackIndex]++
+	}
+	for trackIndex, viewers := range viewersPerTrack {
+		if viewers != viewersPerPublisher {
+			t.Fatalf("track %d has %d viewers, want %d", trackIndex, viewers, viewersPerPublisher)
+		}
+	}
+}
+
 func TestBuildSFUScaleProofConfigEnforcesTotalViewerLimit(t *testing.T) {
 	if _, err := buildSFUScaleProofConfig(21, 500); err == nil {
 		t.Fatal("scale config accepted more than 10000 total viewers")

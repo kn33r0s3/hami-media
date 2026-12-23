@@ -51,3 +51,16 @@ and pull.” For this sync only, that instruction authorizes proceeding without
 a fresh J7 VM run. This is not a VM pass and does not change evidence status.
 The leak scan and applicable local checks remain required; all other phase
 gates remain in force. T02 and T03 remain OPEN.
+
+## 2026-12-23 — One-time owner-directed max-scale test handoff
+
+The owner explicitly directed: “keep doing code and push to GH at the end,
+so we run from Mac and see and fix success happens until.” For this
+test-only T05 change, the owner authorizes syncing the exact 20-publisher ×
+400-viewer configuration regression to the existing `main` branch before a
+fresh VM run, so it can be executed on the owner's Mac. This is a handoff for
+local validation, not a VM pass, capacity pass, or production claim.
+
+This exception does not authorize Docker, paid infrastructure, another
+branch, force-push, changing capacity anchors, or promoting the historical
+8,000-viewer result. All other stop gates remain in force.
