@@ -182,3 +182,9 @@ documentation-only change. No runtime or production capability is claimed.
 **Execution status:** not run in this environment. The available Go toolchain is 1.23.2 while `go.mod` requires Go 1.26.0, and this environment cannot resolve GitHub for a checkout. The owner directed a push so the exact test can be run on the Mac. This is the one-time handoff exception recorded in `docs/stop-rules.md`, not a VM test pass.
 
 **Evidence boundary:** `capacity.go` automatic anchors remain unchanged at 20 publishers / 7,500 viewers. The six historical 20 × 8,000 strict passes recorded in `REPORT.md` and `docs/capacity.md` are not upgraded to a current-HEAD result. No runtime, capacity, security, or release claim is made.
+
+**Atlas inventory correction (23 Dec 2026):** the first exact-head CI run
+reported that the new `main_test.go` declaration was missing from the
+architecture atlas test inventory. Add the declaration to
+`docs/current-code-architecture-atlas/10-go-test-inventory-part-2.md`.
+This corrects the documentation inventory; it adds no capacity evidence.
