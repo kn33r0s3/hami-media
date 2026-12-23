@@ -188,3 +188,10 @@ reported that the new `main_test.go` declaration was missing from the
 architecture atlas test inventory. Add the declaration to
 `docs/current-code-architecture-atlas/10-go-test-inventory-part-2.md`.
 This corrects the documentation inventory; it adds no capacity evidence.
+
+**Gofmt correction (23 Dec 2026):** exact-head CI included `main_test.go`
+in its formatting failure. The new test's constant alignment was corrected
+after running `gofmt -d` on the extracted function with the available local
+Go 1.23.2 formatter. This is formatting evidence only; the repository's
+remaining pre-existing unformatted Go files are listed in the exact-head CI
+log, and the Go package tests have not yet run on this change.

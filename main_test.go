@@ -2004,7 +2004,7 @@ func TestBuildSFUScaleProofConfigSupportsTwentyByFourHundred(t *testing.T) {
 	const (
 		publishers          = 20
 		viewersPerPublisher = 400
-		totalViewers         = publishers * viewersPerPublisher
+		totalViewers        = publishers * viewersPerPublisher
 	)
 
 	config, err := buildSFUScaleProofConfig(publishers, viewersPerPublisher)
