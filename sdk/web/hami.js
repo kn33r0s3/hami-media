@@ -324,7 +324,8 @@
           await this.join();
         } else {
           await this.subscribeTracks(this._subscriptionTracks, {
-            layer: this._subscriptionLayer
+            layer: this._subscriptionLayer,
+            _legacyTransceivers: this._subscriptionUsesLegacyTransceivers === true
           });
         }
         return;

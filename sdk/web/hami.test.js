@@ -946,6 +946,40 @@ test('media recovery re-arms active state if lifecycle cleanup cleared it', asyn
   await client.leave();
 });
 
+test('legacy one-track subscription reconnect preserves negotiated layout and selection', async () => {
+  const errors = [];
+  const { client, peers, calls, posts } = newClient({
+    autoReconnect: true,
+    viewerID: 'stable-viewer',
+    subscriberID: 'stable-subscriber',
+    onError: error => errors.push(error)
+  });
+  client._reconnectDelay = async () => {};
+  let memberLookups = 0;
+  client.getMembers = async () => {
+    memberLookups++;
+    throw new Error('membership metadata unavailable');
+  };
+  await client.subscribe('stable-publisher', 'video-track', { layer: 'middle' });
+  const original = client.pc;
+  original.setICEState('failed');
+  await client._viewerReconnectPromise;
+
+  assert.equal(memberLookups, 0, 'legacy reconnect must not require roster metadata');
+  assert.deepEqual(errors, []);
+  assert.equal(peers.length, 2);
+  assert.equal(original.closed, true);
+  assert.equal(client.pc, peers[1]);
+  assert.deepEqual(calls.map(call => call.track), ['video', 'audio', 'video', 'audio']);
+  assert.deepEqual(posts.map(call => call.path), ['/viewer', '/viewer/leave', '/viewer']);
+  assert.equal(posts[2].body.room_id, posts[0].body.room_id);
+  assert.equal(posts[2].body.viewer_id, 'stable-viewer');
+  assert.equal(posts[2].body.subscriber_id, 'stable-subscriber');
+  assert.deepEqual(posts[2].body.key, posts[0].body.key);
+  assert.equal(posts[2].body.key.layer, 'middle');
+  await client.leave();
+});
+
 test('duplicate terminal callbacks do not start concurrent reconnect attempts', async () => {
   const { client, peers, posts } = newClient({ autoReconnect: true });
   client._reconnectDelay = async () => {};

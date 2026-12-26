@@ -104,7 +104,9 @@ The client waits 16 seconds after an ICE `disconnected` state before retrying
 retries after `failed` or `closed`. Before replacement, it releases the old
 publisher or viewer endpoint through the existing leave route. Retries preserve
 the same room, participant/subscriber IDs, token, local stream, and selected
-viewer tracks. A reconnected event stream rehydrates the current room member
+viewer tracks. Legacy single-track `subscribe()` also preserves its original
+two-transceiver negotiation without requiring a new member-roster lookup. A
+reconnected event stream rehydrates the current room member
 list. Authentication failures
 are reported through `onError` and stop retrying unless `tokenProvider`
 returns a valid replacement token. The provider is called for an expired

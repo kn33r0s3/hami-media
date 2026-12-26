@@ -1,5 +1,14 @@
 # Session log
 
+## 2026-12-26 — T02 preserve legacy subscription mode during viewer recovery
+
+- **Track and order:** T02 — session lifecycle, signaling, reconnect, and recovery (3/11; T00 pre-edit scan 1/11). Base `1161d8ea1e4be89f4fcc71d00000f67473b41059`, clean isolated checkout of public main.
+- **Scope:** “preserve local tracks and identity” and “publisher/viewer recovery”; retain existing subscription negotiation and endpoint cleanup.
+- **Existing owners/classification:** Production browser SDK `sdk/web/hami.js` (`HamiClient._recoverMediaPeer`, `subscribe`, `subscribeTracks`, `_subscriptionUsesLegacyTransceivers`, `switchLayer`) and `sdk/web/hami.test.js`. Legacy one-track negotiation and automatic recovery were already production-wired; recovery failed to forward the stored transceiver-mode flag. Preserve the existing owner, with no change to public API, server contract or forwarding core.
+- **Fail before/pass after:** `node --test --test-name-pattern='legacy one-track subscription reconnect' sdk/web/hami.test.js` failed on the unmodified SDK (`12 !== 0` roster lookups, metadata unavailable) and passed after forwarding the flag. The regression asserts the original and replacement video/audio transceiver order, same room, viewer/subscriber IDs, selected key and layer, exactly one old-endpoint leave before rejoin, and no metadata lookup or reported error.
+- **SDK suite:** `node --test sdk/web/hami.test.js sdk/web/livestate.test.js sdk/web/hami-direct.test.js sdk/web/peertree.test.js sdk/web/index.test.js`: 79/79 passed (78/78 baseline) on isolated Linux amd64, Node v24.24.0. This is fake-peer SDK unit evidence. No native ICE-failed or remote-network gate is promoted.
+- **Additional validation and blocker:** Go 1.26.0 `go build -o /tmp/hami-media-t02 .` passed. The existing `TestBrowserServeTerminalFailureReconnect` was attempted with Chrome for Testing 159.0.8154.112 but failed before browser startup during Pion local-interface enumeration (`netlinkrib: operation not permitted`), also on the permitted isolated retry. This is an environment blocker rather than media or reconnect evidence. No remote/mobile or load test was attempted.
+
 ## 2026-12-19 — T04 RTCP-derived RTT (RFC 3550 A - LSR - DLSR) wired into adaptation
 
 - **Track and order:** T04 — Media correctness, loss recovery, quality, and adaptation (`5/11`; `T00` maintenance gate `1/11`).
