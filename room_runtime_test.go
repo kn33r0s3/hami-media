@@ -395,6 +395,11 @@ func TestBrowserStatsRequireAdminForRoomNames(t *testing.T) {
 	if err := server.initializeRooms("room-a", 4, cfg); err != nil {
 		t.Fatal(err)
 	}
+	defer func() {
+		if err := server.closeRooms(); err != nil {
+			t.Errorf("close rooms: %v", err)
+		}
+	}()
 	if _, err := server.rooms.createRoom("room-b", "H264", cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +449,6 @@ func TestBrowserStatsRequireAdminForRoomNames(t *testing.T) {
 			}
 		}
 		now := time.Now()
-		router.mu.Lock()
 		for _, sample := range feedbackSamples {
 			subscription := &sfuSubscription{adaptation: newAdaptiveRenditionController("top")}
 			subscription.receiverReportFractionLost.Store(sample.loss)
@@ -455,16 +459,17 @@ func TestBrowserStatsRequireAdminForRoomNames(t *testing.T) {
 			// Room shutdown closes every viewer peer, as production viewers always have one.
 			peer, err := webrtc.NewPeerConnection(webrtc.Configuration{})
 			if err != nil {
-				router.mu.Unlock()
+				release()
 				t.Fatal(err)
 			}
+			router.mu.Lock()
 			router.viewers[sample.viewer] = &sfuViewer{
 				id:            sample.viewer,
 				peer:          peer,
 				subscriptions: map[sfuTrackKey]*sfuSubscription{{}: subscription},
 			}
+			router.mu.Unlock()
 		}
-		router.mu.Unlock()
 		router.rtpIngressPackets.Store(sample.ingressPackets)
 		router.rtpIngressPayloadBytes.Store(sample.ingressBytes)
 		router.rtpForwarded.Store(sample.forwardedPackets)
@@ -476,11 +481,6 @@ func TestBrowserStatsRequireAdminForRoomNames(t *testing.T) {
 		router.rtpQueueWaitSamples.Store(sample.queueWaitSamples)
 		release()
 	}
-	defer func() {
-		if err := server.closeRooms(); err != nil {
-			t.Errorf("close rooms: %v", err)
-		}
-	}()
 
 	handler := browserStatsHandler(server)
 	publicResponse := httptest.NewRecorder()

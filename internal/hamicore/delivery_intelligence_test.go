@@ -69,8 +69,8 @@ func TestCoreDeliveryIntelligenceUsesMedianAndMAD(t *testing.T) {
 			if item.Status != "available" || item.Median == nil || item.MedianAbsoluteDeviation == nil {
 				t.Fatalf("%s not available: %+v", name, item)
 			}
-			// Deviations are float differences (0.05-0.03), so compare with a tolerance.
-			if math.Abs(*item.Median-wantMedian) > 1e-9 || math.Abs(*item.MedianAbsoluteDeviation-wantMAD) > 1e-9 {
+			// Deviations are float differences (0.05-0.03); retain a tight tolerance.
+			if !(math.Abs(*item.Median-wantMedian) <= 1e-9 && math.Abs(*item.MedianAbsoluteDeviation-wantMAD) <= 1e-9) {
 				t.Fatalf("%s median/MAD = %v/%v, want %v/%v", name, *item.Median, *item.MedianAbsoluteDeviation, wantMedian, wantMAD)
 			}
 			if item.RepeatStatus != "repeat_count_met_descriptive_only" {
@@ -206,7 +206,7 @@ func TestCoreDeliveryIntelligenceNoObservationsIsExplicit(t *testing.T) {
 		t.Fatalf("empty-ledger report = %+v", report)
 	}
 	for _, item := range report.Metrics {
-		if item.Status != "unavailable" || item.Median != nil || item.SampleCount != 0 {
+		if item.Status != "unavailable" || item.Median != nil || item.MedianAbsoluteDeviation != nil || item.SampleCount != 0 {
 			t.Fatalf("empty-ledger metric invented a value: %+v", item)
 		}
 	}
