@@ -80,35 +80,35 @@ type coreDeliveryRoomDelta struct {
 }
 
 type coreDeliveryDeltas struct {
-	SFUIntervalSeconds                coreDeliveryMetric       `json:"sfu_sampling_interval_seconds"`
-	HostIntervalSeconds               coreDeliveryMetric       `json:"host_sampling_interval_seconds"`
-	IntervalsAligned                  string                   `json:"host_sfu_interval_alignment"`
-	RTPIngressPackets                 coreDeliveryCounterDelta `json:"rtp_ingress_packets"`
-	RTPIngressPayloadBytes            coreDeliveryCounterDelta `json:"rtp_ingress_payload_bytes"`
-	RTPForwardedPackets               coreDeliveryCounterDelta `json:"rtp_forwarded_packets"`
-	RTPForwardedPayloadBytes          coreDeliveryCounterDelta `json:"rtp_forwarded_payload_bytes"`
-	RTPQueueDrops                     coreDeliveryCounterDelta `json:"rtp_queue_drops"`
-	IngressPayloadBytesPerSecond      coreDeliveryMetric       `json:"ingress_payload_bytes_per_second"`
-	ForwardedPayloadBytesPerSecond    coreDeliveryMetric       `json:"forwarded_payload_bytes_per_second"`
-	ForwardedToIngressAmplification   coreDeliveryMetric       `json:"forwarded_to_ingress_amplification"`
-	ForwardedPerActiveSubscriber      coreDeliveryMetric       `json:"forwarded_payload_bytes_per_second_per_active_subscriber"`
-	ForwardedPerPublisher             coreDeliveryMetric       `json:"forwarded_payload_bytes_per_second_per_active_publisher"`
-	HostTransmitToForwardedPayload    coreDeliveryMetric       `json:"host_transmit_to_forwarded_payload_ratio"`
-	HostTransmitMinusForwardedPayload coreDeliveryMetric       `json:"host_transmit_minus_forwarded_payload_bytes_per_second"`
-	ServerCPUPercentOfOneCore         coreDeliveryMetric       `json:"server_cpu_percent_of_one_core"`
-	PacketLoss                        coreDeliveryMetric       `json:"packet_loss_packets"`
-	Retransmissions                   coreDeliveryMetric       `json:"retransmission_packets"`
-	PerTrackForwarding                coreDeliveryMetric       `json:"per_track_forwarding"`
-	ReceiverFeedbackEligibleSubscriptionCount coreDeliveryMetric `json:"receiver_feedback_eligible_subscription_count"`
-	ReceiverReportFreshSubscriptionCount coreDeliveryMetric `json:"receiver_report_fresh_subscription_count"`
-	ReceiverRTTFreshSubscriptionCount coreDeliveryMetric `json:"receiver_rtt_fresh_subscription_count"`
-	ReceiverReportCoverageFraction coreDeliveryMetric `json:"receiver_report_coverage_fraction"`
-	ReceiverRTTP50MS coreDeliveryMetric `json:"receiver_rtt_p50_ms"`
-	ReceiverRTTP95MS coreDeliveryMetric `json:"receiver_rtt_p95_ms"`
-	ReceiverLossP50Fraction coreDeliveryMetric `json:"receiver_loss_p50_fraction"`
-	ReceiverLossP95Fraction coreDeliveryMetric `json:"receiver_loss_p95_fraction"`
-	ReceiverLossMaxFraction coreDeliveryMetric `json:"receiver_loss_max_fraction"`
-	Rooms                             []coreDeliveryRoomDelta  `json:"rooms"`
+	SFUIntervalSeconds                        coreDeliveryMetric       `json:"sfu_sampling_interval_seconds"`
+	HostIntervalSeconds                       coreDeliveryMetric       `json:"host_sampling_interval_seconds"`
+	IntervalsAligned                          string                   `json:"host_sfu_interval_alignment"`
+	RTPIngressPackets                         coreDeliveryCounterDelta `json:"rtp_ingress_packets"`
+	RTPIngressPayloadBytes                    coreDeliveryCounterDelta `json:"rtp_ingress_payload_bytes"`
+	RTPForwardedPackets                       coreDeliveryCounterDelta `json:"rtp_forwarded_packets"`
+	RTPForwardedPayloadBytes                  coreDeliveryCounterDelta `json:"rtp_forwarded_payload_bytes"`
+	RTPQueueDrops                             coreDeliveryCounterDelta `json:"rtp_queue_drops"`
+	IngressPayloadBytesPerSecond              coreDeliveryMetric       `json:"ingress_payload_bytes_per_second"`
+	ForwardedPayloadBytesPerSecond            coreDeliveryMetric       `json:"forwarded_payload_bytes_per_second"`
+	ForwardedToIngressAmplification           coreDeliveryMetric       `json:"forwarded_to_ingress_amplification"`
+	ForwardedPerActiveSubscriber              coreDeliveryMetric       `json:"forwarded_payload_bytes_per_second_per_active_subscriber"`
+	ForwardedPerPublisher                     coreDeliveryMetric       `json:"forwarded_payload_bytes_per_second_per_active_publisher"`
+	HostTransmitToForwardedPayload            coreDeliveryMetric       `json:"host_transmit_to_forwarded_payload_ratio"`
+	HostTransmitMinusForwardedPayload         coreDeliveryMetric       `json:"host_transmit_minus_forwarded_payload_bytes_per_second"`
+	ServerCPUPercentOfOneCore                 coreDeliveryMetric       `json:"server_cpu_percent_of_one_core"`
+	PacketLoss                                coreDeliveryMetric       `json:"packet_loss_packets"`
+	Retransmissions                           coreDeliveryMetric       `json:"retransmission_packets"`
+	PerTrackForwarding                        coreDeliveryMetric       `json:"per_track_forwarding"`
+	ReceiverFeedbackEligibleSubscriptionCount coreDeliveryMetric       `json:"receiver_feedback_eligible_subscription_count"`
+	ReceiverReportFreshSubscriptionCount      coreDeliveryMetric       `json:"receiver_report_fresh_subscription_count"`
+	ReceiverRTTFreshSubscriptionCount         coreDeliveryMetric       `json:"receiver_rtt_fresh_subscription_count"`
+	ReceiverReportCoverageFraction            coreDeliveryMetric       `json:"receiver_report_coverage_fraction"`
+	ReceiverRTTP50MS                          coreDeliveryMetric       `json:"receiver_rtt_p50_ms"`
+	ReceiverRTTP95MS                          coreDeliveryMetric       `json:"receiver_rtt_p95_ms"`
+	ReceiverLossP50Fraction                   coreDeliveryMetric       `json:"receiver_loss_p50_fraction"`
+	ReceiverLossP95Fraction                   coreDeliveryMetric       `json:"receiver_loss_p95_fraction"`
+	ReceiverLossMaxFraction                   coreDeliveryMetric       `json:"receiver_loss_max_fraction"`
+	Rooms                                     []coreDeliveryRoomDelta  `json:"rooms"`
 }
 
 type coreDeliveryObservation struct {
@@ -208,10 +208,10 @@ func buildCoreDeliveryObservation(
 		Endpoint:      sfu.Endpoint,
 		SFU:           sfu,
 		MetricAvailability: map[string]string{
-			"packet_loss":          "unavailable_packet_loss_counts_not_exposed_by_stats_api",
-			"retransmissions":      "unavailable_stats_api_does_not_expose_retransmissions",
-			"per_track_forwarding": "unavailable_stats_api_exposes_room_aggregates_not_track_counters",
-			"server_rss":           "unavailable_stats_api_exposes_heap_alloc_not_rss",
+			"packet_loss":             "unavailable_packet_loss_counts_not_exposed_by_stats_api",
+			"retransmissions":         "unavailable_stats_api_does_not_expose_retransmissions",
+			"per_track_forwarding":    "unavailable_stats_api_exposes_room_aggregates_not_track_counters",
+			"server_rss":              "unavailable_stats_api_exposes_heap_alloc_not_rss",
 			"receiver_feedback_scope": "unavailable_stats_response_omitted_receiver_feedback",
 		},
 		Entities: []coreEntity{
@@ -220,17 +220,17 @@ func buildCoreDeliveryObservation(
 		},
 	}
 	for metricName, fieldNames := range map[string][]string{
-		"active_room_count":           {"active_rooms"},
-		"rtp_ingress_packets":         {"rtp_ingress_packets"},
-		"rtp_ingress_payload_bytes":   {"rtp_ingress_payload_bytes"},
-		"rtp_forwarded_packets":       {"rtp_forwarded_packets"},
-		"rtp_forwarded_payload_bytes": {"rtp_forwarded_payload_bytes"},
-		"rtp_queue_drops":             {"rtp_queue_drops"},
-		"rtp_queue_depth":             {"rtp_queue_depth"},
-		"publisher_count":             {"publishers"},
-		"subscriber_count":            {"subscribers"},
-		"process_heap_alloc_bytes":    {"process_heap_alloc_bytes"},
-		"process_cpu_seconds":         {"process_cpu_seconds"},
+		"active_room_count":                        {"active_rooms"},
+		"rtp_ingress_packets":                      {"rtp_ingress_packets"},
+		"rtp_ingress_payload_bytes":                {"rtp_ingress_payload_bytes"},
+		"rtp_forwarded_packets":                    {"rtp_forwarded_packets"},
+		"rtp_forwarded_payload_bytes":              {"rtp_forwarded_payload_bytes"},
+		"rtp_queue_drops":                          {"rtp_queue_drops"},
+		"rtp_queue_depth":                          {"rtp_queue_depth"},
+		"publisher_count":                          {"publishers"},
+		"subscriber_count":                         {"subscribers"},
+		"process_heap_alloc_bytes":                 {"process_heap_alloc_bytes"},
+		"process_cpu_seconds":                      {"process_cpu_seconds"},
 		"receiver_feedback_eligible_subscriptions": {"receiver_feedback:eligible_subscriptions", "receiver_feedback:receiver_feedback_freshness_window_ms"},
 		"receiver_report_fresh_subscriptions":      {"receiver_feedback:receiver_report_fresh_subscriptions", "receiver_feedback:receiver_feedback_freshness_window_ms"},
 		"receiver_rtt_fresh_subscriptions":         {"receiver_feedback:receiver_rtt_fresh_subscriptions", "receiver_feedback:receiver_feedback_freshness_window_ms"},
@@ -421,35 +421,35 @@ func buildCoreDeliveryDeltas(
 	previous *coreDeliveryObservation,
 ) coreDeliveryDeltas {
 	result := coreDeliveryDeltas{
-		SFUIntervalSeconds:                unavailableMetric("seconds", "first sample establishes cumulative counters only"),
-		HostIntervalSeconds:               unavailableMetric("seconds", "first sample establishes cumulative counters only"),
-		IntervalsAligned:                  "unavailable_first_sample",
-		RTPIngressPackets:                 unavailableCounter("packets", "first sample establishes cumulative counters only"),
-		RTPIngressPayloadBytes:            unavailableCounter("bytes", "first sample establishes cumulative counters only"),
-		RTPForwardedPackets:               unavailableCounter("packets", "first sample establishes cumulative counters only"),
-		RTPForwardedPayloadBytes:          unavailableCounter("bytes", "first sample establishes cumulative counters only"),
-		RTPQueueDrops:                     unavailableCounter("packets", "first sample establishes cumulative counters only"),
-		IngressPayloadBytesPerSecond:      unavailableMetric("bytes/second", "first sample establishes cumulative counters only"),
-		ForwardedPayloadBytesPerSecond:    unavailableMetric("bytes/second", "first sample establishes cumulative counters only"),
-		ForwardedToIngressAmplification:   unavailableMetric("ratio", "requires valid non-zero ingress payload-byte delta"),
-		ForwardedPerActiveSubscriber:      unavailableMetric("bytes/second/subscriber", "requires a positive active subscriber count and valid interval"),
-		ForwardedPerPublisher:             unavailableMetric("bytes/second/publisher", "requires a positive active publisher count and valid interval"),
-		HostTransmitToForwardedPayload:    unavailableMetric("ratio", "requires aligned host and SFU counter intervals"),
-		HostTransmitMinusForwardedPayload: unavailableMetric("bytes/second", "requires aligned host and SFU counter intervals"),
-		ServerCPUPercentOfOneCore:         unavailableMetric("percent", "requires two valid process CPU samples"),
-		PacketLoss:                        unavailableMetric("packets", "stats API does not expose packet loss"),
-		Retransmissions:                   unavailableMetric("packets", "stats API does not expose retransmissions"),
-		PerTrackForwarding:                unavailableMetric("status", "stats API exposes forwarding aggregates per room, not per track"),
+		SFUIntervalSeconds:                        unavailableMetric("seconds", "first sample establishes cumulative counters only"),
+		HostIntervalSeconds:                       unavailableMetric("seconds", "first sample establishes cumulative counters only"),
+		IntervalsAligned:                          "unavailable_first_sample",
+		RTPIngressPackets:                         unavailableCounter("packets", "first sample establishes cumulative counters only"),
+		RTPIngressPayloadBytes:                    unavailableCounter("bytes", "first sample establishes cumulative counters only"),
+		RTPForwardedPackets:                       unavailableCounter("packets", "first sample establishes cumulative counters only"),
+		RTPForwardedPayloadBytes:                  unavailableCounter("bytes", "first sample establishes cumulative counters only"),
+		RTPQueueDrops:                             unavailableCounter("packets", "first sample establishes cumulative counters only"),
+		IngressPayloadBytesPerSecond:              unavailableMetric("bytes/second", "first sample establishes cumulative counters only"),
+		ForwardedPayloadBytesPerSecond:            unavailableMetric("bytes/second", "first sample establishes cumulative counters only"),
+		ForwardedToIngressAmplification:           unavailableMetric("ratio", "requires valid non-zero ingress payload-byte delta"),
+		ForwardedPerActiveSubscriber:              unavailableMetric("bytes/second/subscriber", "requires a positive active subscriber count and valid interval"),
+		ForwardedPerPublisher:                     unavailableMetric("bytes/second/publisher", "requires a positive active publisher count and valid interval"),
+		HostTransmitToForwardedPayload:            unavailableMetric("ratio", "requires aligned host and SFU counter intervals"),
+		HostTransmitMinusForwardedPayload:         unavailableMetric("bytes/second", "requires aligned host and SFU counter intervals"),
+		ServerCPUPercentOfOneCore:                 unavailableMetric("percent", "requires two valid process CPU samples"),
+		PacketLoss:                                unavailableMetric("packets", "stats API does not expose packet loss"),
+		Retransmissions:                           unavailableMetric("packets", "stats API does not expose retransmissions"),
+		PerTrackForwarding:                        unavailableMetric("status", "stats API exposes forwarding aggregates per room, not per track"),
 		ReceiverFeedbackEligibleSubscriptionCount: unavailableMetric("subscriptions", "receiver feedback object or eligibility count unavailable"),
-		ReceiverReportFreshSubscriptionCount: unavailableMetric("subscriptions", "receiver feedback object or report count unavailable"),
-		ReceiverRTTFreshSubscriptionCount: unavailableMetric("subscriptions", "receiver feedback object or RTT count unavailable"),
-		ReceiverReportCoverageFraction: unavailableMetric("fraction", "requires authenticated feedback counts and positive eligible-subscription denominator"),
-		ReceiverRTTP50MS: unavailableMetric("milliseconds", "no fresh valid RTT samples"),
-		ReceiverRTTP95MS: unavailableMetric("milliseconds", "no fresh valid RTT samples"),
-		ReceiverLossP50Fraction: unavailableMetric("fraction", "no fresh RTCP fraction-lost samples"),
-		ReceiverLossP95Fraction: unavailableMetric("fraction", "no fresh RTCP fraction-lost samples"),
-		ReceiverLossMaxFraction: unavailableMetric("fraction", "no fresh RTCP fraction-lost samples"),
-		Rooms:                             []coreDeliveryRoomDelta{},
+		ReceiverReportFreshSubscriptionCount:      unavailableMetric("subscriptions", "receiver feedback object or report count unavailable"),
+		ReceiverRTTFreshSubscriptionCount:         unavailableMetric("subscriptions", "receiver feedback object or RTT count unavailable"),
+		ReceiverReportCoverageFraction:            unavailableMetric("fraction", "requires authenticated feedback counts and positive eligible-subscription denominator"),
+		ReceiverRTTP50MS:                          unavailableMetric("milliseconds", "no fresh valid RTT samples"),
+		ReceiverRTTP95MS:                          unavailableMetric("milliseconds", "no fresh valid RTT samples"),
+		ReceiverLossP50Fraction:                   unavailableMetric("fraction", "no fresh RTCP fraction-lost samples"),
+		ReceiverLossP95Fraction:                   unavailableMetric("fraction", "no fresh RTCP fraction-lost samples"),
+		ReceiverLossMaxFraction:                   unavailableMetric("fraction", "no fresh RTCP fraction-lost samples"),
+		Rooms:                                     []coreDeliveryRoomDelta{},
 	}
 	if feedback := sfu.ReceiverFeedback; feedback != nil &&
 		available["receiver_feedback:receiver_feedback_freshness_window_ms"] &&

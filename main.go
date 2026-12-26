@@ -5951,26 +5951,26 @@ type sfuSubscription struct {
 	nackQueue       chan queuedNACK
 	rtpQueueClosed  bool
 	// nackQueueClosed records that nackQueue was closed; guarded by mu.
-	nackQueueClosed       bool
-	nackInFlight          atomic.Uint64
-	writeRTPOverride      func(*rtp.Packet) error
-	rembReceived          atomic.Uint64
-	bandwidthEstimateKbps atomic.Int64
+	nackQueueClosed            bool
+	nackInFlight               atomic.Uint64
+	writeRTPOverride           func(*rtp.Packet) error
+	rembReceived               atomic.Uint64
+	bandwidthEstimateKbps      atomic.Int64
 	rttKnown                   atomic.Bool
 	rttMs                      atomic.Int64
 	rttObservedAtUnixNano      atomic.Int64
 	receiverReportFractionLost atomic.Uint32
 	receiverReportAtUnixNano   atomic.Int64
 	srSentAtByLSR              map[uint32]time.Time
-	ridSwitches           atomic.Uint64
-	rtpQueueEnqueued      atomic.Uint64
-	rtpQueueDequeued      atomic.Uint64
-	rtpQueueDropped       atomic.Uint64
-	rtpIntentionalShed    atomic.Uint64
-	rtpWriteSucceeded     atomic.Uint64
-	rtpWriteFailed        atomic.Uint64
-	rtpQueueLimit         atomic.Int64
-	forwardingSample      func(time.Duration)
+	ridSwitches                atomic.Uint64
+	rtpQueueEnqueued           atomic.Uint64
+	rtpQueueDequeued           atomic.Uint64
+	rtpQueueDropped            atomic.Uint64
+	rtpIntentionalShed         atomic.Uint64
+	rtpWriteSucceeded          atomic.Uint64
+	rtpWriteFailed             atomic.Uint64
+	rtpQueueLimit              atomic.Int64
+	forwardingSample           func(time.Duration)
 }
 
 type sfuRouter struct {

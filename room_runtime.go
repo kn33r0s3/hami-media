@@ -415,17 +415,17 @@ const sfuReceiverFeedbackFreshnessWindow = 30 * time.Second
 // snapshots. The raw samples are private to the stats snapshot and are never
 // serialized or persisted.
 type sfuReceiverFeedbackMetrics struct {
-	EligibleSubscriptions              int      `json:"eligible_subscriptions"`
-	ReceiverReportFreshSubscriptions   int      `json:"receiver_report_fresh_subscriptions"`
-	ReceiverRTTFreshSubscriptions      int      `json:"receiver_rtt_fresh_subscriptions"`
-	ReceiverFeedbackFreshnessWindowMS  int      `json:"receiver_feedback_freshness_window_ms"`
-	ReceiverRTTP50MS                   *float64 `json:"receiver_rtt_p50_ms,omitempty"`
-	ReceiverRTTP95MS                   *float64 `json:"receiver_rtt_p95_ms,omitempty"`
-	ReceiverLossP50Fraction            *float64 `json:"receiver_loss_p50_fraction,omitempty"`
-	ReceiverLossP95Fraction            *float64 `json:"receiver_loss_p95_fraction,omitempty"`
-	ReceiverLossMaxFraction            *float64 `json:"receiver_loss_max_fraction,omitempty"`
-	rttSamplesMS                       []float64 `json:"-"`
-	lossSamples                        []float64 `json:"-"`
+	EligibleSubscriptions             int       `json:"eligible_subscriptions"`
+	ReceiverReportFreshSubscriptions  int       `json:"receiver_report_fresh_subscriptions"`
+	ReceiverRTTFreshSubscriptions     int       `json:"receiver_rtt_fresh_subscriptions"`
+	ReceiverFeedbackFreshnessWindowMS int       `json:"receiver_feedback_freshness_window_ms"`
+	ReceiverRTTP50MS                  *float64  `json:"receiver_rtt_p50_ms,omitempty"`
+	ReceiverRTTP95MS                  *float64  `json:"receiver_rtt_p95_ms,omitempty"`
+	ReceiverLossP50Fraction           *float64  `json:"receiver_loss_p50_fraction,omitempty"`
+	ReceiverLossP95Fraction           *float64  `json:"receiver_loss_p95_fraction,omitempty"`
+	ReceiverLossMaxFraction           *float64  `json:"receiver_loss_max_fraction,omitempty"`
+	rttSamplesMS                      []float64 `json:"-"`
+	lossSamples                       []float64 `json:"-"`
 }
 
 func (metrics *sfuReceiverFeedbackMetrics) add(other sfuReceiverFeedbackMetrics) {
@@ -472,8 +472,8 @@ func nearestRankPercentile(samples []float64, percentile int) *float64 {
 func (router *sfuRouter) receiverFeedbackStats(now time.Time) sfuReceiverFeedbackMetrics {
 	metrics := sfuReceiverFeedbackMetrics{
 		ReceiverFeedbackFreshnessWindowMS: int(sfuReceiverFeedbackFreshnessWindow / time.Millisecond),
-		rttSamplesMS: []float64{},
-		lossSamples:  []float64{},
+		rttSamplesMS:                      []float64{},
+		lossSamples:                       []float64{},
 	}
 	if router == nil {
 		return metrics
@@ -607,11 +607,11 @@ type sfuServerStats struct {
 	Subscriptions int            `json:"subscriptions"`
 	Rooms         []sfuRoomStats `json:"rooms"`
 	sfuForwardingMetrics
-	ReceiverFeedback *sfuReceiverFeedbackMetrics `json:"receiver_feedback,omitempty"`
-	ProcessCPUSeconds float64 `json:"process_cpu_seconds"`
-	ProcessCPUError   string  `json:"process_cpu_error,omitempty"`
-	ProcessHeapAlloc  uint64  `json:"process_heap_alloc_bytes"`
-	ProcessGoroutines int     `json:"process_goroutines"`
+	ReceiverFeedback  *sfuReceiverFeedbackMetrics `json:"receiver_feedback,omitempty"`
+	ProcessCPUSeconds float64                     `json:"process_cpu_seconds"`
+	ProcessCPUError   string                      `json:"process_cpu_error,omitempty"`
+	ProcessHeapAlloc  uint64                      `json:"process_heap_alloc_bytes"`
+	ProcessGoroutines int                         `json:"process_goroutines"`
 }
 
 func (server *m7hRemoteSFUServer) statsSnapshot() sfuServerStats {
