@@ -391,6 +391,81 @@ func TestAdaptiveReceiverReportHighRTTStepsDown(t *testing.T) {
 	}
 }
 
+func TestNACKSkipsLateRetransmitPastRTTPlayoutDeadline(t *testing.T) {
+	api := webrtc.NewAPI()
+	router, err := newSFURouter(api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = router.close() }()
+
+	pc, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pc.Close() }()
+	localTrack, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
+		MimeType:  webrtc.MimeTypeH264,
+		ClockRate: 90000,
+	}, "video-0", "stream-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender, err := pc.AddTrack(localTrack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	senderSSRC := uint32(sender.GetParameters().Encodings[0].SSRC)
+
+	now := time.Now()
+	source := &sfuPublishedTrack{
+		key:         sfuTrackKey{PublisherID: "pub-1", TrackID: "video-0", Layer: "top"},
+		packetClock: func() time.Time { return now },
+		packetCache: make(map[uint16]*rtp.Packet),
+	}
+	// Cache packet seq 10 at t-380ms (inside 500ms cache horizon, but with 300ms RTT
+	// -> one-way 150ms + 20ms decode margin = 170ms -> 380+170 = 550ms > 500ms deadline).
+	now = now.Add(-380 * time.Millisecond)
+	source.rememberPacket(&rtp.Packet{
+		Header:  rtp.Header{Version: 2, PayloadType: 102, SequenceNumber: 10, Timestamp: 9000, SSRC: 1},
+		Payload: []byte{0x41, 0x01},
+	}, layerDelta)
+	now = now.Add(380 * time.Millisecond)
+	source.packetClock = time.Now
+
+	var retransmittedCount int
+	sub := &sfuSubscription{
+		viewerID:        "viewer-deadline",
+		key:             source.key,
+		source:          source,
+		sender:          sender,
+		active:          true,
+		rtpQueue:        make(chan queuedRTP, 4),
+		retransmittedAt: make(map[uint16]time.Time),
+		writeRTPOverride: func(p *rtp.Packet) error {
+			retransmittedCount++
+			return nil
+		},
+	}
+	sub.activeSource.Store(source)
+	sub.rttMs.Store(300)
+	sub.rttKnown.Store(true)
+
+	nack := &rtcp.TransportLayerNack{
+		MediaSSRC: senderSSRC,
+		Nacks:     []rtcp.NackPair{{PacketID: 10}},
+	}
+	if err := router.handleNACK(sub, nack); err != nil {
+		t.Fatalf("handleNACK: %v", err)
+	}
+	if retransmittedCount != 0 {
+		t.Fatalf("retransmitted %d late packet(s) past RTT playout deadline, want 0", retransmittedCount)
+	}
+	if sub.keyframeNeededAt.Load() == 0 {
+		t.Fatal("expected keyframeNeededAt to be armed when late NACK packet was skipped")
+	}
+}
+
 // 6.6: keyframe-aligned switching, no gap > 1 GOP (2 s).
 func TestClusterCKeyframeAlignedSwitching(t *testing.T) {
 	now := time.Now()

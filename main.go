@@ -10681,13 +10681,20 @@ func (t *sfuPublishedTrack) evictExpiredPackets(now time.Time) {
 }
 
 func (t *sfuPublishedTrack) cachedPackets(sequences []uint16) ([]*rtp.Packet, []uint16) {
+	packets, missing, _ := t.cachedPacketsForDeadline(sequences, sfuRetransmitWindow)
+	return packets, missing
+}
+
+func (t *sfuPublishedTrack) cachedPacketsForDeadline(sequences []uint16, maxAge time.Duration) ([]*rtp.Packet, []uint16, int) {
 	t.packetMu.Lock()
 	// Job 4.3: a NACK must not be served a packet older than the
 	// window when no new packet has arrived to trigger eviction in
 	// rememberPacket — prune here too, under the same lock.
-	t.evictExpiredPackets(t.packetClockNow())
+	now := t.packetClockNow()
+	t.evictExpiredPackets(now)
 	packets := make([]*rtp.Packet, 0, len(sequences))
 	missing := make([]uint16, 0, len(sequences))
+	deadlineExpired := 0
 	seen := make(map[uint16]struct{}, len(sequences))
 	for _, sequence := range sequences {
 		if _, exists := seen[sequence]; exists {
@@ -10699,13 +10706,21 @@ func (t *sfuPublishedTrack) cachedPackets(sequences []uint16) ([]*rtp.Packet, []
 			missing = append(missing, sequence)
 			continue
 		}
+		if maxAge <= 0 {
+			deadlineExpired++
+			continue
+		}
+		if receivedAt, hasTime := t.packetReceivedAt[sequence]; hasTime && now.Sub(receivedAt) > maxAge {
+			deadlineExpired++
+			continue
+		}
 		packets = append(packets, packet)
 	}
 	t.packetMu.Unlock()
 	for index, packet := range packets {
 		packets[index] = copyRTPPacketWithSharedPayload(packet)
 	}
-	return packets, missing
+	return packets, missing, deadlineExpired
 }
 
 // claimUpstreamForwardable reserves missing sequences until their RTCP
@@ -12102,6 +12117,23 @@ func (s *sfuSubscription) recordSenderReport(lsr uint32, sentAt time.Time) {
 	s.srSentAtByLSR[lsr] = sentAt
 }
 
+const sfuRetransmitDecodeMargin = 20 * time.Millisecond
+
+func (s *sfuSubscription) retransmitDeadlineWindow() time.Duration {
+	if !s.rttKnown.Load() {
+		return sfuRetransmitWindow
+	}
+	rttMs := s.rttMs.Load()
+	if rttMs < 0 {
+		rttMs = 0
+	}
+	margin := (time.Duration(rttMs)*time.Millisecond)/2 + sfuRetransmitDecodeMargin
+	if sfuRetransmitWindow <= margin {
+		return 0
+	}
+	return sfuRetransmitWindow - margin
+}
+
 func (s *sfuSubscription) lookupSenderReport(lsr uint32) (sentAt time.Time, tracked bool, found bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -12515,13 +12547,16 @@ func (r *sfuRouter) handleNACK(subscription *sfuSubscription, feedback *rtcp.Tra
 		lost   []uint16
 	}
 	upstreamBySource := make(map[*sfuPublishedTrack]*upstreamNACKBatch)
+	deadlineWindow := subscription.retransmitDeadlineWindow()
+	totalDeadlineExpired := 0
 	for _, source := range sourceOrder {
 		sourceRoutes := routesBySource[source]
 		inputSequences := make([]uint16, 0, len(sourceRoutes))
 		for _, routed := range sourceRoutes {
 			inputSequences = append(inputSequences, routed.route.inputSequence)
 		}
-		packets, missing := source.cachedPackets(inputSequences)
+		packets, missing, deadlineExpired := source.cachedPacketsForDeadline(inputSequences, deadlineWindow)
+		totalDeadlineExpired += deadlineExpired
 		packetsBySequence := make(map[uint16]*rtp.Packet, len(packets))
 		for _, packet := range packets {
 			packetsBySequence[packet.SequenceNumber] = packet
@@ -12567,6 +12602,10 @@ func (r *sfuRouter) handleNACK(subscription *sfuSubscription, feedback *rtcp.Tra
 			releaseRTPPacketCopy(packet)
 		}
 	}()
+	if totalDeadlineExpired > 0 {
+		subscription.markNeedsKeyframe()
+		r.requestRecoveryKeyframe(subscription)
+	}
 	var retransmitted uint64
 	for _, packet := range cached {
 		sent, err := subscription.writeRTP(packet)
