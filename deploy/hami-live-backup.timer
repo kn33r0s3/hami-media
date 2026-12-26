@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly copy of the Hami Live database
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=600
+Persistent=true
+
+[Install]
+WantedBy=timers.target

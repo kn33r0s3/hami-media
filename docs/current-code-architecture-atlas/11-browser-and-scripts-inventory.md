@@ -4,17 +4,17 @@ These assets are embedded by `serve.go` or used by the standalone sample/test ha
 
 | File | Declared functions / methods | Responsibility |
 |---|---|---|
-| `sdk/web/hami.js` | Top-level: `simulcastEncodingParameters`, `HamiError`, `scrubDetail`, `setH264CodecPreference`, `HamiClient`, `iceConfigFromToken`, `decodeTokenClaims`. `HamiClient` methods: `_post`, `_tokenRequirement`, `_tokenIsValid`, `_ensureToken`, `_get`, `_attachMediaPeerListeners`, `_syncMediaPeerDisconnectGrace`, `_handleMediaPeerState`, `_beginMediaReconnect`, `_recoverMediaPeer`, `_reconnectDelay`, `_cancelReconnectDelay`, `publish`, `replaceVideoTrack`, `subscribe`, `join`, `muteAudio`, `muteVideo`, `shareScreen`, `stopScreenShare`, `stopPublishing`, `connectEvents`, `_openEventSource`, `_rehydrateEventMembers`, `_handleEventStreamFailure`, `sendPeerSignal`, `hasRole`, `getRTCConfiguration`, `sendChat`, `getMembers`, `getPeers`, `switchLayer`, `getState`, `leave`. | Browser WebRTC client; token-aware publish/viewer peer negotiation; optional application-supplied token refresh with room/subject/role/expiry validation and concurrent deduplication; optional simulcast; opt-in bounded media reconnect after terminal state or 16-second grace while either ICE or aggregate PeerConnection state is disconnected; bounded event-stream reconnect and room-member rehydration; H.264 codec preference; track replace/screen share/mute; SSE members/chat/peer events; explicit leave and cancellation. |
-| `sdk/web/hami-direct.js` | Top-level: `HamiDirectPeer`, local `cleanup`, `onOpen`, `waitForIceGatheringComplete`, `check`. `HamiDirectPeer` methods: `_ensureEvents`, `waitForSignalingReady`, `_newPeerConnection`, `_newSignalID`, `_bindStateChannel`, `_wirePeer`, `offer`, `_acceptOffer`, `handleSignal`, `sendState`, `close`, `closeAll`. | Separate direct WebRTC peer connections and replaceable LiveState channel; incoming offers are explicitly authorized by the caller callback; direct media does not traverse the SFU router. |
+| `sdk/web/hami.js` | Top-level: `simulcastEncodingParameters`, `HamiError`, `scrubDetail`, `withOpusDTX`, `setH264CodecPreference`, `HamiClient`, `iceConfigFromToken`, `decodeTokenClaims`, `hasCandidate`, `withTimeout`, `untilClosed`, `closePeer`, `ignore`, `isFrom`, `matchTracks`. `HamiClient` methods: `_post`, `_tokenRequirement`, `_tokenIsValid`, `_ensureToken`, `_get`, `_attachMediaPeerListeners`, `_syncMediaPeerDisconnectGrace`, `_handleMediaPeerState`, `_beginMediaReconnect`, `_startMediaRecovery`, `_refreshSelectedTracks`, `_recoverMediaPeer`, `_reconnectDelay`, `_cancelReconnectDelay`, `publish`, `_publishStream`, `replaceVideoTrack`, `subscribe`, `_resubscribeAfterRejoin`, `join`, `muteAudio`, `muteVideo`, `shareScreen`, `stopScreenShare`, `stopPublishing`, `connectEvents`, `_openEventSource`, `_rehydrateEventMembers`, `_noteEventMember`, `_rejoinedUnseen`, `_handleEventStreamFailure`, `sendPeerSignal`, `hasRole`, `getRTCConfiguration`, `sendChat`, `getMembers`, `getPeers`, `switchLayer`, `_switchLayer`, `getState`, `leave`. | Browser WebRTC client; token-aware publish/viewer peer negotiation; optional application-supplied token refresh with room/subject/role/expiry validation and concurrent deduplication; optional simulcast; opt-in bounded media reconnect after terminal state or 16-second grace while either ICE or aggregate PeerConnection state is disconnected; bounded event-stream reconnect and room-member rehydration; H.264 codec preference; track replace/screen share/mute; SSE members/chat/peer events; explicit leave and cancellation. |
+| `sdk/web/hami-direct.js` | Top-level: `HamiDirectPeer`, local `cleanup`, `waitForIceGatheringComplete`, `check`. `HamiDirectPeer` methods: `_ensureEvents`, `waitForSignalingReady`, `_newPeerConnection`, `_newSignalID`, `_bindStateChannel`, `_wirePeer`, `offer`, `_acceptOffer`, `handleSignal`, `sendState`, `close`, `closeAll`. | Separate direct WebRTC peer connections and replaceable LiveState channel; incoming offers are explicitly authorized by the caller callback; direct media does not traverse the SFU router. |
 | `sdk/web/livestate.js` | `fail`, `toUint64`, `toInt64`, `asBytes`, `validate`, `encode`, `decode`, `Receiver`, `copyState`, `createReplaceableStateChannel`, `sendState`, `bindStateReceiver`; `Receiver.apply`, `Receiver.getState`. | Binary state frame format, field/payload validation, encoding/decoding, epoch and sequence handling, snapshots/replace operations and unreliable unordered DataChannel setup. |
 | `sdk/web/peertree.js` | `planFanout`. | Deterministic bounded-child peer-tree topology planner; a topology helper, not a server-side SFU subscription scheduler. |
-| `sdk/web/README.md`, `sdk/web/index.cjs`, `sdk/web/index.mjs`, `sdk/web/index.d.ts`, `sdk/web/index.test.js`, `sdk/web/index.types.test.ts` | Package integration guide, CommonJS/ESM entrypoints, TypeScript API declarations, and runtime/type-import tests for `hami-media-client`. Package metadata and `HamiClient.VERSION` are aligned at 0.5.0; the TypeScript package-import test uses pinned TypeScript 7.0.2. No full supported-browser matrix is established. |
-| `sdk/web/hami.test.js` | Test doubles/helpers discovered: `fakePeerConnection`, `newClient`; WebRTC fake methods include `addTransceiver`, `createOffer`, `setLocalDescription`, `setRemoteDescription`, `close`, `getUserMedia`, `pcFactory`. | Browser SDK tests, including stale publisher/viewer callback suppression after PeerConnection replacement and aggregate-only disconnect grace/recovery when ICE stays connected. |
+| `sdk/web/README.md`, `sdk/web/index.cjs`, `sdk/web/index.mjs`, `sdk/web/index.d.ts`, `sdk/web/index.d.mts`, `sdk/web/index.test.js`, `sdk/web/index.types.test.ts`, `sdk/web/index.types.test.mts` | Package integration guide, CommonJS/ESM entrypoints, TypeScript API declarations, and runtime/type-import tests for `hami-media-client`. Package metadata and `HamiClient.VERSION` are aligned at 0.5.0; the TypeScript package-import test uses pinned TypeScript 7.0.2. No full supported-browser matrix is established. |
+| `sdk/web/hami.test.js` | Test doubles/helpers discovered: `fakePeerConnection`, `newClient`; WebRTC fake methods include `addTransceiver`, `createOffer`, `setLocalDescription`, `setRemoteDescription`, `close`, `getUserMedia`, `pcFactory`. | Browser SDK tests, including stale publisher/viewer callback suppression after PeerConnection replacement and aggregate-only disconnect grace/recovery when ICE stays connected, and legacy single-track viewer recovery retaining its selected key, requested layer, identities, and transceiver layout after one unsuccessful best-effort roster lookup. |
 | `sdk/web/hami-direct.test.js` | `FakeDataChannel`, `FakePeerConnection`, `fakeClient`; fake peer methods include `constructor`, `send`, `close`, `addTrack`, `createDataChannel`, `createOffer`, `createAnswer`, `setLocalDescription`, `setRemoteDescription`, `getRTCConfiguration`, `hasRole`, `_pcFactory`, `sendPeerSignal`, `authorizeIncomingOffer`, `signalingWaiter`. | Direct peer signaling, role and state-channel tests. |
 | `sdk/web/livestate.test.js` | DataChannel test helpers include `createDataChannel`, `onState`. | LiveState encode/decode/receiver/DataChannel tests. |
 | `sdk/web/peertree.test.js` | No named function declaration at top level detected. | Peer-tree planner tests. |
 | `examples/browser-token.js` | `parseHamiServerURI`, `inspectHamiToken`, `checkHamiServer`, `requestBrowserToken`. | Example-only URL validation, token claim inspection, health check and local browser token request. |
-| examples/android/hami-live/ | MainActivity reads a build-time HTTPS app-backend origin, hosts the Android WebView and gates camera/microphone permissions; hami-live-entry.js imports HamiClient from the root hami-media-client package; index.html owns email/password sign-up/sign-in, guest entry, app-room discovery, publishing, viewing, chat, mute and leave through that SDK; demo-server/server.mjs owns application users, salted scrypt password hashes, guest/account sessions, app-room catalogue/membership, one-server media placement, token issuance orchestration (dual publish+subscribe for hosts, subscribe-only for viewers), a route-allowlisted same-origin Hami client proxy and SSE forwarding; demo-server/demo-database.json is the sample seed; demo-server/server.test.mjs exercises app identity, room provisioning, authorization, proxy and account behavior; Gradle bundles the root package into generated WebView assets. | Independent app/backend built around Hami Media only; no second WebRTC client, embedded Go SFU, external media provider, or app-owned signaling. JSON account DB and in-memory sessions are demo-only; account verification/recovery and production persistence are absent. The local app suite passes 19/19 backend tests plus the frontend/package-boundary check; a public HTTP smoke test confirmed app signup, room provisioning, scoped token minting and member proxy. External-network AV and device install remain unverified. |
+| `examples/android/hami-live/` | Page (`web/js/`): `main` (routes), `api`, `feed` (event stream), `viewer` (`Viewer`), `publisher` (`Publisher`), `stage`, `chat`, `card`, `ui`, `native` and `screens/{discover,watch,studio,account,admin,room}`. Server (`demo-server/`): `server` (settings, commands), `app` (rules and routes), `store` (SQLite, migrations, import of the old JSON file), `broadcasts` (life of a broadcast, reconciler), `feed`, `media` (rooms, tokens, signaling proxy), `http`, `testing`. Android: `MainActivity`. Tests: `demo-server/server.test.mjs`, `web/test/`, `test/e2e.test.mjs` with `test/browser.mjs`; `scripts/check-frontend.mjs`, `scripts/dev.mjs`. | Independent application on top of the SDK and the HTTP interface. An app room is permanent; each broadcast gets its own media room. No second WebRTC client, no SFU, no signing secret in the page or the app. The admin-only verification view shows requirement IDs, components, narrowly scoped live probes, timestamps and application-server environment; gates lacking version-bound evidence remain unverified. State per feature: `CAPABILITIES.md` there. |
 | `examples/feed.html` | Vertical-feed integration example using the packaged browser client. |
 | `examples/relay-tree.html` | Experimental peer relay-tree UI/planning example; not a production relay scheduler. |
 | `examples/direct-peer.html` | `log`, `setStatus`, `waitForOpen`, `opened`, `closed`, `cleanup`, `makeRTCConfiguration`, `installDirectPeer`, `refreshStats`. | Direct peer demo page; direct WebRTC session lifecycle and diagnostics. |
@@ -26,6 +26,7 @@ These assets are embedded by `serve.go` or used by the standalone sample/test ha
 | `test/playout-test.mjs` | `countPlayoutStalls`. | Browser playout-stall sampling. |
 | `test/test_codec_capabilities.html` | `run`. | Browser codec capability inspection. |
 | `test/web-sdk-test.mjs` | `FakeTrack`, `FakeStream`, `FakePeerConnection`, `fakeFetch`. | Browser SDK fake environment test. |
+| `test/chrome-path.mjs` | `findChrome`. | Shared Chromium lookup for every browser script: `HAMI_E2E_CHROME`, then the newest Playwright-cached build. |
 | `test/run_chrome_codec_test.mjs`, `test/test_cdp.mjs`, `test/test_suite_s4_s11.mjs`, `test/web-sdk-replace-video-test.mjs` | No top-level function declarations detected by the declaration scan. | Codec/Chrome/CDP suite, scenario runner and replace-video test. |
 
 ## Appendix D — Python and shell tool inventory
@@ -39,11 +40,14 @@ These assets are embedded by `serve.go` or used by the standalone sample/test ha
 | `scripts/compare-livekit.py` | `load`, `main` | Compare recorded Hami/LiveKit results. |
 | `scripts/delivery-economics.py` | `sha256_file`, `parse_viewer_steps`, `validate_load_confirmation`, `parse_args`, `git_value`, `host_identity`, `record_host_observation`, `host_network_delta`, `summarize_trial_result`, `invoke_load_trial`, `main` | Controlled delivery/load trial orchestration and evidence/economics reporting. |
 | `scripts/generate-counts-table.py` | `med`, `trial_stats`, `parse_report_table`, `main` | Generate summarized counts/statistics from reports. |
-| `scripts/leak-scan.py` | `main` | Scan tracked source for sensitive local-path/credential patterns. |
+| `scripts/leak-scan.py` | `main` | Scan every file that Git sees for local paths, credentials, private keys and private file names. |
+| `scripts/linux-cpu-experiment.py` | `ExperimentError`, `Host`, `schedule`, `server_usage`, `invalid_reasons`, `summarize`, `livekit_config`, `start_server`, `one_run`, `tree_state`, `build`, `check_hosts`, `parse_args`, `main` | Exploratory T05 Linux CPU test of Hami and LiveKit from a separate load-generator machine; never run on Linux yet. |
 | `scripts/load-test.py` | `sha256_file`, `utc_now`, `parse_args`, `validate`, `write_manifest`, `main` | Load-test manifest, input validation, run metadata and execution entry point. |
 | `scripts/source-manifest.py` | `is_generated_artifact`, `tracked_source_paths`, `build_manifest`, `main` | Deterministic tracked-source manifest and check/write mode. |
 | `scripts/test_atlas_coverage.py` | `create_repository`, `AtlasCoverageTest`, `run_checker`, `test_warns_for_stale_pin_without_failing_coverage`, `test_fails_when_a_local_atlas_link_is_missing`, `test_fails_when_a_linked_chapter_is_missing`, `test_fails_when_a_go_test_declaration_is_missing_from_atlas` | Four focused regression cases for stale pins, missing links/chapters and unlisted Go test declarations. |
 | `scripts/test_delivery_economics.py` | `DeliveryEconomicsRunnerTests` | Delivery-economics runner tests. |
+| `scripts/test_leak_scan.py` | `LeakScan` | Leak-scan tests. |
+| `scripts/test_linux_cpu_experiment.py` | `LinuxCPUExperimentTests` | Linux CPU experiment tests: run order, `/proc` arithmetic, validity gates, remote start and secret handling. |
 | `scripts/test_load_test.py` | `LoadTestRunnerTests` | Load-test runner tests. |
 | `scripts/test_source_manifest.py` | `SourceManifestTest` | Source-manifest tests. |
 | `scripts/test_verify_numbers.py` | `fixtures`, `VerifyNumbersTests` | Numeric result verifier tests and fixtures. |
@@ -94,36 +98,17 @@ flowchart TB
 
 
 
-### Current Hami Live named-room owner/co-host integration — 14 December 2026
+### Hami Live — 26 December 2026
 
-examples/android/hami-live/app/src/main/assets/index.html and
-examples/android/hami-live/demo-server/server.mjs implement the T06
-example-app room experience on top of the existing HamiClient/SFU route:
+The app was rebuilt; the routes and the JSON store described here before no longer
+exist. The interface is in `demo-server/app.mjs`, the rules in the README. The old page
+`app/src/main/assets/index.html` and its seed `demo-server/demo-database.json` are
+unused leftovers: an older demo process on the owner's computer still reads them.
 
-- POST /api/rooms creates one app-named room and gives its creator the
-  permanent owner/first-host seat.
-- POST /api/rooms/{room}/host-requests records a viewer's request to join
-  the stage. Only the room owner can read
-  GET /api/rooms/{room}/host-requests or approve/decline a user through
-  POST /api/rooms/{room}/host-requests/{user}/approve|decline.
-- GET /api/rooms/{room}/host-status exposes only the signed-in user's
-  owner/host/request/viewer state. DELETE /api/rooms/{room}/host-seat
-  releases a co-host seat only for that co-host, after their HamiClient leave
-  is confirmed.
-- The app backend authorizes publisher tokens only for the owner or an
-  approved host membership. Every publisher token is bound to that
-  participant's own subject and the same app room's Hami media-room ID.
-- MAX_ROOM_PUBLISHERS=10 limits approved seats including the owner; the
-  actual Hami serve process must also be started with
-  -max-room-publishers=10 for the active SFU admission ceiling. The process
-  subscriber ceiling remains separate and is not evidence of 5,000 viewers.
-
-The application JSON store is single-process demo storage. Unit tests cover
-owner checks, non-owner denial, approval, decline, idempotent requests,
-concurrent ten-seat admission, sample-room rejection, same-room token scope,
-and voluntary seat release. None of this demonstrates public ICE/UDP, TURN,
-remote-device media, production identity storage, or capacity certification.
-
+The application administrator page includes Release verification. Its admin-authorized
+`GET /api/admin/verification` endpoint performs a database read and the existing authenticated
+SFU control/token check, with timestamps. Other gates have no automatic proof and remain
+NOT VERIFIED. This is an application diagnostic, not an SFU release certification.
 
 The dedicated `.github/workflows/hami-live-preview-apk.yml` workflow builds the
 Android example with an operator-selected HTTPS `HAMI_LIVE_API_ORIGIN` embedded

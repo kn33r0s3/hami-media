@@ -35,7 +35,7 @@ func serveHandlePeerSignal(w http.ResponseWriter, r *http.Request, server *m7hRe
 		return
 	}
 	var request servePeerSignalRequest
-	if err := decodeM7HJSON(w, r, &request); err != nil {
+	if err := decodeServeJSON(w, r, &request); err != nil {
 		writeM7HJSONError(w, http.StatusBadRequest, err)
 		return
 	}

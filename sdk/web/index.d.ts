@@ -53,6 +53,19 @@ export interface HamiClientOptions {
   subscriberID?: string;
   displayName?: string;
   simulcast?: boolean;
+  /** Send almost no audio packets while the microphone is silent (default false). Suits voice, not music. */
+  opusDTX?: boolean;
+  /**
+   * Stop sending video that no viewer needs, and start again when one joins (default false). Each simulcast layer
+   * counts on its own. Audio continues. publish() opens the room event stream if it is not open. A viewerID, if set,
+   * must be the same as publisherID.
+   */
+  pauseUnwatched?: boolean;
+  /**
+   * Longest time in ms that a viewer may delay its video to wait for lost packets (default 250, maximum 1000, 0 turns
+   * this off). The delay follows the round trip and ends after 30 seconds without a loss.
+   */
+  maxRepairDelayMs?: number;
   autoReconnect?: boolean;
   iceGatheringTimeoutMs?: number;
   /** Maximum duration for an individual Hami Media HTTP request (default 15000 ms, maximum 60000 ms). */
@@ -74,7 +87,7 @@ export interface HamiClientOptions {
   onError?: (error: HamiError) => void;
   onMemberJoined?: (member: HamiMember) => void;
   onMemberLeft?: (member: { id: string }) => void;
-  onChat?: (message: { from: string; text: string; at: string }) => void;
+  onChat?: (message: { id?: string; from: string; text: string; at: string }) => void;
   onPeerSignal?: (signal: HamiPeerSignal) => void;
 }
 
@@ -87,7 +100,15 @@ export interface HamiPeerSignal {
 }
 
 export interface HamiError extends Error {
+  /** For example `CONNECTION_FAILED` when the server accepted the session but media cannot connect. */
   code: string;
+}
+export interface HamiDignityTier {
+  layer: HamiLayer | 'audio-poster';
+  fps: number;
+  audioKbps: number;
+  posterThumbs: boolean;
+  budgetKbps: number;
 }
 export declare class HamiClient {
   static readonly HamiClient: typeof HamiClient;
@@ -100,6 +121,8 @@ export declare class HamiClient {
   static readonly HamiError: (code: string, message: string) => HamiError;
   static setH264CodecPreference(transceiver: RTCRtpTransceiver): void;
   static simulcastEncodingParameters(): RTCRtpEncodingParameters[];
+  static dignityTier(input?: { downlinkKbps?: number }): HamiDignityTier;
+  static shouldDiscardFrame(frameAgeMs: number, fps: number): boolean;
 
   constructor(options: HamiClientOptions);
   readonly serverUrl: string;

@@ -1,158 +1,56 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { Script } from 'node:vm';
+// Things that must agree across the parts of Hami Live, and rules for its page.
+// Fast, and without a browser; npm run test:e2e shows that the page works.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const appRoot = new URL('../', import.meta.url);
-const html = readFileSync(new URL('../app/src/main/assets/index.html', import.meta.url), 'utf8');
-const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+const app = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = file => fs.readFileSync(path.join(app, file), 'utf8');
+const list = (folder, ending) => fs.readdirSync(path.join(app, folder), { recursive: true }).filter(name => name.endsWith(ending)).map(name => path.join(folder, name));
 
-if (scripts.length !== 1) {
-  throw new Error('Expected one inline Hami Live application script and one separately loaded package bundle.');
+const html = read('web/index.html');
+const page = list('web/js', '.js').map(file => [file, read(file)]);
+const server = read('demo-server/server.mjs');
+const activity = read('app/src/main/java/org/hamisystems/hamilive/MainActivity.java');
+const manifest = read('app/src/main/AndroidManifest.xml');
+const gradle = read('app/build.gradle.kts');
+
+// One media engine: only hami-media-client makes connections.
+for (const [file, source] of page) {
+  assert.ok(!/new\s+(?:\w+\.)?(?:webkit)?RTCPeerConnection/.test(source), file + ' must leave connections to hami-media-client');
+  assert.ok(!/\b(?:inner|outer)HTML\b|insertAdjacentHTML|document\.write|\beval\(|new Function/.test(source), file + ' must show text as text');
 }
-new Script(scripts[0][1], { filename: 'app/src/main/assets/index.html' });
+assert.match(read('web/js/main.js'), /from 'hami-media-client'/);
+assert.equal(JSON.parse(read('package.json')).dependencies['hami-media-client'], 'file:../../..');
 
-const entry = readFileSync(new URL('../app/src/main/js/hami-live-entry.js', import.meta.url), 'utf8');
-if (!/from\s+['"]hami-media-client['"]/.test(entry)) {
-  throw new Error('Hami Live must import the repository-owned hami-media-client package.');
-}
+// The content security policy allows no inline code, so there must be none.
+assert.ok(!/<script(?![^>]*\ssrc=)|<style|\son\w+=|\sstyle=/i.test(html), 'web/index.html must have no inline script or style');
 
-for (const required of [
-  'new HamiClient(clientOptions(',
-  'const stageSubscriptions = new Map()',
-  'stageClient.subscribeTracks(',
-  "waitForIceConnection(stageClient.pc, 'viewer')",
-  'releaseStagePublisher(publisherID)',
-  'toggleStageAudio()',
-  'stageFeedCount',
-  'client.publish(localStream)',
-  'directoryClient.getMembers(roomId)',
-  'client.sendChat(text)',
-  'active.leave()',
-  'tokenProvider',
-  "currentMode === 'publish' ? 'publish'",
-  'API_TIMEOUT',
-  "waitForIceConnection(client.publishPC, 'publisher')",
-  'health.publicIceConfigured === true',
-  'SIGNALING ONLY',
-  'autoReconnect: true',
-  'mediaSessionGeneration',
-  'onTrack:',
-  'memberRefreshTimer = window.setInterval',
-  'WAITING FOR MEDIA',
-  'session/guest',
-  '/api/auth/signup',
-  '/api/auth/login',
-  'continueGuest',
-  'authenticate(mode)',
-  'api/bootstrap',
-  'CREATE ACCOUNT',
-  'CONTINUE AS GUEST',
-  'Sign in, create an account, or continue as a guest.',
-  'api(\'/api/rooms',
-  'deviceKey: deviceKey()',
-  'sessionStorage.setItem',
-  'presenceSource',
-  'SAMPLE ROOM',
-  'MEDIA OFFLINE',
-  'Public SFU ICE is configured.',
-  'Live publish/watch is disabled here to prevent a guaranteed connection timeout.',
-  'Publisher transport is connected. Check a separate viewer for actual playback.',
-]) {
-  if (!scripts[0][1].includes(required)) {
-    throw new Error('Hami Live customer flow is missing required behavior: ' + required);
-  }
+// Browsers get the page from the server, Android from the app: with the same rules.
+const joined = activity.replace(/"\s*\+\s*"/g, '');
+const policy = /'Content-Security-Policy': "([^"]+)"/.exec(server)[1];
+assert.ok(joined.includes('"' + policy + '"'), 'server.mjs and MainActivity.java must have the same content security policy');
+const screens = /const SCREEN = \/\^\\\/(.+)\$\/;/.exec(server)[1].replaceAll('\\/', '/');
+assert.ok(activity.includes('Pattern.compile("/' + screens.replace(/^\(\?:/, '(?:') + '")'), 'server.mjs and MainActivity.java must know the same addresses');
+const files = [...html.matchAll(/(?:href|src)="(\/[^"]+)"/g)].map(match => match[1]);
+for (const file of files) {
+  assert.ok(activity.includes('"' + file + '"'), 'MainActivity.java does not serve ' + file);
+  assert.ok(server.includes("'" + file.slice(1) + "'"), 'server.mjs does not serve ' + file);
 }
 
+// The app asks for what it needs, and for nothing else.
+assert.deepEqual([...manifest.matchAll(/uses-permission android:name="android\.permission\.(\w+)"/g)].map(match => match[1]).sort(), ['CAMERA', 'INTERNET', 'MODIFY_AUDIO_SETTINGS', 'RECORD_AUDIO']);
+assert.match(read('app/src/main/res/xml/network_security_config.xml'), /<base-config cleartextTrafficPermitted="false"/);
+assert.match(activity, /setWebContentsDebuggingEnabled\(BuildConfig\.DEBUG\)/);
 
-const sdkSource = readFileSync(new URL('../../../../sdk/web/hami.js', import.meta.url), 'utf8');
-if (!sdkSource.includes('viewerTrackMetadata.set(receiveTransceiver, {') ||
-    !sdkSource.includes('viewerTrackMetadata.get(ev.transceiver)') ||
-    !sdkSource.includes('selectedTrack\n        );')) {
-  throw new Error('HamiClient must associate each received transceiver with its exact publisher-scoped selected track.');
-}
-if (!scripts[0][1].includes('subscriberID: stageSubscriberID') ||
-    !scripts[0][1].includes('stageClient.subscribeTracks(selectedTracks)') ||
-    !scripts[0][1].includes('onTrack: (track, _streams, _mid, selectedTrack)') ||
-    !scripts[0][1].includes('stageSubscriptions.get(selectedTrack.publisherID)') ||
-    scripts[0][1].includes('stageTracksByMid') ||
-    scripts[0][1].includes('stageTrackOwners.get(track.id)')) {
-  throw new Error('The ten-host stage must route by the exact selected track metadata returned by HamiClient.');
-}if (/\bsubscriber\b/.test(scripts[0][1])) {
-  throw new Error('The old single-subscriber lifecycle must not remain in the Hami Live page.');
-}
-if (!scripts[0][1].includes('const active = [stageClient, client].filter(Boolean)') ||
-    !scripts[0][1].includes('stageSyncGeneration++') ||
-    !scripts[0][1].includes('stageClient = null') ||
-    !scripts[0][1].includes('memberRefreshTimer !== null') ||
-    !scripts[0][1].includes('mediaSessionGeneration++') ||
-    scripts[0][1].includes('entry.client')) {
-  throw new Error('Hami Live pagehide cleanup must close the shared stage client and directory client and invalidate pending callbacks.');
-}
-if (!html.includes('aspect-ratio:9/16') ||
-    !scripts[0][1].includes('width: {ideal: 720}') ||
-    !scripts[0][1].includes('height: {ideal: 1280}')) {
-  throw new Error('Hami Live must preserve its portrait 9:16 capture and viewing layout.');
+// Keys stay on the server.
+for (const [file, source] of [...page, ['MainActivity.java', activity], ['build.gradle.kts', gradle]]) {
+  assert.ok(!/HAMI_ADMIN_KEY|HAMI_SFU_/.test(source), file + ' must not know about the server\'s keys');
 }
 
-if (scripts[0][1].includes('Your room is live.')) {
-  throw new Error('Hami Live must not call a publisher live before remote playback is confirmed.');
-}
-if (scripts[0][1].includes('remoteVideo') || scripts[0][1].includes('let subscriber = null;') ||
-    scripts[0][1].includes('waitForRemoteTrack(')) {
-  throw new Error('Hami Live viewer must render independent per-publisher stage feeds, not a single selected subscriber.');
-}
+const { version } = JSON.parse(read('package.json'));
+assert.ok(read('demo-server/app.mjs').includes("VERSION = '" + version + "'"), 'app.mjs must have version ' + version);
+assert.ok(gradle.includes('versionName = "' + version + '"'), 'build.gradle.kts must have version ' + version);
 
-if (/new\s+RTCPeerConnection\s*\(/.test(html) ||
-    /RTCPeerConnection/.test(entry)) {
-  throw new Error('Hami Live must not implement or instantiate a second WebRTC client.');
-}
-
-for (const forbidden of [
-  'Hami server origin',
-  'Short-lived Hami token',
-  'tokenIssuerUrl',
-  'appSessionToken',
-  'cfg.serverUrl',
-  'cfg.room',
-  'cfg.participantId'
-]) {
-  if (html.includes(forbidden)) {
-    throw new Error('Customer UI must not require or expose developer media configuration: ' + forbidden);
-  }
-}
-
-if (!html.includes('YOUR HAMI IDENTITY') || !html.includes('CREATE ACCOUNT') ||
-    !html.includes('CONTINUE AS GUEST') || !html.includes('id=\"loginEmail\"') ||
-    !html.includes('id=\"signupEmail\"') ||
-    !html.includes('id=\"signupUsername\"') ||
-    !html.includes('Username or email')) {
-  throw new Error('Hami Live must expose its app-owned sign-in, sign-up and guest entry forms.');
-}
-
-const mainActivity = readFileSync(
-  new URL('../app/src/main/java/org/hamisystems/hamilive/MainActivity.java', import.meta.url), 'utf8');
-if (!mainActivity.includes('BuildConfig.HAMI_LIVE_API_ORIGIN') ||
-    !mainActivity.includes('settings.setDomStorageEnabled(true)') ||
-    /new EditText|EditText\s+/.test(mainActivity)) {
-  throw new Error('Android must use build-time app configuration, persistent WebView storage and no customer server form.');
-}
-
-const backendPath = new URL('../demo-server/server.mjs', import.meta.url);
-const backend = readFileSync(backendPath, 'utf8');
-for (const required of ['scryptCallback', 'timingSafeEqual', 'derivePasswordHash', 'passwordMatches', 'normalizeUsername', "'/api/auth/signup'", "'/api/auth/login'"]) {
-  if (!backend.includes(required)) throw new Error('App account flow is missing secure credential behavior: ' + required);
-}
-const seedPath = new URL('../demo-server/demo-database.json', import.meta.url);
-if (!existsSync(backendPath) || !existsSync(seedPath)) {
-  throw new Error('The app-owned JSON demo backend and sample database must be present.');
-}
-const database = JSON.parse(readFileSync(seedPath, 'utf8'));
-if (database.schemaVersion !== 1 ||
-    !Array.isArray(database.users) || database.users.length < 5 ||
-    !Array.isArray(database.rooms) || database.rooms.length < 5 ||
-    !Array.isArray(database.memberships) ||
-    !database.users.every(user => user.sample === true) ||
-    !database.rooms.every(room => room.isSeed === true)) {
-  throw new Error('The demo database must contain clearly marked sample profiles, rooms and memberships.');
-}
-
-console.log('Hami Live frontend check: PASS (customer flow, JSON demo data, HamiClient-only media boundary).');
+console.log('Hami Live ' + version + ': the parts agree.');

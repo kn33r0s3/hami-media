@@ -34,8 +34,10 @@ enabled (see `docs/nack-retransmission-test.md`). The test runs in the
 default suite; no replay-disabling tag is used. The CI job therefore
 must run on a real runner; sandbox execution fails for environment
 constraints, not because of this test.
-The release gate (`scripts/release-check.sh`) runs the full suite and
-accepts only the six known sandbox UDP failures.
+The release gate (`scripts/release-check.sh`) runs the full Go suite with and
+without race detection, the browser SDK tests, and the vulnerability, leak,
+manifest, atlas and deployment checks. It accepts no failure, so it needs a
+machine on which UDP works and `govulncheck` is installed.
 
 ## What is owed
 

@@ -9,7 +9,8 @@
 # `sh scripts/vuln-scan.sh` and fail on any finding above LOW.
 set -eu
 cd "$(dirname "$0")/.."
-GO="${GO:-$HOME/go/bin/go}"
+export PATH="$PATH:$HOME/go/bin"
+GO="${GO:-go}"
 echo "vuln-scan: dependencies (pinned in go.mod):"
 "$GO" list -m all
 if command -v govulncheck >/dev/null 2>&1; then

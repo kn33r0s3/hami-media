@@ -1503,20 +1503,24 @@ func TestKeyframeRecoveryDurationIsRecordedAfterRecovery(t *testing.T) {
 	}
 }
 
-func TestRecoveryKeyframeRequestsAreLimitedPerPublisher(t *testing.T) {
-	router := &sfuRouter{}
+func TestRecoveryKeyframeRequestsAreLimitedPerTrack(t *testing.T) {
+	camera, screen := &sfuPublishedTrack{}, &sfuPublishedTrack{}
 	start := time.Now()
-	if !router.allowKeyframeRequest("publisher-a", start) {
-		t.Fatal("first keyframe request for publisher was suppressed")
+	if !camera.allowRecoveryKeyframe(start) {
+		t.Fatal("first keyframe request for a track was suppressed")
 	}
-	if router.allowKeyframeRequest("publisher-a", start.Add(time.Second-time.Nanosecond)) {
+	if camera.allowRecoveryKeyframe(start.Add(time.Second - time.Nanosecond)) {
 		t.Fatal("second request inside one second was allowed")
 	}
-	if !router.allowKeyframeRequest("publisher-a", start.Add(time.Second)) {
+	if !camera.allowRecoveryKeyframe(start.Add(time.Second)) {
 		t.Fatal("request at the one-second boundary was suppressed")
 	}
-	if !router.allowKeyframeRequest("publisher-b", start.Add(time.Millisecond)) {
-		t.Fatal("independent publisher request was suppressed")
+	if !screen.allowRecoveryKeyframe(start.Add(time.Millisecond)) {
+		t.Fatal("another track of the same publisher was suppressed")
+	}
+	// A corrected system clock must not stop requests until it catches up.
+	if clock := camera.recoveryKeyframeAt.Load(); clock > int64(time.Since(rtpMonotonicStart)+time.Minute) {
+		t.Fatalf("the limit stores wall clock time %d, want time since start", clock)
 	}
 }
 
@@ -2712,7 +2716,7 @@ func TestNACKSelectionDeduplicatesCapsAndPrioritizesRecentSequence(t *testing.T)
 		lastSequence - 3: now.Add(-time.Second),
 	}
 
-	fresh, duplicates, capped := selectNACKSequences(pairs, lastSequence, retransmittedAt, now)
+	fresh, duplicates, capped := selectNACKSequences(pairs, lastSequence, retransmittedAt, sfuRetransmitWindow, now)
 	if len(fresh) != maxSequencesPerNACK {
 		t.Fatalf("selected %d sequences, want %d", len(fresh), maxSequencesPerNACK)
 	}
@@ -3034,21 +3038,21 @@ func TestPublishedTrackPacketCacheAccountingHandlesReplacementAndEviction(t *tes
 
 	remember(0, 3)
 	remember(0, 2)
-	for sequence := 1; sequence < sfuNACKHistoryPackets; sequence++ {
+	for sequence := 1; sequence < sfuPacketCachePackets; sequence++ {
 		remember(uint16(sequence), 1)
 	}
-	remember(sfuNACKHistoryPackets, 4)
+	remember(sfuPacketCachePackets, 4)
 
-	if got, want := track.packetCachePackets.Load(), int64(sfuNACKHistoryPackets); got != want {
+	if got, want := track.packetCachePackets.Load(), int64(sfuPacketCachePackets); got != want {
 		t.Errorf("cached packet count = %d, want %d", got, want)
 	}
-	if got, want := track.packetCachePayloadBytes.Load(), int64(sfuNACKHistoryPackets+3); got != want {
+	if got, want := track.packetCachePayloadBytes.Load(), int64(sfuPacketCachePackets+3); got != want {
 		t.Errorf("cached payload bytes = %d, want %d", got, want)
 	}
 	if _, exists := track.packetCache[0]; exists {
 		t.Error("oldest packet remains after cache eviction")
 	}
-	if _, exists := track.packetCache[sfuNACKHistoryPackets]; !exists {
+	if _, exists := track.packetCache[sfuPacketCachePackets]; !exists {
 		t.Error("newest packet is missing after cache eviction")
 	}
 }

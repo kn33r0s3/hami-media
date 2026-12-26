@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -436,6 +437,7 @@ func TestNACKSkipsLateRetransmitPastRTTPlayoutDeadline(t *testing.T) {
 	var retransmittedCount int
 	sub := &sfuSubscription{
 		viewerID:        "viewer-deadline",
+		h264Video:       true,
 		key:             source.key,
 		source:          source,
 		sender:          sender,
@@ -624,29 +626,49 @@ func TestClusterCBandwidthEstimateTracksImpairedLink(t *testing.T) {
 	t.Logf("6.7: estimate tracks clean 1200 and impaired 600 kbps links within ±20%% (stated tolerance)")
 }
 
-// 6.8: dynacast — zero-subscriber layer sends no packets.
+// 6.8: a layer pauses only after the grace time, and resumes at once.
 func TestClusterCDynacastStopsIdleLayers(t *testing.T) {
-	g := newDynacastGate()
-	// Nobody subscribes to top: 100 packets suppressed, 0 sent.
-	for i := 0; i < 100; i++ {
-		if g.send("top") {
-			t.Fatal("packet sent on a layer with zero subscribers")
+	gate := newDemandGate(5 * time.Second)
+	layer := func(name string) *sfuPublishedTrack {
+		return &sfuPublishedTrack{key: sfuTrackKey{PublisherID: "host", TrackID: "camera", Layer: name}}
+	}
+	base, top := layer("base"), layer("top")
+	now := time.Now()
+	step := func(after time.Duration, needBase, needTop, wantChange bool, wantPaused ...string) {
+		t.Helper()
+		now = now.Add(after)
+		if changed := gate.update(map[*sfuPublishedTrack]bool{base: needBase, top: needTop}, now); changed != wantChange {
+			t.Fatalf("changed = %t, want %t", changed, wantChange)
+		}
+		paused := []string{}
+		for _, key := range gate.pausedKeys() {
+			paused = append(paused, key.Layer)
+		}
+		if fmt.Sprint(paused) != fmt.Sprint(wantPaused) {
+			t.Fatalf("paused layers = %v, want %v", paused, wantPaused)
 		}
 	}
-	if sent, sup := g.counts("top"); sent != 0 || sup != 100 {
-		t.Fatalf("top sent=%d suppressed=%d, want 0/100", sent, sup)
+	step(0, true, false, false)
+	step(4*time.Second, true, false, false)
+	step(500*time.Millisecond, true, true, false) // a short need starts the time again
+	step(time.Second, true, false, false)
+	step(4900*time.Millisecond, true, false, false)
+	step(100*time.Millisecond, true, false, true, "top")
+	step(time.Hour, true, false, false, "top")
+	if !gate.noteNeed(top.key, now) || gate.noteNeed(base.key, now) {
+		t.Fatal("noteNeed does not match the paused layers")
 	}
-	g.subscribe("top")
-	for i := 0; i < 10; i++ {
-		if !g.send("top") {
-			t.Fatal("packet suppressed on a subscribed layer")
-		}
+	step(time.Millisecond, true, true, true)
+	step(time.Millisecond, false, false, false)
+	step(5*time.Second, false, false, true, "base", "top")
+
+	// The publisher returns: new tracks, same keys. They send from the start.
+	base, top = layer("base"), layer("top")
+	step(time.Millisecond, false, false, true)
+	step(5*time.Second, false, false, true, "base", "top")
+	if !gate.update(nil, now) || len(gate.pausedKeys()) != 0 || len(gate.unused) != 0 {
+		t.Fatal("tracks that ended stay in the gate")
 	}
-	g.unsubscribe("top")
-	if g.send("top") {
-		t.Fatal("packet sent after the last subscriber left")
-	}
-	t.Logf("6.8: zero-subscriber layer sent 0/100 packets; subscribed layer sent 10/10")
 }
 
 // 6.11: PLI/FIR -> keyframe within the stated 500 ms (VM-testable part).

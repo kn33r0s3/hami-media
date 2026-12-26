@@ -4,9 +4,14 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const HamiClient = require('../sdk/web/hami.js');
 
+const makeToken = (room, subject, role) => `${Buffer.from(JSON.stringify({
+  room, sub: subject, roles: role === 'publish' ? ['publish', 'subscribe'] : ['subscribe'],
+  exp: Math.floor(Date.now() / 1000) + 300,
+})).toString('base64url')}.signature`;
+
 const client = new HamiClient({
   serverUrl: 'http://127.0.0.1:9000',
-  token: 'test-token',
+  token: makeToken('filter-test', 'viewer-1', 'subscribe'),
   room: 'filter-test',
   viewerID: 'viewer-1',
   subscriberID: 'viewer-1-publisher-1'
@@ -17,14 +22,15 @@ assert.equal(client.subscriberID, 'viewer-1-publisher-1');
 let subscribeRequest;
 const subscriber = new HamiClient({
   serverUrl: 'http://127.0.0.1:9000',
-  token: 'test-token',
+  token: makeToken('filter-test', 'viewer-1', 'subscribe'),
   room: 'filter-test',
   viewerID: 'viewer-1',
   subscriberID: 'viewer-1-publisher-1',
   pcFactory: () => ({
+    iceGatheringState: 'complete',
     addTransceiver() {},
     async createOffer() { return { sdp: 'test-offer' }; },
-    async setLocalDescription() {},
+    async setLocalDescription(description) { this.localDescription = description; },
     async setRemoteDescription() {}
   }),
   fetchImpl: async (_url, options) => {

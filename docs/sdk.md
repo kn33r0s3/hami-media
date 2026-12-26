@@ -55,10 +55,34 @@ Required constructor fields:
 | `viewerID` | Required when calling `subscribe()`; must match the token subject. |
 | `subscriberID` | Unique subscription connection ID. Defaults to `viewerID`; set a distinct ID for multiple simultaneous subscriptions. |
 
-Other options: `displayName`, `simulcast`, `autoReconnect`, `tokenProvider`,
-`rtcConfiguration`,
+Other options: `displayName`, `simulcast`, `opusDTX`, `pauseUnwatched`,
+`maxRepairDelayMs`, `autoReconnect`, `tokenProvider`, `rtcConfiguration`,
 `iceGatheringTimeoutMs`, `pcFactory`, `fetchImpl`,
 `eventSourceFactory`, and media/event callbacks.
+
+`opusDTX: true` lets the browser send almost no audio packets while the
+microphone is silent. It suits speech, not music. Every viewer of the room receives
+fewer packets.
+
+`pauseUnwatched: true` lets a publisher stop sending video that no viewer
+needs. The server decides this from its real subscriptions and tells the
+publisher through the room event stream, which `publish()` opens, or opens again
+with the publish token, if necessary. Video pauses after 5 seconds
+without a viewer and starts again when a viewer subscribes. With `simulcast`,
+each layer pauses on its own; the lowest layer stays on while anyone watches.
+Audio, the camera and the local preview continue. The publisher sends all video
+again if the event stream breaks or the server stops confirming the pause. A viewer
+that disappears without closing its connection counts until the server gives it up,
+after about a minute. The publisher can infer from this whether somebody is watching. The default is
+`false`, and a server that does not support this never pauses anything. If
+`viewerID` is set too, it must be the same as `publisherID`; otherwise nothing
+pauses.
+
+`maxRepairDelayMs` limits how long a viewer may delay its video to wait for
+packets that were lost and sent again (250 by default, 1000 at most, 0 turns it
+off). The delay follows the measured round trip, starts after the first picture
+and ends after 30 seconds without a loss. An application that sets
+`jitterBufferTarget` on a receiver itself keeps its own value.
 
 Automatic media and room-event reconnection is opt-in with
 `autoReconnect: true`. The client waits 16 seconds after ICE `disconnected`
@@ -66,8 +90,40 @@ Automatic media and room-event reconnection is opt-in with
 with bounded exponential backoff and jitter after a terminal state or expired
 disconnect grace. It releases the old publisher/viewer endpoint before
 replacement and reuses the current room, identity, token, publisher stream, and
-viewer track selection. A reconnected event stream rehydrates the current
-member list.
+viewer track selection. A publisher that was sharing its screen, or had
+replaced its camera track, keeps sending that video after a reconnect. A
+reconnected event stream rehydrates the current member list; its limit of 12
+attempts counts consecutive failures only.
+
+Before each viewer attempt the SDK reads the current member list. A host that
+rejoined with new track IDs is followed, and a host that has left no longer
+stops the viewer from watching the others. When that host returns, its tracks
+are joined again:
+
+- With `connectEvents()`, this works at any time, also when the host rejoined
+  while the event stream was down.
+- Without it, the SDK looks for the missing host for about one minute after a
+  viewer reconnect. It then reports `TRACK_UNAVAILABLE` through `onError` and
+  stops looking. It cannot see that a host rejoined while the viewer's own
+  connection stayed up, so open `connectEvents()` if hosts can rejoin.
+
+`subscribeTracks()` and `publish()` resolve when the server has accepted the
+session, before media connects. If media then cannot connect, `onError` gets
+`CONNECTION_FAILED`: usually a firewall blocks the server's UDP ports, or its
+advertised address is wrong. With `autoReconnect`, the client keeps trying, at
+growing intervals, and reports `RECONNECT_FAILED` after 12 connections in a row
+that never worked.
+
+If no selected track is available, the attempt fails with `TRACK_UNAVAILABLE`.
+`onMemberLeft` also reports members that left while the event stream was down.
+
+`switchLayer()` waits up to `requestTimeoutMs` for a recovery that is in
+progress, then rejects with `REQUEST_TIMEOUT`. It rejects with `NOT_JOINED`
+while the first subscribe is still running. If the switch closed the old
+connection but could not open the new one, `autoReconnect` retries at the new
+layer, and `switchLayer()` rejects only if those attempts fail too. That can take
+minutes when the server does not answer.
+
 Authentication failure is reported through `onError` and stops retrying;
 the SDK does not automatically mint or refresh a token. To support expiry,
 provide `tokenProvider`:
@@ -87,11 +143,13 @@ const publisher = new HamiClient({
 
 The callback runs before the first request when the current token is expired,
 and once after a 401. Concurrent refreshes share one provider result. The SDK
-rejects a replacement token unless it is unexpired and matches the requested
+treats a provider that throws, or that does not answer within
+`requestTimeoutMs`, as a temporary failure and tries again during reconnection.
+It rejects a replacement token unless it is unexpired and matches the requested
 room, subject, and role; the server still independently verifies its HMAC
 signature. The application backend owns token minting and must keep the HMAC
 key server-side. Explicit `leave()` and `stopPublishing()` cancel reconnect
-retries. A same-host Chromium/loopback process-restart proof exists; remote
+retries. Both stop sending media at once and then tell the server. A same-host Chromium/loopback process-restart proof exists; remote
 network and device recovery still require separate verification.
 
 ## Publishing
@@ -116,8 +174,11 @@ stream.getTracks().forEach(track => track.stop());
 ```
 
 Publishing performs a non-trickle SDP exchange. The SDK waits for ICE gathering
-to complete and sends the gathered `localDescription.sdp`; it fails with
-`ICE_GATHERING_TIMEOUT` rather than silently sending an incomplete offer.
+to complete and sends the gathered `localDescription.sdp`. If a STUN or TURN
+server does not answer within `iceGatheringTimeoutMs` (8000 by default), it
+sends the candidates found so far, so a dead TURN server delays a join but does
+not prevent it. It fails with `ICE_GATHERING_TIMEOUT` only when there are no
+candidates.
 
 ## Subscribing
 
@@ -171,7 +232,7 @@ releases the server-side viewer subscription by default; pass
 
 | Method | Purpose |
 |---|---|
-| `publish(stream)` | Publish the tracks in a MediaStream. |
+| `publish(stream)` | Publish the tracks in a MediaStream. They reach viewers as one stream, so the browser keeps picture and sound in step. |
 | `subscribe(publisherID, trackID, options?)` | Subscribe to a published track. |
 | `subscribeTracks(tracks, options?)` | Subscribe to up to 20 selected tracks over one PeerConnection. Track `kind` is optional when member metadata is available. |
 | `getMembers(room?)` | List publishers and registered media tracks. |

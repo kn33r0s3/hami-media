@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/stun/v4"
 	"github.com/pion/turn/v5"
 	"github.com/pion/webrtc/v4"
 )
@@ -180,6 +181,14 @@ func TestSFUTURNRESTConfigRequiresPublicRelayAndICE(t *testing.T) {
 		t.Fatalf("TURN REST config not enabled: %+v configured=%t", config, configured)
 	}
 
+	for _, value := range []string{"true", "unreadable"} {
+		t.Setenv("HAMI_SFU_ICE_PRIVATE_NETWORK", value)
+		if _, _, err := sfuTURNConfigFromEnv(); err == nil {
+			t.Fatalf("TURN REST config accepted with HAMI_SFU_ICE_PRIVATE_NETWORK=%s", value)
+		}
+	}
+	t.Setenv("HAMI_SFU_ICE_PRIVATE_NETWORK", "")
+
 	t.Setenv("HAMI_SFU_TURN_RELAY_IP", "")
 	if _, _, err := sfuTURNConfigFromEnv(); err == nil {
 		t.Fatal("TURN REST config accepted without relay IP")
@@ -330,7 +339,7 @@ func TestSFUTURNTCPCarriesMedia(t *testing.T) {
 	password := "turn-tcp-secret-password"
 	username := "turn-tcp-user"
 	turnServer, err := startSFUTURNServerWithListeners(
-		"", "127.0.0.1:0", "", nil, "hami-test", nil,
+		"", "127.0.0.1:0", "", nil, "hami-test", nil, sfuTURNLimits{},
 		func(ra *turn.RequestAttributes) (string, []byte, bool) {
 			if ra.Username != username {
 				return "", nil, false
@@ -575,5 +584,282 @@ func TestSFUTURNTCPAndTLSConfigFromEnv(t *testing.T) {
 	}
 	if cfg.TCPListenAddr != "127.0.0.1:3478" || cfg.TLSListenAddr != "127.0.0.1:5349" {
 		t.Fatalf("unexpected TCP/TLS listen addrs: %+v", cfg)
+	}
+}
+
+// A viewer holds TURN credentials, so a relay with a public address must refuse
+// to reach the server's own loopback services over every listener.
+func TestSFUTURNRelayCannotReachLoopbackServices(t *testing.T) {
+	secret := strings.Repeat("turn-secret-", 4)
+	server, err := startSFUTURNServerWithListeners("127.0.0.1:0", "127.0.0.1:0", "", nil, "hami",
+		net.ParseIP("192.0.2.10"), sfuTURNLimits{}, sfuTURNRESTAuthHandler(secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	username, password, err := generateSFUTURNRESTCredentials(secret, "viewer", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect := func(address string, conn net.PacketConn) *turn.Client {
+		client, err := turn.NewClient(&turn.ClientConfig{
+			STUNServerAddr: address, TURNServerAddr: address, Conn: conn,
+			Username: username, Password: password, Realm: "hami",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(client.Close)
+		if err := client.Listen(); err != nil {
+			t.Fatal(err)
+		}
+		return client
+	}
+
+	service, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	udpConn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay, err := connect(server.Addr(), udpConn).Allocate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	if _, err := relay.WriteTo([]byte("probe"), service.LocalAddr()); err == nil {
+		t.Error("the UDP relay accepted a loopback peer")
+	}
+
+	tcpService, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcpService.Close()
+	tcpConn, err := net.Dial("tcp", server.tcpAddr.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tcpRelay, err := connect(server.tcpAddr.String(), turn.NewSTUNConn(tcpConn)).AllocateTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcpRelay.Close()
+	if conn, err := tcpRelay.Dial("tcp", tcpService.Addr().String()); err == nil {
+		conn.Close()
+		t.Error("the TCP relay connected to a loopback service")
+	}
+}
+
+// A browser cannot change the credential of a running connection. The time limit
+// is therefore for opening a relay connection, not for keeping it.
+func TestSFUTURNRelayOutlivesItsCredential(t *testing.T) {
+	secret := strings.Repeat("turn-secret-", 4)
+	server, err := startSFUTURNServerWithListeners("127.0.0.1:0", "", "", nil, "hami",
+		net.ParseIP("127.0.0.1"), sfuTURNLimits{}, sfuTURNRESTAuthHandler(secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	allocate := func(username, password string) (net.PacketConn, error) {
+		conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, err := turn.NewClient(&turn.ClientConfig{
+			STUNServerAddr: server.Addr(), TURNServerAddr: server.Addr(), Conn: conn,
+			Username: username, Password: password, Realm: "hami",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { client.Close(); conn.Close() })
+		if err := client.Listen(); err != nil {
+			t.Fatal(err)
+		}
+		return client.Allocate()
+	}
+	username, password, err := generateSFUTURNRESTCredentials(secret, "viewer", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay, err := allocate(username, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	if relay, err := allocate(username, "wrong"); err == nil {
+		relay.Close()
+		t.Error("a wrong password opened a relay connection")
+	}
+	time.Sleep(2100 * time.Millisecond)
+
+	peer, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if _, err := relay.WriteTo([]byte("still here"), peer.LocalAddr()); err != nil {
+		t.Errorf("the relay refused its running connection when the credential had expired: %v", err)
+	}
+	if relay, err := allocate(username, password); err == nil {
+		relay.Close()
+		t.Error("an expired credential opened a new relay connection")
+	}
+}
+
+func TestSFUTURNRESTAuthHandlerLimits(t *testing.T) {
+	secret := strings.Repeat("turn-secret-", 4)
+	handler := sfuTURNRESTAuthHandler(secret)
+	now := time.Now()
+	for _, test := range []struct {
+		name     string
+		username string
+		method   stun.Method
+		want     bool
+	}{
+		{"new connection, valid", fmt.Sprintf("%d:viewer", now.Add(time.Minute).Unix()), stun.MethodAllocate, true},
+		{"new connection, expired", fmt.Sprintf("%d:viewer", now.Add(-time.Minute).Unix()), stun.MethodAllocate, false},
+		{"running connection, expired", fmt.Sprintf("%d:viewer", now.Add(-time.Hour).Unix()), stun.MethodRefresh, true},
+		{"running connection, a day later", fmt.Sprintf("%d:viewer", now.Add(-25*time.Hour).Unix()), stun.MethodRefresh, false},
+		{"no time", "viewer", stun.MethodAllocate, false},
+		{"no user", fmt.Sprintf("%d", now.Add(time.Minute).Unix()), stun.MethodAllocate, false},
+	} {
+		user, key, ok := handler(&turn.RequestAttributes{Username: test.username, Realm: "hami", Method: test.method})
+		if ok != test.want || (ok && (user != "viewer" || len(key) == 0)) {
+			t.Errorf("%s: got %q, %v", test.name, user, ok)
+		}
+	}
+}
+
+// With HAMI_SFU_TURN_SFU_ONLY, a credential is no key to an open relay.
+func TestSFUTURNRelayCanServeOnlyTheSFU(t *testing.T) {
+	relay, sfu, other := net.ParseIP("192.0.2.10"), net.ParseIP("198.51.100.7"), net.ParseIP("198.51.100.8")
+	open, only := sfuTURNPeerFilter(relay, nil), sfuTURNPeerFilter(relay, sfu)
+	if !open(nil, sfu) || !open(nil, other) {
+		t.Error("the default filter must let clients reach each other")
+	}
+	if !only(nil, sfu) || !only(nil, sfu.To16()) || only(nil, other) || only(nil, net.ParseIP("127.0.0.1")) {
+		t.Error("the relay must reach only the SFU")
+	}
+
+	setPublicTURNREST := func(t *testing.T) {
+		t.Setenv("HAMI_SFU_TURN_REST_SECRET", strings.Repeat("s3cret-", 8))
+		t.Setenv("HAMI_SFU_TURN_URL", "turn:turn.example.com:3478")
+		t.Setenv("HAMI_SFU_TURN_LISTEN", "0.0.0.0:3478")
+		t.Setenv("HAMI_SFU_TURN_RELAY_IP", "203.0.113.10")
+		t.Setenv("HAMI_SFU_ICE_PUBLIC_IP", "203.0.113.20")
+		t.Setenv("HAMI_SFU_ICE_PORT_MIN", "40000")
+		t.Setenv("HAMI_SFU_ICE_PORT_MAX", "49151")
+	}
+	setPublicTURNREST(t)
+	config, _, err := sfuTURNConfigFromEnv()
+	if err != nil || config.OnlyPeer != nil {
+		t.Fatalf("default: %v, %v", config.OnlyPeer, err)
+	}
+	t.Setenv("HAMI_SFU_TURN_SFU_ONLY", "true")
+	config, _, err = sfuTURNConfigFromEnv()
+	if err != nil || config.OnlyPeer == nil || !config.OnlyPeer.IP.Equal(net.ParseIP("203.0.113.20")) ||
+		config.OnlyPeer.PortMin != 40000 || config.OnlyPeer.PortMax != 49151 {
+		t.Fatalf("SFU only: %v, %v", config.OnlyPeer, err)
+	}
+	t.Setenv("HAMI_SFU_TURN_SFU_ONLY", "perhaps")
+	if _, _, err = sfuTURNConfigFromEnv(); err == nil {
+		t.Error("an unclear value was accepted")
+	}
+}
+
+// The SFU's host has other services. The relay reaches only the media ports, and
+// one person cannot use up the relay.
+func TestSFUTURNOnlyMediaPortsAndPerUser(t *testing.T) {
+	loopback := net.ParseIP("127.0.0.1")
+	listen := func() net.PacketConn {
+		conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		return conn
+	}
+	media, other := listen(), listen()
+	port := media.LocalAddr().(*net.UDPAddr).Port
+	secret := strings.Repeat("turn-secret-", 4)
+	server, err := startSFUTURNServerWithListeners("127.0.0.1:0", "127.0.0.1:0", "", nil, "hami", loopback,
+		sfuTURNLimits{&sfuTURNPeer{IP: loopback, PortMin: port, PortMax: port}, 2}, sfuTURNRESTAuthHandler(secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	connect := func(user, address string, conn net.PacketConn) *turn.Client {
+		username, password, err := generateSFUTURNRESTCredentials(secret, user, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, err := turn.NewClient(&turn.ClientConfig{
+			STUNServerAddr: address, TURNServerAddr: address, Conn: conn, Username: username, Password: password, Realm: "hami",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(client.Close)
+		if err := client.Listen(); err != nil {
+			t.Fatal(err)
+		}
+		return client
+	}
+	relay, err := connect("viewer", server.Addr(), listen()).Allocate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	buffer := make([]byte, 64)
+	for _, target := range []struct {
+		conn    net.PacketConn
+		reached bool
+	}{{other, false}, {media, true}} {
+		if _, err := relay.WriteTo([]byte("probe"), target.conn.LocalAddr()); err != nil {
+			t.Fatal(err)
+		}
+		_ = target.conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+		if _, _, err := target.conn.ReadFrom(buffer); (err == nil) != target.reached {
+			t.Errorf("port %s: reached %v, want %v", target.conn.LocalAddr(), err == nil, target.reached)
+		}
+	}
+	tcpConn, err := net.Dial("tcp", server.tcpAddr.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if relay, err := connect("viewer", server.tcpAddr.String(), turn.NewSTUNConn(tcpConn)).AllocateTCP(); err == nil {
+		relay.Close()
+		t.Error("a relay for the SFU opened TCP connections to peers")
+	}
+
+	second, err := connect("viewer", server.Addr(), listen()).Allocate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	third := connect("viewer", server.Addr(), listen())
+	if relay, err := third.Allocate(); err == nil {
+		relay.Close()
+		t.Error("a third connection of one person was accepted")
+	}
+	if relay, err := connect("somebody else", server.Addr(), listen()).Allocate(); err != nil {
+		t.Errorf("another person was refused: %v", err)
+	} else {
+		relay.Close()
+	}
+	second.Close()
+	freed := false
+	for i := 0; i < 20 && !freed; i++ {
+		time.Sleep(50 * time.Millisecond)
+		relay, err := connect("viewer", server.Addr(), listen()).Allocate()
+		if freed = err == nil; freed {
+			relay.Close()
+		}
+	}
+	if !freed {
+		t.Error("a closed connection still counts")
 	}
 }

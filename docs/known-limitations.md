@@ -610,7 +610,10 @@ runners. They are sandbox failures, not code failures.
   no media, load, or LiveKit experiment was started.
 - **Slow-viewer handling is bounded, not full congestion control.** The
   per-subscription queue policy steps down after eight consecutive queue-full
-  drops and eventually stops a viewer that remains stalled. Its layer filter
+  drops and eventually stops a viewer that remains stalled. A viewer that was
+  stepped down receives keyframes only, which usually looks like a still
+  picture. Full video returns after 2 seconds without a drop, and the wait
+  doubles, up to a minute, for a viewer that keeps stalling. There is no send-side bandwidth estimate and no pacing. Its layer filter
   is unit-tested, and a local Pion comparison was repeated three times with
   11 viewers and one injected 80 ms write delay. An earlier note attributed
   160.512–160.813 ms p99 and 5.93% queue drops to healthy viewers on the
@@ -724,8 +727,12 @@ runners. They are sandbox failures, not code failures.
   browser client remains experimental; native SDKs are not implemented.
 - **No hardened public browser deployment.** The `serve` mode is a
   browser-facing HTTP service and can bind to a non-loopback address, but it
-  does not terminate TLS. Its automatic `/browser-token` endpoint is
-  loopback-only; remote clients require operator-minted room/role tokens.
+  does not terminate TLS. Its automatic `/browser-token` endpoint works only
+  when the server listens on loopback, advertises no ICE address and has no
+  trusted proxy, and only for requests without forwarding headers. A proxy that
+  adds no such header and rewrites `Host` cannot be detected, so set the
+  trusted proxy addresses. Remote clients require operator-minted room/role
+  tokens.
   Browser-serve `/metrics` now requires `HAMI_ADMIN_KEY`, and publisher,
   viewer, and peer-signaling routes enforce per-IP/per-subject rate limits.
   IP identity defaults to the TCP `RemoteAddr`. `X-Forwarded-For` is used only
@@ -734,7 +741,13 @@ runners. They are sandbox failures, not code failures.
   Without trusted-proxy configuration, clients behind a reverse proxy share
   the proxy's IP quota. Public ICE
   address and UDP-range settings exist, but remote-network media and NAT/TURN
-  behavior have not passed an end-to-end test. Put signaling behind trusted
+  behavior have not passed an end-to-end test. Private network mode is not a
+  firewall and has not passed a test between two devices. With a mapped (NAT) or a
+  private address, each peer also opens name lookup (mDNS) sockets on all
+  interfaces: UDP 5353 and two random ports outside the configured range. A host
+  that owns its public address does not open them.
+  The example pages keep the token in page memory only, so a reloaded page
+  needs the invite link again. Put signaling behind trusted
   HTTPS, expose only required UDP ranges, and do not treat this mode as
   production-ready without independent security and network review.
 - **T03 local network checks (TEST, macOS loopback):** A new production-owner
@@ -751,6 +764,49 @@ runners. They are sandbox failures, not code failures.
   classification/request construction only. These local results do not
   establish public NAT, firewall, DNS, certificate, or remote-device
   reachability. See the T03 entry in `docs/session-log.md`.
+- **A new viewer starts behind the live video.** It sees H.264 video up to 1.5
+  seconds late at first, while the sound is live. After about a second the picture
+  jumps to the live video at the next keyframe. Real networks and phones were not
+  tested. After a start without a recent keyframe, the viewer waits up to 2 seconds
+  for one.
+- **Video waits for repairs on a connection that loses packets.** The browser SDK
+  delays the picture by about one round trip plus 30 ms, at most 250 ms. This starts
+  with the video and ends after 30 seconds without a loss, so a good connection has
+  the delay at first too. `maxRepairDelayMs` changes the limit; 0 turns this off. It
+  needs `RTCRtpReceiver.jitterBufferTarget`, and only Chromium was tested.
+- **Pausing unwatched video is opt-in and new.** `pauseUnwatched` needs the browser
+  SDK and an open event stream. The publisher learns from it whether anyone watches.
+  The first viewer after a pause waits for the video to start again, longer with a
+  slow connection to the publisher. Sound is never paused. A viewer that disappears
+  without closing its connection keeps the video on for about a minute. Only Chromium
+  on one computer was tested. An application that uses its own event stream for the same
+  identity must handle peer signals in both streams, because each signal goes to
+  one of them.
+- **Simulcast layer choice is basic (opt-in).** The server learns what a link carries
+  only from the browser's report, which never says more than 1.5 times what arrives. So
+  it has to try a higher layer to know. On a link that cannot carry it, a try costs a
+  short pause; the longest measured was 0.97 seconds. When it steps down and packets are being
+  lost, it waits 150 ms before it asks for the lower layer; if the publisher is far away,
+  that wait is not always needed. The tries come 20 to 60 seconds
+  apart. On a fast link that stalls for half a second every ten seconds, the viewer
+  therefore spends more time on lower layers than before (48 instead of 95 % of the time
+  at the top), with fewer pauses. With several
+  simulcast videos on one connection, each video is compared with the whole report, not
+  with its share. A viewer whose browser sends no REMB can only step down, and a round
+  trip above 150 ms then keeps it on the lowest layer. Fixing this needs a send-side
+  bandwidth estimate. If a layer ends and returns as a new track within about 0.2
+  seconds, while the middle layer is not sent, its viewers can stay on the lowest layer.
+  When a publisher's upload suddenly gets weak, the server still asks it for lost packets
+  of layers that nobody watches. In two of twelve runs that went with a pause of 0.7 to
+  0.87 seconds for all viewers. The default single-layer mode is not affected.
+- **A deleted room does not stop its publisher at once.** The browser keeps sending
+  for about six seconds, until its connection drops, and then tries to come back. Its
+  event stream ends with `RECONNECT_FAILED` after about half a minute.
+- **An open event stream outlives its token.** `/rooms/{room}/events` checks the
+  token when it opens, not later. Delete the room to end its streams.
+- **Deleted room IDs stay in memory.** The server keeps the ID of every deleted
+  room until it restarts, unless the room is created again. A service that
+  creates and deletes many uniquely named rooms grows slowly.
 - **No live packager/egress service** — the file-based H.264 packager exists,
   but it does not consume live room output. See the prototype boundaries above.
 - **No cross-host multi-node operation** and no physical-device matrix

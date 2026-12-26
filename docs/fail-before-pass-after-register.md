@@ -14,6 +14,7 @@ what is hoped for.
 
 | Job | Fail-before | Pass-after | Note |
 |---|---|---|---|
+| T04/T07/T02/T06 product readiness pass, 25 December 2026 | Each new regression was run without its fix: server and media tests against scratch copies with one fix undone, 18 SDK tests against the previous SDK, and the TypeScript `nodenext` consumer check against the previous package (TS2351). All failed. The browser server restart scenario failed at cleanup with both SDK versions. | All pass on the working tree over `1161d8e`. Test names and results: the first 25 December entry in [session-log.md](./session-log.md). | Logs were not kept. The restart failure was a stale client in `test/browser_e2e.mjs`, not a product defect. |
 | T00 local-path leak scan | On base `7ecdc236b7f3633c55c316043f951c78c6443853`, `python3 scripts/leak-scan.py .` exited 1 after the current session log included a literal local home-directory path. Log `/tmp/hami-t00-leak-before-20261210.log`, SHA-256 `8ee32ca9fc535c47a0afb1091a4fbf734e66786219cd3fa3ead2301f2a46b51c`. CI runs 48535411256 and 48535584364 failed at the same leak-scan line; tests were skipped. | After redacting only the path, `python3 scripts/leak-scan.py .` exited 0 (`310 files, 0 leaks`), log `/tmp/hami-t00-leak-after-20261210.log`, SHA-256 `374fe2a0d3f02ebcaabd8db05d43258f8e3c2bcf82b9e78597541fcc3c3b6dcb`. `./scripts/leak-scan.sh .` also exited 0 with the same output and SHA-256. | T00 documentation/evidence hygiene fix. Neither scanner nor its matching rules changed. CI has not yet rerun on the corrected tree. |
 | T07 profile compile/import fix | On the concurrent dirty worktree, `go test -run '^TestServeViewerRejectsOverLimitBeforePeerConnection$' -count=1 -v -timeout=60s .` exited 1 because `profiles.go:267` referenced `sync.Mutex` while `sync` was not imported. | After adding the missing `sync` import only, the isolated test passed in 0.771 s. The complete normal suite passed in 213.306 s; focused T07 race tests passed; the complete race suite passed on retry in 221.929 s. | Compile defect in the existing dirty profile change; no public API or media behavior changed. |
 | T06 TypeScript package imports | With the regression fixture and pinned TypeScript 7.0.2 installed, `npm run test:types` exited 1. `sdk/web/index.d.ts` redeclared the already-exported `HamiClient` and `HamiDirectPeer` classes; the compiler reported TS2323/TS2484. Log `/tmp/hami-t06-typescript-import-fail-before-20261210.log`, SHA-256 `38d18a3f685c3fef0af7a968d4813fa8b6374c469915b3c91390bc4ff41e0b54`. | After removing only the redundant export list, `npm run test:types` exited 0. Log `/tmp/hami-t06-typescript-import-pass-after-20261210.log`, SHA-256 `90fd5b678b7232456d5f4138d55b53e5834cacfe796e159c5760dd98014f9531`. A consumer TypeScript import from the installed tarball also exited 0; log `/tmp/hami-t06-clean-consumer-types-after-20261210.log`, SHA-256 `39b4e554e6f5b4029be76bfdd5301f36b563c63fa2707b547d44fcac8ec8d2a6`. The full SDK suite passed 64/64; its log is recorded in the 10 Dec 2026 T06 session entry. | Consumer-facing type declaration defect fixed; package runtime code unchanged. Local TypeScript import and tarball checks do not certify a browser matrix, remote GitHub install, or registry publication. |
@@ -74,6 +75,101 @@ listed separately as previously resolved; its original fail-before artifact
 is not part of this V1 register. No speculative fix was added for claims that
 were not reproduced. V1 completion does not close T01's room-isolation,
 forwarding, shutdown, remote-network, or production-security requirements.
+
+## Viewer start, connection cost and visible failures — 25 Dec 2026
+
+Base `1161d8e` plus uncommitted work, Go 1.27.4, macOS. Each test failed on the code
+before its fix, or on a scratch copy with the fix undone, and passes now, with
+`-race` too.
+
+| Failure | Regression test |
+|---|---|
+| A new viewer waits for a new keyframe | `TestRoomRuntimeStartsViewersFromHistory` and six start tests in `retransmit_test.go` |
+| Nothing starts while the publisher is quiet | `TestViewerStartsWhilePublisherIsQuiet` |
+| Video stays black when a simulcast layer ends during the start | `TestViewerStartSurvivesTheEndOfItsLayer` |
+| Start inside a keyframe whose first packets are gone | `TestViewerStartNeedsTheWholeKeyframe` |
+| Every viewer at the live edge scans the whole history under a lock | `TestLevelViewerDoesNotSearchTheHistory` |
+| A viewer that is too slow never leaves the start | `TestSlowViewerLeavesTheCatchUp` |
+| A backward jump in sequence numbers blocks video | `TestViewerFollowsSequenceJumpAfterStart` |
+| A full shard queue pauses a starting viewer | `TestShardDropDoesNotPauseStartingViewer` |
+| `/publisher` answers success with no free UDP port | `TestServeRefusesJoinWithoutFreeMediaPort` |
+| Viewer connections run workers for received media | `TestServeViewerPeerDoesNoReceiverWork` |
+| mDNS sockets on hosts that do not need them | `TestServeLooksUpLocalNamesOnlyWhereItHelps` |
+| Alerts and dashboard use metrics that do not exist | `TestShippedAlertsAndDashboardUseServedMetrics` |
+| The list of forwarding errors grows without limit | `TestForwardingErrorsAreBounded` |
+| The SDK stays silent when media never connects | three connection-failure tests in `sdk/web/hami.test.js` |
+| A start begins with a keyframe whose first parameter set is lost or evicted | `TestViewerStartNeedsTheWholeKeyframe`, `TestViewerDoesNotStartWithoutEvictedParameterSets` |
+| A late viewer uses a whole core after a late repair | `TestSlowViewerLeavesTheCatchUpAfterALateRepair` |
+| Every layer switch costs a new keyframe | `TestLayerSwitchNeedsNoNewKeyframe` |
+| `stopPublishing()` in `onError` leaves the camera on air | "stopping from the error handler keeps the camera off the air" |
+| A second failed `publish()` is not reported; a viewer cannot join again after giving up | "every new series of failed connections is reported" |
+| A connection that fails during a refused layer switch is not reported | "a connection that fails during a refused layer switch is reported" |
+
+An independent reviewer found the second to the seventh failure in the first version of
+the viewer start. A second review of all these changes found the last six rows and
+several behaviours without a test. 31 deliberate breakages of the Go code and 9 of the
+SDK are now all caught. The startup warning about a small port range is printed
+without a test of the printing itself.
+
+### Slow networks and demand-aware publishing (25 December 2026)
+
+Each test failed before its fix.
+
+| Failure | Regression test |
+|---|---|
+| The start sends more than a slow link can carry | `TestLateViewerGetsVideoInRealTime`, `TestLateViewerContinuesLiveAtAKeyframe` |
+| A lost packet stops the picture for a round trip | "video waits for repairs after the first picture, in small steps" and five more in `sdk/web/hami.test.js` |
+| Losing a keyframe's parameter sets freezes Chromium | `TestParameterSetsAreSentTwice` |
+| A publisher sends video that nobody watches | `TestUnwatchedVideoPausesUntilAViewerJoins`, `TestSimulcastDemandCountsOnlyUsedLayers` and eight tests in `sdk/web/hami.test.js` |
+| Short visits between two checks do not count, and the video pauses while viewers come and go | `TestShortVisitsBetweenChecksDelayThePause` |
+| A viewer that joins while the server decides on a pause stays without video | `TestPauseDecisionSeesAViewerThatJoinsMeanwhile` |
+| A simulcast layer that arrives after the jump to live video reuses sequence numbers | `TestLayerThatArrivesAfterAJumpContinuesTheNumbers` |
+| Timestamps stay late when the history runs out during the start | `TestStartLagEndsWhenNothingIsLeftToSend`, `TestStartLagDoesNotAddUpOverLayerSwitches` |
+| One silent video makes the SDK read statistics ten times a second for ever | "a camera that sends nothing does not disturb the wait for repairs" |
+| `pauseUnwatched` costs a viewer without a publish token its room events | "pauseUnwatched does not cost a viewer its room events", "pauseUnwatched asks only for the identity and room that publish" |
+| After an event stream that failed to open, a publisher never pauses | "publish() opens the event stream again after a failed or broken one" |
+| A frame that arrives late, or a return to the first layer, makes timestamps jump by the lag of the start | `TestStartLagEndsWhenNothingIsLeftToSend`, `TestStartLagDoesNotAddUpOverLayerSwitches` |
+| When a layer ends, the layer that replaces it stays paused | `TestSimulcastDemandCountsOnlyUsedLayers` |
+| On an overloaded link, more packets of the old simulcast layer hold up the lower layer's keyframe | `TestOverloadedViewerLeavesTheHighLayerAtOnce` |
+| After an overload the old layer goes on with a hole, or old packets are repaired during the new keyframe | the same test, "no lower keyframe", "only repairs withheld" |
+| Timestamps fall behind by the time without video | the same test, "overload", "switch while waiting for a keyframe" |
+| A lost, late, first or old receiver report counts as an overload, or hides one | the same test, "lost report", "late report", "first report", "old reports", "no decision yet", "late packet after the pause" |
+| The lower layer's keyframe goes into the full queue and loses packets; Chromium then shows nothing for three seconds, even after the repairs | the same test, "the queue gets room for the keyframe", "most of a few packets lost" |
+| The first fix of that refused a keyframe that came during the wait, or half of one: up to 0.7 s more without video | the same test, "a keyframe that comes during the wait" |
+| It also counted one loss again with every report, and held back video for as long as reports came | the same test, "most of a few packets lost" |
+| After one short stall, a viewer on a fast link stays on the lowest layer for good | `TestViewerReturnsToTheHighLayerWhenTheLinkAllowsIt`, "short stall" |
+| A viewer waits for seconds until receiver reports show that its link is too slow | `TestOverloadedViewerLeavesTheHighLayerAtOnce`, "bandwidth report" |
+| On a link between two layers, a viewer switches up and down all the time | `TestViewerReturnsToTheHighLayerWhenTheLinkAllowsIt`, "slow link" |
+| Random loss of 3 to 10 % counts as a slow link | the same test, "random loss" |
+| A publisher with a weak upload stops its top layer, and its viewers get no video | `TestViewerLeavesASilentLayer`, `TestJoiningViewerDoesNotWaitForASilentLayer` |
+| Empty packets on a stopped layer count as video | `TestViewerLeavesASilentLayer`, every case with a silent layer |
+| A still screen with one frame per second counts as a stopped layer | the same test, "a still screen", "the rates of a still screen" |
+| The next layer is stopped too, or the viewer's layer has ended | the same test, "one after another", "the layer ends …" |
+| The viewer's layer stops while a step up is waiting: up to 2.9 s without video | the same test, "a step up is waiting" |
+| The viewer gives up the lower layer before its keyframe comes | `TestViewerReturnsToTheHighLayerWhenTheLinkAllowsIt`, "the keyframe comes late" |
+| A slow link is taken for a weak upload of the publisher | `TestOverloadedViewerLeavesTheHighLayerAtOnce`, "a little less than usual is no slow upload" |
+| With a weak upload the browser's report keeps falling, and the server stops the viewer's layer for up to a second | the same test, "a slow upload and a report that keeps falling" |
+| The first fix of that kept the old layer too long when the picture gets still on a slow link | the same test, "a slow link and less to send" |
+
+The browser measurements found the overload of the old layer. An independent reviewer
+found most other rows after the pause decision, in 17 rounds. 143 deliberate
+breakages of the Go code and 36 of the SDK are all caught, some of them only after the
+tests were made stricter.
+
+### Hami Live and its engine faults (26 December 2026)
+
+| Behaviour | Fails before | Passes after |
+|---|---|---|
+| Relayed media goes on after the credential's expiry | With the old check: 401 on CreatePermission; in Chromium with a 90-second credential the picture froze after 240 s | `TestSFUTURNRelayOutlivesItsCredential`, `TestSFUTURNRESTAuthHandlerLimits`; 11 minutes in Chromium without a gap |
+| `HAMI_SFU_TURN_SFU_ONLY` | Setting absent; the relay reached any public address | `TestSFUTURNRelayCanServeOnlyTheSFU` |
+| The server program holds only pages and SDK | 199 files of the Android example were inside | `TestServerProgramContainsOnlyPagesAndSDK` |
+| One stream for picture and sound | Viewers got two streams; `streams[0]` had one track | `sdk/web/hami.test.js` |
+| The server starts through a linked folder | Exit without a word, and nothing done | "the server also starts through a link to its folder" |
+| Findings of the independent review | The reviewer's tests and scripts: a removed co-host published again with a doubled `TOKEN` key; removed viewers stayed connected after a restart of the app server, with a second subscriber ID, or without an event stream; the relay reached other ports of the SFU's host | The same attacks fail on the real media server; seven new tests in `demo-server/server.test.mjs` and `TestSFUTURNOnlyMediaPortsAndPerUser` |
+| Camera and microphone off, also between two connection attempts | Reviewer's browser scripts and tests with a client that behaves like the real SDK: devices stayed open in the background, "camera off" did nothing, and the camera was sent again after the reconnect | "camera off also holds while there is no connection", "in the background everything is off, also without a connection"; the same browser scripts |
+| Viewers after a new broadcast, a host's pause or a kept page | Page stayed on "Connecting…"; sound missing for more than 40 s; viewer waited for ever after a late "host left" | Journey "a visitor finds a broadcast…"; three tests in `web/test/viewer.test.mjs`; four of four runs of the scenario |
+| Faults in the corrections (third review) | The reviewer's tests: a busy database ended the server; a second tap or a return from the background opened the camera after the end; viewers joined twice; signing out on one device stopped another | Eight tests in `demo-server/server.test.mjs` and `web/test/` |
+| Rules of Hami Live | 23 rules broken one at a time: 22 were caught | The missing test ("leaving while the picture is still turned upright closes the camera") was added. On the final code, 31 of 31 breakages are caught |
 
 ## Records owed (no fail-before, no pass-after, as of 25 Nov 2026)
 

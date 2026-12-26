@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { findChrome } from './chrome-path.mjs';
 
 const WebSocketImpl = globalThis.WebSocket ||
   createRequire(import.meta.url)('undici').WebSocket;
@@ -24,8 +25,7 @@ const nativeCloseProbe = process.env.HAMI_E2E_NATIVE_CLOSE_PROBE === '1';
 const nativeCloseCase = process.env.HAMI_E2E_NATIVE_CLOSE_CASE || '';
 const nativeCloseFaultDelayMS = Number(process.env.HAMI_E2E_NATIVE_CLOSE_FAULT_DELAY_MS || 14000);
 const browserScaleRooms = Number(process.env.HAMI_E2E_BROWSER_SCALE_ROOMS || 0);
-const chromePath = process.env.HAMI_E2E_CHROME ||
-  '/Users/nirojpaudyal/Library/Caches/ms-playwright/chromium-1243/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing';
+const chromePath = findChrome();
 const testRunID = new Date().toISOString().replace(/[:.]/g, '-');
 const defaultResultsDirectory = fs.mkdtempSync(`${os.tmpdir()}/hami-browser-e2e-`);
 const resultsPath = process.env.HAMI_E2E_RESULTS ||
@@ -33,7 +33,8 @@ const resultsPath = process.env.HAMI_E2E_RESULTS ||
 const telemetryPath = process.env.HAMI_E2E_TELEMETRY || `${resultsPath}.telemetry.jsonl`;
 const externalServerURI = (process.env.HAMI_E2E_SERVER_URL || '').replace(/\/$/, '');
 const SERVER_PORT = 8095;
-const CDP_PORT = 9225;
+// Runs at the same time need different ports, or they share one browser.
+const CDP_PORT = Number(process.env.HAMI_E2E_CDP_PORT || 9225);
 const HMAC_KEY = 'part3-test-hmac-key-0123456789abcdef';
 const ADMIN_KEY = process.env.HAMI_ADMIN_KEY || 'hami-local-browser-e2e-admin-key-32-bytes';
 const children = new Set();
@@ -1250,6 +1251,10 @@ function spawnTracked(command, args, options) {
   const child = spawn(command, args, options);
   children.add(child);
   child.once('close', () => children.delete(child));
+  // Always drain output. Chromium logs heavily on macOS, and a full pipe
+  // blocks its browser process in the middle of getUserMedia.
+  child.stdout?.resume();
+  child.stderr?.resume();
   return child;
 }
 
@@ -1873,7 +1878,10 @@ async function main() {
       };
 
       const evalScript = async (expression, timeoutMs = 15000) => {
-        const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, timeoutMs);
+        // A scripted click has no user activation, so Chromium would keep
+        // unmuted video paused. Real viewers click, so grant it for clicks.
+        const userGesture = expression.includes('.click()');
+        const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture }, timeoutMs);
         if (res.exceptionDetails) {
           throw new Error(scrubDiagnosticText(res.exceptionDetails.text || 'Runtime.evaluate exception'));
         }
@@ -1967,7 +1975,12 @@ async function main() {
   await browserCDP.send('Target.setDiscoverTargets', { discover: true });
 
   const openInstrumentedTarget = async (name, label, urlOverride) => {
-    const target = await cdpFetch('/json/new?about:blank', 'PUT');
+    // Each participant is a separate user. Tabs in one profile would share
+    // Chromium's six HTTP/1.1 connections per host, which event streams hold.
+    const { browserContextId } = await browserCDP.send('Target.createBrowserContext');
+    const { targetId } = await browserCDP.send('Target.createTarget', { url: 'about:blank', browserContextId });
+    const target = (await cdpFetch('/json/list')).find(candidate => candidate.id === targetId);
+    if (!target) throw new Error(`browser target ${targetId} is not listed for ${label}`);
     const cdp = await createCDPSession(target.webSocketDebuggerUrl, target.id, label);
     await cdp.send('Runtime.enable');
     await cdp.send('Page.enable');
@@ -2766,10 +2779,13 @@ async function main() {
     const fdLines = execFileSync('lsof', ['-nP', '-p', pid], { encoding: 'utf8' }).trim().split('\n');
     const pressure = execFileSync('memory_pressure', ['-Q'], { encoding: 'utf8' });
     const swap = execFileSync('sysctl', ['vm.swapusage'], { encoding: 'utf8' });
-    const chromeProcesses = execFileSync('ps', ['-axo', 'rss=,comm='], { encoding: 'utf8' })
+    // Count only this run's browser; other Chromium sessions are not its load.
+    const chromeProcesses = execFileSync('ps', ['-axww', '-o', 'rss=,command='], {
+      encoding: 'utf8', maxBuffer: 64 * 1024 * 1024
+    })
       .split('\n')
       .map(line => line.match(/^\s*(\d+)\s+(.*)$/))
-      .filter(match => match && /Google Chrome/.test(match[2]));
+      .filter(match => match && match[2].includes(chromeUserDataDirectory));
     const chromeRSSBytes = chromeProcesses.reduce((total, match) => total + Number(match[1]) * 1024, 0);
     return {
       server_cpu_percent: cpuPercent,
@@ -2802,6 +2818,13 @@ async function main() {
       loopback_counters_before: readLoopbackCounters()
     };
     testResults.productionLoad.current_phase = phase;
+    // Measure steady playback, not the first frame still in flight.
+    await waitUntil(
+      async () => (await browserMediaSnapshot(viewers)).every(viewer =>
+        viewer.members.length > 0 && viewer.members.every(member => member.readyState >= 2 && member.videoTime > 0)
+      ),
+      `${name} playback started`
+    );
     const deadline = Date.now() + productionLoadDurationMS;
     let previousSample = null;
     let highCPUIntervals = 0;
@@ -3488,7 +3511,8 @@ async function main() {
       viewer.cdp.protocolEvents.filter(event => event.name === 'Page.frameNavigated').length === viewerNavigationCount;
 
     const cleanupActions = await Promise.allSettled([
-      viewer.cdp.evalScript(`window.__t02ServerRestartViewerClient.leave()`),
+      // The page replaces the subscription client when the publisher returns.
+      viewer.cdp.evalScript(`members.get('t02-server-restart-publisher').subClients[0].leave()`),
       publisher.cdp.evalScript(`client.leave()`),
       viewer.cdp.evalScript(`client.leave()`)
     ]);
@@ -5872,7 +5896,10 @@ async function main() {
     $('display-name').value = "Alice";
     $('btn-live').click();
   `);
-  await new Promise(r => setTimeout(r, 2000));
+  await waitUntil(
+    async () => (await cdp1.evalScript(`$('status-bar').textContent`)).includes('LIVE'),
+    'streamer 1 live'
+  );
   const s1Status = await cdp1.evalScript(`$('status-bar').textContent`);
   const s4Stats = await getServerStats();
   console.log("Streamer 1 status:", s1Status, "Server stats:", s4Stats);
@@ -5882,7 +5909,7 @@ async function main() {
     $('token').value = "${viewerToken}";
     $('btn-watch').click();
   `);
-  await new Promise(r => setTimeout(r, 2000));
+  await waitUntil(async () => (await cdp2.evalScript(`members.size`)) === 1, 'viewer sees streamer 1');
   const v1MemberCount = await cdp2.evalScript(`members.size`);
   const s4Pass = s4Stats.publishers >= 1 && s1Status.includes('LIVE') && v1MemberCount === 1;
   testResults['S4'] = { pass: s4Pass, publishers: s4Stats.publishers, viewerMemberTiles: v1MemberCount };
@@ -5923,7 +5950,7 @@ async function main() {
   }
   const s5StatsAfter = await getServerStats();
   // S5 passes if video continues and no new publishers are created
-  const s5Pass = s5StatsAfter.publishers === s4Stats.publishers;
+  const s5Pass = s4Stats.publishers >= 1 && s5StatsAfter.publishers === s4Stats.publishers;
   testResults['S5'] = { pass: s5Pass, toggleCount: 10, statsBefore: s4Stats, statsAfter: s5StatsAfter };
   console.log("S5 result:", s5Pass ? "PASS" : "FAIL");
   }
@@ -5932,11 +5959,17 @@ async function main() {
   if (!productionOnly) {
   console.log("--- Testing S6: Screen Share with replaceTrack ---");
   await cdp1.evalScript(`$('btn-screen').click();`);
-  await new Promise(r => setTimeout(r, 1000));
+  await waitUntil(
+    async () => (await cdp1.evalScript(`$('status-bar').textContent`)).includes('Screen sharing active'),
+    'screen share active'
+  );
   const s6StreamerStatus = await cdp1.evalScript(`$('status-bar').textContent`);
   // Toggle screen share off (returns to camera)
   await cdp1.evalScript(`$('btn-screen').click();`);
-  await new Promise(r => setTimeout(r, 1000));
+  await waitUntil(
+    async () => (await cdp1.evalScript(`$('status-bar').textContent`)).includes('Returned to camera'),
+    'camera restored after screen share'
+  );
   const s6ReturnStatus = await cdp1.evalScript(`$('status-bar').textContent`);
   const s6Pass = s6StreamerStatus.includes('Screen sharing active') && s6ReturnStatus.includes('Returned to camera');
   testResults['S6'] = { pass: s6Pass, shareStatus: s6StreamerStatus, returnStatus: s6ReturnStatus };
@@ -5953,7 +5986,10 @@ async function main() {
     $('display-name').value = "Bob";
     $('btn-live').click();
   `);
-  await new Promise(r => setTimeout(r, 2000));
+  await waitUntil(
+    async () => (await cdp2.evalScript(`$('participant-grid').children.length`)) === 2,
+    'viewer sees both streamers'
+  );
   const viewerTileCount = await cdp2.evalScript(`$('participant-grid').children.length`);
   
   // Test click to focus tile 1
@@ -6221,9 +6257,9 @@ async function main() {
     body: JSON.stringify({ token: streamer1Token, text: longText, from: 'Alice' })
   })).status;
 
-  // Test 3: Burst of 20 messages in 1 second produces 429
+  // Test 3: One account is limited to 120 messages per minute
   let rateLimitHit = false;
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 125; i++) {
     const res = await fetch(`http://127.0.0.1:${SERVER_PORT}/rooms/demo/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

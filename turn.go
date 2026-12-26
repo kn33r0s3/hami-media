@@ -23,6 +23,7 @@
 //	HAMI_SFU_TURN_PASSWORD       TURN password (or HAMI_SFU_TURN_PASSWORD_FILE)
 //	HAMI_SFU_TURN_PASSWORD_FILE  path to a file holding the password
 //	HAMI_SFU_TURN_REALM          TURN realm (default "hami")
+//	HAMI_SFU_TURN_SFU_ONLY       relay only to HAMI_SFU_ICE_PUBLIC_IP (REST mode)
 //	HAMI_SFU_TURN_LISTEN         listen address for -mode=turn-server
 //
 // How clients use it: a client behind NAT builds its PeerConnection
@@ -44,19 +45,25 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha1" // the TURN REST convention
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/pion/stun/v4"
 	"github.com/pion/turn/v5"
 	"github.com/pion/webrtc/v4"
 )
@@ -74,6 +81,14 @@ const sfuTURNDefaultListen = "127.0.0.1:3478"
 // maximum Hami token lifetime. Clients receive only derived credentials;
 // the TURN REST shared secret never leaves the server.
 const sfuTURNRESTCredentialTTL = 10 * time.Minute
+
+// turnSFUOnlyEnv makes the TURN server relay only to HAMI_SFU_ICE_PUBLIC_IP. It
+// is off by default because direct peer connections need other addresses too.
+const turnSFUOnlyEnv = "HAMI_SFU_TURN_SFU_ONLY"
+
+// sfuTURNConnectionsPerUser is how many relay connections one person may hold.
+// A browser opens one for each peer connection, relay URL and network interface.
+const sfuTURNConnectionsPerUser = 40
 
 // sfuTURNRelayMinPort / sfuTURNRelayMaxPort bound relay allocations.
 // 10,000 ports (49152-59152): one relay port per concurrent
@@ -96,6 +111,19 @@ type sfuTURNConfig struct {
 	TLSCertFile   string
 	TLSKeyFile    string
 	RelayIP       net.IP
+	OnlyPeer      *sfuTURNPeer // if set, the relay reaches nothing else
+}
+
+// sfuTURNPeer is the SFU as a relay sees it: its address and media ports.
+type sfuTURNPeer struct {
+	IP               net.IP
+	PortMin, PortMax int
+}
+
+// sfuTURNLimits restricts what a relay does for its users. The zero value does not.
+type sfuTURNLimits struct {
+	OnlyPeer *sfuTURNPeer
+	PerUser  int // relay connections; only where each person has a name of their own
 }
 
 // loadSFUTURNRESTSecret returns the optional TURN REST shared secret. The
@@ -119,6 +147,9 @@ func loadSFUTURNRESTSecret() (string, bool, error) {
 	}
 	if len(value) < sfuTokenMinKeyBytes {
 		return "", false, fmt.Errorf("TURN REST shared secret is %d bytes, want at least %d", len(value), sfuTokenMinKeyBytes)
+	}
+	if err := rejectPlaceholderSecret("the TURN REST shared secret", value); err != nil {
+		return "", false, err
 	}
 	return value, true, nil
 }
@@ -277,6 +308,20 @@ func sfuTURNConfigFromEnv() (sfuTURNConfig, bool, error) {
 			strings.TrimSpace(os.Getenv("HAMI_SFU_ICE_PORT_MAX")) == "" {
 			return config, false, errors.New("TURN REST mode also requires public HAMI_SFU_ICE_PUBLIC_IP and HAMI_SFU_ICE_PORT_MIN/MAX for SFU candidates")
 		}
+		if privateNetwork, err := serveBoolEnv(privateNetworkICEEnv); err != nil {
+			return config, false, err
+		} else if privateNetwork {
+			return config, false, errors.New("TURN REST mode requires a public SFU address; it cannot be used with HAMI_SFU_ICE_PRIVATE_NETWORK")
+		}
+		if only, err := serveBoolEnv(turnSFUOnlyEnv); err != nil {
+			return config, false, err
+		} else if only {
+			sfu, err := loadServeICEConfig()
+			if err != nil {
+				return config, false, fmt.Errorf("%s: %w", turnSFUOnlyEnv, err)
+			}
+			config.OnlyPeer = &sfuTURNPeer{IP: sfu.advertisedIP, PortMin: int(sfu.portMin), PortMax: int(sfu.portMax)}
+		}
 		return config, true, nil
 	}
 	if config.Username == "" {
@@ -342,7 +387,7 @@ func startSFUTURNRESTServer(addr, realm string, sharedSecret string, relayIP net
 	if relayIP == nil || !relayIP.IsGlobalUnicast() || relayIP.IsLoopback() {
 		return nil, errors.New("TURN REST server requires an explicit routable HAMI_SFU_TURN_RELAY_IP")
 	}
-	return startSFUTURNServerWithAuth(addr, realm, relayIP, turn.LongTermTURNRESTAuthHandler(sharedSecret, nil))
+	return startSFUTURNServerWithAuth(addr, realm, relayIP, sfuTURNRESTAuthHandler(sharedSecret))
 }
 
 func sfuTURNAllocationEventHandler(logger *log.Logger) turn.EventHandler {
@@ -364,7 +409,7 @@ func sfuTURNAllocationEventHandler(logger *log.Logger) turn.EventHandler {
 // startSFUTURNServerWithAuth starts a TURN server with the supplied auth
 // handler and logs allocation lifecycle events without credentials.
 func startSFUTURNServerWithAuth(addr, realm string, relayIP net.IP, authHandler turn.AuthHandler) (*sfuTURNServer, error) {
-	return startSFUTURNServerWithListeners(addr, "", "", nil, realm, relayIP, authHandler)
+	return startSFUTURNServerWithListeners(addr, "", "", nil, realm, relayIP, sfuTURNLimits{}, authHandler)
 }
 
 func startSFUTURNServerWithListeners(
@@ -372,6 +417,7 @@ func startSFUTURNServerWithListeners(
 	tlsConfig *tls.Config,
 	realm string,
 	relayIP net.IP,
+	limits sfuTURNLimits,
 	authHandler turn.AuthHandler,
 ) (*sfuTURNServer, error) {
 	if realm == "" {
@@ -461,17 +507,29 @@ func startSFUTURNServerWithListeners(
 	if relayIP == nil || relayIP.IsUnspecified() {
 		relayIP = net.ParseIP("127.0.0.1")
 	}
-	relayGen := &turn.RelayAddressGeneratorPortRange{
+	var relayGen turn.RelayAddressGenerator = &turn.RelayAddressGeneratorPortRange{
 		RelayAddress: relayIP,
 		Address:      "0.0.0.0",
 		MinPort:      sfuTURNRelayMinPort,
 		MaxPort:      sfuTURNRelayMaxPort,
+	}
+	var onlyIP net.IP
+	if limits.OnlyPeer != nil {
+		onlyIP = limits.OnlyPeer.IP
+		relayGen = &sfuOnlyRelayGenerator{RelayAddressGenerator: relayGen, peer: *limits.OnlyPeer}
+	}
+	peerFilter := sfuTURNPeerFilter(relayIP, onlyIP)
+	events := sfuTURNAllocationEventHandler(nil)
+	var quota turn.QuotaHandler
+	if limits.PerUser > 0 {
+		quota, events = sfuTURNQuota(limits.PerUser, events)
 	}
 	var packetConfigs []turn.PacketConnConfig
 	if conn != nil {
 		packetConfigs = append(packetConfigs, turn.PacketConnConfig{
 			PacketConn:            conn,
 			RelayAddressGenerator: relayGen,
+			PermissionHandler:     peerFilter,
 		})
 	}
 	var listenerConfigs []turn.ListenerConfig
@@ -479,18 +537,21 @@ func startSFUTURNServerWithListeners(
 		listenerConfigs = append(listenerConfigs, turn.ListenerConfig{
 			Listener:              tcpLn,
 			RelayAddressGenerator: relayGen,
+			PermissionHandler:     peerFilter,
 		})
 	}
 	if tlsLn != nil {
 		listenerConfigs = append(listenerConfigs, turn.ListenerConfig{
 			Listener:              tlsLn,
 			RelayAddressGenerator: relayGen,
+			PermissionHandler:     peerFilter,
 		})
 	}
 	server, err := turn.NewServer(turn.ServerConfig{
 		Realm:             realm,
 		AuthHandler:       authHandler,
-		EventHandler:      sfuTURNAllocationEventHandler(nil),
+		EventHandler:      events,
+		QuotaHandler:      quota,
 		PacketConnConfigs: packetConfigs,
 		ListenerConfigs:   listenerConfigs,
 	})
@@ -506,6 +567,130 @@ func startSFUTURNServerWithListeners(
 		tlsAddr: tlsOutAddr,
 		realm:   realm,
 	}, nil
+}
+
+var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10") // RFC 6598
+
+// sfuTURNPeerFilter decides which addresses a client may reach through the
+// relay. Without it, every participant with a TURN credential could contact
+// services that only this host or its private network can reach, such as a
+// loopback admin port or a cloud metadata address. With onlyPeer, it reaches only
+// that address. Clients of an SFU need no other, and a credential is then no key
+// to a relay for anything else.
+func sfuTURNPeerFilter(relayIP, onlyPeer net.IP) turn.PermissionHandler {
+	internal := func(ip net.IP) bool {
+		addr, ok := netip.AddrFromSlice(ip)
+		return ok && (addr.Unmap().IsPrivate() || sharedAddressSpace.Contains(addr.Unmap()))
+	}
+	return func(_ net.Addr, peer net.IP) bool {
+		switch {
+		case onlyPeer != nil:
+			return peer.Equal(onlyPeer)
+		case peer.IsLoopback():
+			return relayIP.IsLoopback() // local development
+		case !peer.IsGlobalUnicast():
+			return false // unspecified, link-local, multicast and broadcast
+		case internal(peer):
+			return internal(relayIP) || relayIP.IsLoopback()
+		default:
+			return true
+		}
+	}
+}
+
+// sfuOnlyRelayGenerator makes relay connections that send only to the SFU's media
+// ports. The permission handler sees no ports, and the SFU's host has others that
+// a relay on the same host could reach past the firewall. The SFU takes media
+// over UDP, so TCP to peers is refused.
+type sfuOnlyRelayGenerator struct {
+	turn.RelayAddressGenerator
+	peer sfuTURNPeer
+}
+
+var errSFUTURNOnlyUDP = errors.New("this relay passes only UDP to the SFU")
+
+func (g *sfuOnlyRelayGenerator) AllocatePacketConn(config turn.AllocateListenerConfig) (net.PacketConn, net.Addr, error) {
+	conn, addr, err := g.RelayAddressGenerator.AllocatePacketConn(config)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &sfuOnlyRelayConn{PacketConn: conn, peer: g.peer}, addr, nil
+}
+
+func (g *sfuOnlyRelayGenerator) AllocateListener(turn.AllocateListenerConfig) (net.Listener, net.Addr, error) {
+	return nil, nil, errSFUTURNOnlyUDP
+}
+
+func (g *sfuOnlyRelayGenerator) AllocateConn(turn.AllocateConnConfig) (net.Conn, error) {
+	return nil, errSFUTURNOnlyUDP
+}
+
+type sfuOnlyRelayConn struct {
+	net.PacketConn
+	peer sfuTURNPeer
+}
+
+// WriteTo drops what is not for the SFU, as a firewall would.
+func (c *sfuOnlyRelayConn) WriteTo(packet []byte, to net.Addr) (int, error) {
+	addr, ok := to.(*net.UDPAddr)
+	if !ok || !addr.IP.Equal(c.peer.IP) || addr.Port < c.peer.PortMin || addr.Port > c.peer.PortMax {
+		return len(packet), nil
+	}
+	return c.PacketConn.WriteTo(packet, to)
+}
+
+// sfuTURNQuota refuses a person's further relay connections when they hold limit.
+// It counts with the events, which it passes on.
+func sfuTURNQuota(limit int, events turn.EventHandler) (turn.QuotaHandler, turn.EventHandler) {
+	var mu sync.Mutex
+	held := map[string]int{}
+	created, deleted := events.OnAllocationCreated, events.OnAllocationDeleted
+	events.OnAllocationCreated = func(client, server net.Addr, protocol, user, realm string, relay net.Addr, port int) {
+		mu.Lock()
+		held[user]++
+		mu.Unlock()
+		created(client, server, protocol, user, realm, relay, port)
+	}
+	events.OnAllocationDeleted = func(client, server net.Addr, protocol, user, realm string) {
+		mu.Lock()
+		if held[user]--; held[user] <= 0 {
+			delete(held, user)
+		}
+		mu.Unlock()
+		deleted(client, server, protocol, user, realm)
+	}
+	return func(user, _ string, _ net.Addr) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return held[user] < limit
+	}, events
+}
+
+// sfuTURNRESTAuthHandler checks credentials of the form "expiry:user". The
+// expiry is the last moment to open a relay connection. A connection that runs
+// may be kept for up to a day longer: a browser cannot change the credential of
+// a running connection, so refusing it would cut the relayed media a few minutes
+// after a join. Pion accepts the methods other than Allocate only for a
+// connection that the same user opened from the same address.
+func sfuTURNRESTAuthHandler(sharedSecret string) turn.AuthHandler {
+	return func(ra *turn.RequestAttributes) (string, []byte, bool) {
+		expiry, user, found := strings.Cut(ra.Username, ":")
+		seconds, err := strconv.ParseInt(expiry, 10, 64)
+		if !found || user == "" || err != nil {
+			return "", nil, false
+		}
+		limit := time.Unix(seconds, 0)
+		if ra.Method != stun.MethodAllocate {
+			limit = limit.Add(sfuTokenMaxTTL)
+		}
+		if time.Now().After(limit) {
+			return "", nil, false
+		}
+		mac := hmac.New(sha1.New, []byte(sharedSecret))
+		mac.Write([]byte(ra.Username))
+		password := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+		return user, turn.GenerateAuthKey(ra.Username, ra.Realm, password), true
+	}
 }
 
 // URL returns the turn: URL clients use for this server.
@@ -557,7 +742,8 @@ func runTURNServer(listenAddr string) (returnErr error) {
 		}
 		server, err = startSFUTURNServerWithListeners(
 			config.ListenAddr, config.TCPListenAddr, config.TLSListenAddr, tlsCfg,
-			config.Realm, config.RelayIP, turn.LongTermTURNRESTAuthHandler(config.RESTSecret, nil),
+			config.Realm, config.RelayIP, sfuTURNLimits{config.OnlyPeer, sfuTURNConnectionsPerUser},
+			sfuTURNRESTAuthHandler(config.RESTSecret),
 		)
 	} else {
 		if listenAddr == "" {
@@ -568,7 +754,7 @@ func runTURNServer(listenAddr string) (returnErr error) {
 		}
 		server, err = startSFUTURNServerWithListeners(
 			listenAddr, config.TCPListenAddr, config.TLSListenAddr, tlsCfg,
-			config.Realm, config.RelayIP, func(ra *turn.RequestAttributes) (string, []byte, bool) {
+			config.Realm, config.RelayIP, sfuTURNLimits{}, func(ra *turn.RequestAttributes) (string, []byte, bool) {
 				if ra.Username != config.Username {
 					return "", nil, false
 				}

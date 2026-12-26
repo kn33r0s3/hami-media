@@ -303,7 +303,7 @@ func TestServeSSERegistersAndRemovesPeerPresence(t *testing.T) {
 	done := make(chan struct{})
 
 	go func() {
-		serveSSE(response, request, state, "room", "peer-1", []string{sfuTokenRoleSubscribe})
+		serveSSE(response, request, state, "room", "peer-1", []string{sfuTokenRoleSubscribe}, nil)
 		close(done)
 	}()
 

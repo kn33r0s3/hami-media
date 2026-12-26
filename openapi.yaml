@@ -73,13 +73,13 @@ paths:
               required: [publisher_id, offer, token]
               properties:
                 room_id: { type: string }
-                publisher_id: { type: string }
+                publisher_id: { type: string, description: Must equal the token subject. Joining again replaces this publisher's previous connection. }
                 offer: { type: string, description: WebRTC SDP offer. }
                 renditions:
                   type: array
                   items: { type: string, enum: [base, middle, top] }
                 token: { type: string, description: HMAC token with publish role and matching subject. }
-                display_name: { type: string }
+                display_name: { type: string, maxLength: 256, description: At most 256 bytes. }
       responses:
         '200':
           description: SDP answer.
@@ -92,9 +92,8 @@ paths:
                   answer: { type: string }
         '400': { description: Invalid request or SDP. }
         '401': { description: Invalid, expired, wrong-room, or wrong-subject token. }
-        '409': { description: Publisher identity already active. }
         '429': { description: Per-IP or per-subject join rate limit reached. }
-        '503': { description: Publisher admission limit reached. }
+        '503': { description: Publisher admission limit reached, or no free UDP media port. }
   /publisher/leave:
     post:
       tags: [media]
@@ -176,9 +175,10 @@ paths:
                   layer: { type: string, description: Selected video rendition when a video track was requested. }
                   rendition_decision: {}
         '401': { description: Invalid or expired subscribe token. }
-        '404': { description: Publisher or track not found. }
+        '403': { description: The subscriber_id belongs to another viewer. }
+        '404': { description: Publisher or track not found. The request waits up to 10 seconds for a track first. }
         '429': { description: Per-IP or per-subject join rate limit reached. }
-        '503': { description: Subscriber admission limit reached. }
+        '503': { description: Subscriber admission limit reached, or no free UDP media port. }
   /viewer/leave:
     post:
       tags: [media]
@@ -237,6 +237,7 @@ paths:
                               id: { type: string }
                               kind: { type: string, enum: [audio, video] }
         '401': { description: Invalid subscribe token or wrong room. }
+        '404': { description: Room not found. }
   /rooms/{room}/peers:
     get:
       tags: [peers]
@@ -268,10 +269,14 @@ paths:
     get:
       tags: [rooms, peers]
       summary: Subscribe to room server-sent events
-      description: Events include publisher-joined, publisher-left, chat, and recipient-only peer-signal. The peer-signal event carries SDP and is visible only to its intended recipient.
+      description: Events include publisher-joined, publisher-left, chat, and recipient-only peer-signal. The peer-signal event carries SDP and is visible only to its intended recipient. With demand=1 and a publish token, publisher-demand events list the video of the token subject that no viewer needs.
       parameters:
         - $ref: '#/components/parameters/Room'
         - $ref: '#/components/parameters/QueryToken'
+        - name: demand
+          in: query
+          description: Set to 1 to receive publisher-demand events. Ignored without a publish token.
+          schema: { type: string, enum: ['1'] }
       responses:
         '200':
           description: Server-Sent Events stream.
@@ -280,11 +285,13 @@ paths:
               schema:
                 type: string
         '401': { description: Invalid subscribe token. }
+        '404': { description: Room not found. }
+        '429': { description: This token subject has too many new event streams in the room. }
   /rooms/{room}/peer-signal:
     post:
       tags: [peers]
       summary: Send an authenticated direct-peer SDP offer or answer
-      description: Offers require publish or relay role; answers require subscribe role. Requests are limited to 60/minute per TCP peer IP and 30/minute per signed token subject. Media itself is peer-to-peer when ICE establishes a direct path. TURN may still relay media.
+      description: Offers require publish or relay role; answers require subscribe role. Requests are limited to 6,000/minute per client IP and 600/minute per signed token subject. Media itself is peer-to-peer when ICE establishes a direct path. TURN may still relay media.
       parameters:
         - $ref: '#/components/parameters/Room'
       requestBody:

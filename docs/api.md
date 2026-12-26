@@ -92,8 +92,11 @@ Publish media tracks. Requires a publish token.
 }
 ```
 
-**Errors:** 400 (bad request), 401 (invalid token), 409 (already exists),
-429 (join rate limit reached), 503 (publisher limit reached).
+A publisher that joins again with the same identity replaces its previous
+connection.
+
+**Errors:** 400 (bad request), 401 (invalid token), 429 (join rate limit
+reached), 503 (publisher limit reached, or no free UDP media port).
 
 ### POST /publisher/leave
 
@@ -175,9 +178,12 @@ video layer.
 }
 ```
 
-**Errors:** 400 (invalid request), 401 (invalid token), 404 (publisher or
-track not found), 429 (join rate limit reached), 503 (subscriber limit
-reached).
+The request waits up to 10 seconds for a track whose publisher is still
+connecting. A waiting request holds no subscriber slot.
+
+**Errors:** 400 (invalid request), 401 (invalid token), 403 (`subscriber_id`
+belongs to another viewer), 404 (publisher or track not found), 429 (join rate
+limit reached), 503 (subscriber limit reached, or no free UDP media port).
 
 ### POST /viewer/leave
 
@@ -232,6 +238,15 @@ Server-Sent Events stream. Events:
 - `chat` — data: `{"from":"...","text":"...","at":"..."}`
 - `peer-signal` — direct-peer SDP offer/answer, delivered only to its
   intended recipient. Do not relay or log this event to other room members.
+- `publisher-demand` — data:
+  `{"publisher_id":"...","paused":[{"track_id":"...","layer":"middle"}],"expires_ms":15000}`.
+  Only a stream opened with `&demand=1` and a publish token receives it, and
+  only for the token's own subject. `paused` is the complete list of video that
+  no viewer needs now; `layer` is absent without simulcast. The publisher may
+  stop sending it, and must send it again when a later event omits it, after
+  `expires_ms` without a new event, and when the stream ends. The server repeats
+  a pause every 5 seconds. When a viewer subscribes, it sends a list without
+  the layers that this viewer needs at once.
 
 On connect, the last 50 chat messages are replayed.
 
@@ -278,8 +293,8 @@ signal only to that recipient.
 **Response (202):** `{"accepted":"unique-signal-id"}`
 
 **Errors:** 400 (invalid target, signal ID, kind, or SDP), 401 (invalid role,
-room, identity, or expiry), 409 (target offline), 429 (60/minute per TCP peer
-IP or 30/minute per signed token subject), 503 (recipient signaling queue
+room, identity, or expiry), 409 (target offline), 429 (6,000/minute per client
+IP or 600/minute per signed token subject), 503 (recipient signaling queue
 unavailable/full).
 
 The browser helper HamiDirectPeer is experimental. Its peer-tree planner is
@@ -399,19 +414,27 @@ It exposes Prometheus `hami_sfu_rtp_*` metrics. The M7-H inherited listener's
 
 ## Request limits
 
-- Browser signaling JSON bodies are bounded by the serve decoder and
-  individual SDP/chat fields have stricter limits.
-- Publisher and viewer joins are limited to 10 requests/minute per TCP peer IP
-  and 5/minute per signed token subject. Peer signaling is limited to 60/minute
-  per TCP peer IP and 30/minute per signed token subject. Exceeding either
+- A browser signaling body may be at most 128 KiB (`maxServeRequestBytes`);
+  a larger one gets 400 `request body exceeds 131072 bytes`. SDP and chat
+  fields have stricter limits. The limit applies before the token is checked,
+  because the token is inside the body.
+- A client has 15 seconds to send a whole request, and an unused connection is
+  closed after 3 minutes. Neither limit ends an open `/events` stream.
+- `display_name` may be at most 256 bytes.
+- Publisher and viewer joins are limited to 600 requests/minute per client IP
+  and 60/minute per signed token subject. Peer signaling is limited to
+  6,000/minute per client IP and 600/minute per signed token subject. Exceeding either
   limit returns 429. Use a stable application account identifier as the token
   subject when the per-account limit should correspond to an account.
-- Rate-limit IP identity comes from the connection's `RemoteAddr`;
-  `X-Forwarded-For` is not trusted. Behind a reverse proxy, requests therefore
-  share the proxy's IP limit unless the deployment provides distinct trusted
-  TCP peers.
-- Chat messages are capped at 300 characters and rate-limited at
-  10 messages/minute per IP.
+- One token subject may hold 16 open `/events` streams in a room. A further
+  stream closes the oldest one if that has been open for at least 30 seconds,
+  and otherwise gets 429. Give each participant its own subject.
+- The client IP is the connection's `RemoteAddr`. `X-Forwarded-For` is used only
+  when that address is listed in `HAMI_TRUSTED_PROXY_CIDRS`. Without that
+  setting, all requests through a reverse proxy share the proxy's IP limit.
+- Chat messages are capped at 300 bytes and rate-limited at 120
+  messages/minute per signed subject in each room and 6,000 messages/minute
+  per IP.
 - The production admin API supports room create/list/delete when the admin
   key is configured. Participant kick/mute/permission controls and webhooks
   are not exposed by the live admin handler.

@@ -40,7 +40,9 @@ for the full list and what each one is for.
 | `HAMI_SFU_HMAC_KEY_FILE` | Path to the HMAC signing key (preferred over `HAMI_SFU_HMAC_KEY`) |
 | `HAMI_SFU_TURN_REST_SECRET` | Server-held secret for TURN REST credentials |
 | `HAMI_SFU_TURN_RELAY_IP` | Public relay address TURN advertises (required for REST mode) |
+| `HAMI_SFU_TURN_SFU_ONLY` | `true`: TURN relays only to the media ports of `HAMI_SFU_ICE_PUBLIC_IP` |
 | `HAMI_SFU_ICE_PUBLIC_IP` | Public ICE candidate address |
+| `HAMI_SFU_ICE_PRIVATE_NETWORK` | Opt-in for a private address on a trusted local network |
 | `HAMI_SFU_ICE_PORT_MIN` / `HAMI_SFU_ICE_PORT_MAX` | UDP media port range |
 
 For the full list, with defaults, constraints, and the *why* behind

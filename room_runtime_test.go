@@ -423,24 +423,24 @@ func TestBrowserStatsRequireAdminForRoomNames(t *testing.T) {
 		}
 		router := runtime.router
 		feedbackSamples := []struct {
-			viewer string
-			loss uint32
+			viewer  string
+			loss    uint32
 			lossAge time.Duration
-			rtt int64
-			rttAge time.Duration
+			rtt     int64
+			rttAge  time.Duration
 		}{
 			{viewer: "private-viewer-a", loss: 0, lossAge: time.Second, rtt: 100, rttAge: time.Second},
-			{viewer: "private-viewer-stale", loss: 255, lossAge: 31*time.Second, rtt: 999, rttAge: 31*time.Second},
+			{viewer: "private-viewer-stale", loss: 255, lossAge: 31 * time.Second, rtt: 999, rttAge: 31 * time.Second},
 		}
 		if sample.roomID == "room-b" {
 			feedbackSamples = []struct {
-				viewer string
-				loss uint32
+				viewer  string
+				loss    uint32
 				lossAge time.Duration
-				rtt int64
-				rttAge time.Duration
+				rtt     int64
+				rttAge  time.Duration
 			}{
-				{viewer: "private-viewer-b", loss: 128, lossAge: 2*time.Second, rtt: 300, rttAge: 2*time.Second},
+				{viewer: "private-viewer-b", loss: 128, lossAge: 2 * time.Second, rtt: 300, rttAge: 2 * time.Second},
 			}
 		}
 		now := time.Now()
@@ -452,7 +452,17 @@ func TestBrowserStatsRequireAdminForRoomNames(t *testing.T) {
 			subscription.rttKnown.Store(true)
 			subscription.rttMs.Store(sample.rtt)
 			subscription.rttObservedAtUnixNano.Store(now.Add(-sample.rttAge).UnixNano())
-			router.viewers[sample.viewer] = &sfuViewer{subscriptions: map[sfuTrackKey]*sfuSubscription{{}: subscription}}
+			// Room shutdown closes every viewer peer, as production viewers always have one.
+			peer, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+			if err != nil {
+				router.mu.Unlock()
+				t.Fatal(err)
+			}
+			router.viewers[sample.viewer] = &sfuViewer{
+				id:            sample.viewer,
+				peer:          peer,
+				subscriptions: map[sfuTrackKey]*sfuSubscription{{}: subscription},
+			}
 		}
 		router.mu.Unlock()
 		router.rtpIngressPackets.Store(sample.ingressPackets)
@@ -525,5 +535,31 @@ func TestBrowserStatsRequireAdminForRoomNames(t *testing.T) {
 	}
 	if roomDrops["room-a"] != 2 || roomDrops["room-b"] != 1 {
 		t.Fatalf("room-scoped queue drops = %v, want room-a=2 and room-b=1", roomDrops)
+	}
+}
+
+func TestRoomRuntimeStartsViewersFromHistory(t *testing.T) {
+	server, _, _ := newBrowserServeTestServer(t, "")
+	settings, _, err := loopbackSettings(false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.setServeAPIs(settings); err != nil {
+		t.Fatal(err)
+	}
+	room, err := server.rooms.createRoom("new-room", "H264", defaultProfileConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, release, err := room.acquireRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if !runtime.router.joinFromHistory {
+		t.Fatal("viewers of a new room do not start from the history")
+	}
+	if runtime.viewerAPI == nil || runtime.viewerAPI != server.viewerAPI {
+		t.Fatal("viewers of a new room do not use the API for connections that only send")
 	}
 }

@@ -2,9 +2,9 @@
 //
 // 8.4 limits: SDP size, candidate count, tracks per participant,
 // rooms per node. Each has an exceed-the-limit test in
-// cluster_c_section8_test.go. The 4 MB body cap already in
-// decodeM7HJSON (main.go:7755) is the transport cap; these are the
-// per-field caps on top of it.
+// cluster_c_section8_test.go. decodeServeJSON caps the whole body of a
+// serve-mode request; these are the per-field caps on top of it. The private
+// M7-H transport keeps its own larger cap in decodeM7HJSON.
 //
 // 8.5 rate limits: token-bucket per IP and per account for joins and
 // signaling. Limits are stated here so a test can exceed them.
@@ -25,6 +25,38 @@ const (
 	maxTracksPerParticipant = 8
 	maxRoomsPerNode         = 5000
 	maxSignalingJSONBytes   = 64 << 10
+
+	// maxServeRequestBytes fits one JSON-escaped SDP of maxSDPBytes plus a token
+	// and track keys. serve parses bodies before it can check their token.
+	maxServeRequestBytes = 2 * maxSDPBytes
+
+	// maxDisplayNameBytes bounds a name that is sent to everyone in the room.
+	maxDisplayNameBytes = 256
+
+	// maxEventStreamsPerSubject bounds the event streams of one identity in one
+	// room. A new stream replaces the oldest, so a client whose old connections
+	// died without notice can reconnect. serveEventReplaceAge limits how often.
+	maxEventStreamsPerSubject = 16
+)
+
+// Time limits of the serve HTTP listener.
+const (
+	serveRequestTimeout  = 15 * time.Second // headers and whole body
+	serveIdleTimeout     = 3 * time.Minute  // above the 2-minute idle time of common proxies
+	serveShutdownTimeout = 5 * time.Second
+
+	// serveTrackWaitTimeout is below the SDK's default 15-second request
+	// timeout, so a viewer gets the server's reason instead of a timeout.
+	serveTrackWaitTimeout = 10 * time.Second
+
+	// An event stream sends a comment when it is quiet, which keeps proxies from
+	// closing it and finds clients that are gone. A blocked write ends it.
+	serveEventKeepAlive    = 25 * time.Second
+	serveEventWriteTimeout = 10 * time.Second
+	// serveEventReplaceAge is how long an event stream is safe from replacement.
+	// Without it, too many clients of one identity would replace each other's
+	// streams as fast as they reconnect.
+	serveEventReplaceAge = 30 * time.Second
 )
 
 // validateSDPSize rejects an SDP over the limit.
@@ -82,6 +114,7 @@ const (
 	joinLimitPerIPPerMin        = 600
 	joinLimitPerAccountPerMin   = 60
 	chatLimitPerIPPerMin        = 6000
+	chatLimitPerAccountPerMin   = 120
 	signalLimitPerIPPerMin      = 6000
 	signalLimitPerAccountPerMin = 600
 )

@@ -41,34 +41,20 @@
   };
 
 
+  // The client opens its event stream asynchronously and replaces it when it
+  // reconnects, so read the current stream each time.
   HamiDirectPeer.prototype.waitForSignalingReady = function (timeoutMs) {
-    var source = this.client._eventSource;
-    if (!source) return Promise.reject(new Error('room signaling event stream is not started'));
-    if (source.readyState === 1) return Promise.resolve();
+    var client = this.client;
+    var deadline = Date.now() + (timeoutMs || 10000);
     return new Promise(function (resolve, reject) {
-      var timeout = timeoutMs || 10000;
-      var timer = root.setTimeout(function () {
-        cleanup();
-        reject(new Error('timed out waiting for the room signaling stream'));
-      }, timeout);
-      function cleanup() {
-        root.clearTimeout(timer);
-        if (source.removeEventListener) source.removeEventListener('open', onOpen);
-        else if (source.onopen === onOpen) source.onopen = null;
-      }
-      function onOpen() {
-        cleanup();
-        resolve();
-      }
-      if (source.addEventListener) source.addEventListener('open', onOpen, { once: true });
-      else {
-        var previous = source.onopen;
-        source.onopen = function (event) {
-          if (typeof previous === 'function') previous.call(source, event);
-          onOpen();
-        };
-      }
-      if (source.readyState === 1) onOpen();
+      (function check() {
+        if (client._eventSource && client._eventSource.readyState === 1) { resolve(); return; }
+        if (Date.now() >= deadline) {
+          reject(new Error('timed out waiting for the room signaling stream'));
+          return;
+        }
+        root.setTimeout(check, 50);
+      })();
     });
   };
 
@@ -139,7 +125,11 @@
     return new Promise(function (resolve, reject) {
       var timer = root.setTimeout(function () {
         cleanup();
-        reject(new Error('ICE gathering timed out'));
+        // A TURN server that does not answer keeps gathering open. The
+        // candidates found so far can still connect.
+        var sdp = pc.localDescription && pc.localDescription.sdp;
+        if (typeof sdp === 'string' && sdp.indexOf('a=candidate:') >= 0) resolve();
+        else reject(new Error('ICE gathering timed out'));
       }, timeoutMs || 7000);
       function cleanup() {
         root.clearTimeout(timer);
@@ -195,6 +185,7 @@
       var offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       await waitForIceGatheringComplete(pc, this.options.iceGatheringTimeoutMs);
+      if (session.closed) throw new Error('the direct session was closed');
       var sdp = pc.localDescription && pc.localDescription.sdp;
       if (!sdp) throw new Error('local SDP offer is missing');
       await this.client.sendPeerSignal(targetIdentity, signalID, 'offer', sdp);
@@ -236,6 +227,7 @@
       var answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
       await waitForIceGatheringComplete(pc, this.options.iceGatheringTimeoutMs);
+      if (session.closed) throw new Error('the direct session was closed');
       var sdp = pc.localDescription && pc.localDescription.sdp;
       if (!sdp) throw new Error('local SDP answer is missing');
       await this.client.sendPeerSignal(signal.from, signal.signal_id, 'answer', sdp);

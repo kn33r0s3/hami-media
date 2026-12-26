@@ -93,7 +93,7 @@ experimental direct-peer path.
 | Flag | Default | Meaning |
 |---|---|---|
 | `-serve-listen` | `127.0.0.1:8080` | HTTP listen address. |
-| `-serve-public-ip` | — | Explicit public ICE candidate address (IPv4 or IPv6); equivalent to `HAMI_SFU_ICE_PUBLIC_IP`. Configure the matching UDP port range and firewall separately. |
+| `-serve-public-ip` | — | Explicit public ICE candidate address (IPv4 or IPv6); equivalent to `HAMI_SFU_ICE_PUBLIC_IP`. Configure the matching UDP port range and firewall separately. A private address also needs `HAMI_SFU_ICE_PRIVATE_NETWORK=true`. |
 | `-max-publishers` | 100 | Process-wide publisher admission cap. |
 | `-max-subscribers` | 500 | Process-wide subscriber admission cap. |
 | `-max-rooms` | 5000 | Maximum room identity count. This is a software ceiling, not a measured safe capacity or active-media-room guarantee. |
@@ -134,7 +134,7 @@ do not establish remote reachability or TLS media support.
 | `HAMI_SFU_HMAC_KEY_FILE` | Path to a file holding the HMAC key. Preferred. File should be `0600`. |
 | `HAMI_SFU_HMAC_KEY` | The HMAC key itself. Set only one of this and the file. |
 | `HAMI_SFU_ROOM` | Default room created at startup. Default `default`. |
-| `HAMI_ADMIN_KEY` | Optional bearer secret for room-management APIs and browser serve `/metrics`; minimum 32 bytes. |
+| `HAMI_ADMIN_KEY` | Optional bearer secret for room-management APIs and browser serve `/metrics`; minimum 32 bytes. The server refuses to start with the published `REPLACE_WITH…` placeholder. The same applies to the HMAC key and the TURN REST secret. |
 | `HAMI_SFU_TURN_URL` | TURN URL clients use. Default `turn:127.0.0.1:3478`. |
 | `HAMI_SFU_TURN_USERNAME` | TURN username. |
 | `HAMI_SFU_TURN_PASSWORD` | TURN password. |
@@ -148,8 +148,10 @@ do not establish remote reachability or TLS media support.
 | `HAMI_SFU_TURN_REST_SECRET` | TURN REST shared secret. Keep it server-side; do not place it in browser configuration. |
 | `HAMI_SFU_TURN_REST_SECRET_FILE` | Owner-only file containing the TURN REST shared secret; set instead of the direct secret variable. |
 | `HAMI_SFU_TURN_RELAY_IP` | Explicit routable relay address required for TURN REST mode. |
+| `HAMI_SFU_TURN_SFU_ONLY` | Boolean, default off. The TURN server then relays only over UDP and only to `HAMI_SFU_ICE_PUBLIC_IP`, ports `HAMI_SFU_ICE_PORT_MIN` to `HAMI_SFU_ICE_PORT_MAX`. Needs TURN REST mode. Do not use it with direct peer connections (`HamiDirectPeer`), which need other addresses. |
 | `HAMI_TRUSTED_PROXY_CIDRS` | Comma-separated proxy IPs/CIDRs. `X-Forwarded-For` is used only when the request's TCP peer matches one of these trusted proxies. |
-| `HAMI_SFU_ICE_PUBLIC_IP` | Public ICE candidate address for `serve`; IPv4 or IPv6. The ICE network type (UDP4 or UDP6) is selected from the address family. Required with both ICE port bounds. Must be globally routable (rejects loopback, link-local, RFC 1918, and IPv6 ULA). |
+| `HAMI_SFU_ICE_PUBLIC_IP` | Public ICE candidate address for `serve`; IPv4 or IPv6. The ICE network type (UDP4 or UDP6) is selected from the address family. Required with both ICE port bounds. Must be globally routable (rejects loopback, link-local, RFC 1918, and IPv6 ULA) unless `HAMI_SFU_ICE_PRIVATE_NETWORK` is on. |
+| `HAMI_SFU_ICE_PRIVATE_NETWORK` | Boolean, default off. For trusted local networks: `HAMI_SFU_ICE_PUBLIC_IP` must then be an RFC 1918 or IPv6 unique local address, and media sockets never listen on a public address. It is not a firewall, and name lookup sockets still listen on every interface. Cannot be combined with `HAMI_SFU_REQUIRE_PUBLIC_ICE=true` or TURN REST credentials. See [private network deployment](public-media-deployment.md#private-network-deployment). |
 | `HAMI_SFU_ICE_PORT_MIN` | Lowest UDP port in the public ICE range. |
 | `HAMI_SFU_ICE_PORT_MAX` | Highest UDP port in the public ICE range. |
 | `HAMI_SFU_EGRESS_SHARDS` | Egress shard count, 0–32. 0 is the default. |

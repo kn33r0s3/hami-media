@@ -31,9 +31,10 @@ type productionPionClient struct {
 }
 
 type productionRTPPacket struct {
-	ssrc     uint32
-	sequence uint16
-	payload  []byte
+	ssrc      uint32
+	sequence  uint16
+	timestamp uint32
+	payload   []byte
 }
 
 type productionScaleResult struct {
@@ -272,9 +273,10 @@ func startProductionViewerObserving(
 					result.packets.Add(1)
 					if observe != nil {
 						observe(productionRTPPacket{
-							ssrc:     pkt.SSRC,
-							sequence: pkt.SequenceNumber,
-							payload:  append([]byte(nil), pkt.Payload...),
+							ssrc:      pkt.SSRC,
+							sequence:  pkt.SequenceNumber,
+							timestamp: pkt.Timestamp,
+							payload:   append([]byte(nil), pkt.Payload...),
 						})
 					}
 				}

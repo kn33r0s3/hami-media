@@ -542,7 +542,8 @@ $('btn-live').onclick = async () => {
     const serverURI = window.parseHamiServerURI($('server').value);
     const streamerID = $('streamer-id').value.trim();
     if (!streamerID) throw new Error('Enter a Streamer ID.');
-    let publishToken = $('token').value.trim() || sessionToken;
+    let publishToken = $('token').value.trim() ||
+      window.reusableHamiToken(sessionToken, $('room').value, streamerID);
     if (!publishToken) {
       setStatus('Getting local publish token...');
       publishToken = await window.requestBrowserToken('publish', streamerID, serverURI, $('room').value);
@@ -721,7 +722,6 @@ $('btn-screen').onclick = async () => {
 $('btn-leave').onclick = async () => {
   if (!client) return;
   await client.leave();
-  sessionToken = '';
   stopFilterPipeline();
   stopDeepARPipeline();
   isScreenSharing = false;

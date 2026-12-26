@@ -16,7 +16,12 @@ You set both. Unset one.
 
 ## 401 from an endpoint
 
-The Bearer token is missing or wrong. The Bearer token is made fresh per server run and belongs to the harness that started the server. It is not the client token. Use both: Bearer token for the endpoint, client token for the room and role.
+In `serve` mode:
+
+- `/publisher`, `/viewer` and the room endpoints need the client token that your backend mints. Check its room, subject, role and expiry.
+- `/metrics` and `/admin/rooms` need `Authorization: Bearer <HAMI_ADMIN_KEY>`. The client token does not work there.
+
+The proof and harness modes (`-mode m7h-sfu`) use a different Bearer token, which is made fresh for each run and belongs to the harness that started the server.
 
 ## Browser page says "No URI specified" or cannot connect
 
@@ -33,6 +38,15 @@ advertised ICE address and configured UDP port range. If the viewer's network
 has no route to that address or blocks direct UDP, configure a publicly
 reachable TURN relay and mint a fresh token with the TURN credentials. Local
 loopback or private addresses are not reachable from another network.
+
+The browser SDK reports this case through `onError` with the code
+`CONNECTION_FAILED`: the server accepted the session, but media did not connect.
+If a join fails with `503` and `the server has no free media port`, the UDP port
+range is used up: every publisher and viewer connection needs one port.
+
+If `serve` stops with `public ICE advertised IP must be a globally routable
+unicast address`, the configured address is private. For a trusted local
+network, see [private network deployment](public-media-deployment.md#private-network-deployment).
 
 If a token is rejected, use a fresh token with the correct role (`publish` for
 the streamer, `subscribe` for the viewer), same room, and a subject matching

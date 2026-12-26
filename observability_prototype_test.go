@@ -159,8 +159,7 @@ func leakScanLogText(text string) []string {
 // ---- 14.3: alerts ----
 
 // clusterDAlertRule is one alert: it fires when a metric exceeds a
-// threshold for the stated duration. Rules live in
-// observability/alerts.yaml; this evaluator is the testable core.
+// threshold for the stated duration. This evaluator is a prototype.
 type clusterDAlertRule struct {
 	Name      string
 	Metric    string // registry key Kind, or "rooms" / "viewers"
@@ -193,7 +192,8 @@ func evaluateAlert(rule clusterDAlertRule, values map[string]float64, since time
 	return &clusterDAlert{Rule: rule.Name, Value: v, FiredAt: now, Severity: rule.Severity, Runbook: rule.Runbook}
 }
 
-// clusterDAlertRules is the rule set (mirrors observability/alerts.yaml).
+// clusterDAlertRules is the prototype's own rule set. The rules that ship are in
+// observability/alerts.yaml.
 func clusterDAlertRules() []clusterDAlertRule {
 	return []clusterDAlertRule{
 		{Name: "HighQueueDrops", Metric: "packets_dropped", Threshold: 100, For: 60 * time.Second, Severity: "warning", Runbook: "high-queue-drops"},

@@ -1,18 +1,18 @@
 [Unit]
-Description=Hami Live application API and web origin
+Description=Hami Live application server
 Wants=network-online.target
-After=network-online.target hami-media-serve.service hami-media-turn.service
-Requires=hami-media-serve.service hami-media-turn.service
+After=network-online.target hami-media-serve.service
 
 [Service]
 Type=simple
 User=hami-media
 Group=hami-media
-WorkingDirectory=/opt/hami-media/examples/android/hami-live
+WorkingDirectory=/opt/hami-live/current/examples/android/hami-live
 EnvironmentFile=/etc/hami-media/live.env
-ExecStart=/usr/bin/node /opt/hami-media/examples/android/hami-live/demo-server/server.mjs
+ExecStart=/usr/bin/node demo-server/server.mjs
 Restart=on-failure
 RestartSec=2
+TimeoutStopSec=15
 StateDirectory=hami-live
 StateDirectoryMode=0750
 UMask=0077

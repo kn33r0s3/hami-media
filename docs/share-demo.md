@@ -41,7 +41,10 @@ operational.
 The `serve` mode has opt-in public ICE configuration:
 `HAMI_SFU_ICE_PUBLIC_IP`, `HAMI_SFU_ICE_PORT_MIN`, and
 `HAMI_SFU_ICE_PORT_MAX`. The address must be globally routable; private
-tailnet/LAN addresses are rejected. The launch script does not set these
+LAN addresses are rejected unless you opt in to
+[private network mode](public-media-deployment.md#private-network-deployment).
+Do not combine that mode with this launcher: its public tunnel would give
+remote viewers your internal address, which they cannot reach. The launch script does not set these
 values. A router, cloud firewall, or host firewall must route the complete UDP
 range to Hami. Serve mode does not terminate TLS, so serve the pages and
 signaling through a trusted HTTPS reverse proxy or tunnel. A TCP tunnel does

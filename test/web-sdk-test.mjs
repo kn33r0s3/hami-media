@@ -34,6 +34,7 @@ class FakePeerConnection {
     this.localDescription = null;
     this.remoteDescription = null;
     this.closed = false;
+    this.iceGatheringState = 'complete';
   }
   addTransceiver(trackOrKind, options = {}) {
     const track = typeof trackOrKind === 'string' ? null : trackOrKind;
@@ -70,11 +71,19 @@ async function fakeFetch(url, options = {}) {
   return { ok: true, status: 200, json: async () => ({ members: [{ id: 'publisher-1' }] }) };
 }
 
+const makeToken = (room, subject, role) => `${Buffer.from(JSON.stringify({
+  room, sub: subject, roles: role === 'publish' ? ['publish', 'subscribe'] : ['subscribe'],
+  exp: Math.floor(Date.now() / 1000) + 300,
+})).toString('base64url')}.signature`;
+
 const peerConnections = [];
 const peerConfigs = [];
 const client = new HamiClient({
   serverUrl: 'http://127.0.0.1:9000',
-  token: 'test-token-123',
+  token: makeToken('room-sdk-test', 'viewer-1', 'subscribe'),
+  // One client holds two identities here, so the token follows the subject.
+  tokenProvider: async ({ room, subject, role }) =>
+    makeToken(room, subject, subject === 'publisher-1' ? 'publish' : role),
   room: 'room-sdk-test',
   publisherID: 'publisher-1',
   viewerID: 'viewer-1',
@@ -101,7 +110,7 @@ assert.equal(calls[0].url, 'http://127.0.0.1:9000/viewer');
 assert.equal(calls[0].body.room_id, 'room-sdk-test');
 assert.equal(calls[0].body.viewer_id, 'viewer-1');
 assert.equal(calls[0].body.subscriber_id, 'subscriber-1');
-assert.deepEqual(calls[0].body.key, { publisher_id: 'publisher-1', track_id: 'video-0' });
+assert.deepEqual(calls[0].body.key, { publisher_id: 'publisher-1', track_id: 'video-0', layer: 'top' });
 peerConnections[0].deliverRemoteTrack();
 assert.deepEqual(receivedTracks, ['video']);
 
@@ -140,12 +149,12 @@ assert.equal(client.getState(), 'left');
 const beforeAux = calls.length;
 const members = await client.getMembers('room-sdk-test');
 assert.equal(members.members.length, 1);
-assert.equal(calls[beforeAux].url, 'http://127.0.0.1:9000/rooms/room-sdk-test/members?token=test-token-123');
+assert.equal(calls[beforeAux].url, 'http://127.0.0.1:9000/rooms/room-sdk-test/members?token=' + encodeURIComponent(client.token));
 await client.sendChat('hello');
 assert.equal(calls.at(-1).url, 'http://127.0.0.1:9000/rooms/room-sdk-test/chat');
 assert.equal(calls.at(-1).body.text, 'hello');
 
-// Ephemeral TURN claims configure relay-only ICE in the viewer PeerConnection.
+// Ephemeral TURN claims add TURN as a fallback; direct candidates stay allowed.
 const turnClaims = {
   room: 'room-turn-test', roles: ['subscribe'], sub: 'viewer-turn',
   exp: Math.floor(Date.now() / 1000) + 300, iat: Math.floor(Date.now() / 1000),
@@ -161,7 +170,7 @@ const turnClient = new HamiClient({
   fetchImpl: fakeFetch,
 });
 await turnClient.subscribe('publisher-1', 'video-0');
-assert.equal(turnPeerConfigs[0].iceTransportPolicy, 'relay');
+assert.equal(turnPeerConfigs[0].iceTransportPolicy, 'all');
 assert.deepEqual(turnPeerConfigs[0].iceServers, [{
   urls: turnClaims.turn_url, username: turnClaims.turn_username, credential: turnClaims.turn_credential,
 }]);

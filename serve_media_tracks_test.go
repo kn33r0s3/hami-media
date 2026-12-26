@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -437,6 +439,80 @@ func TestBrowserMetricsRouteRequiresAdminAuthentication(t *testing.T) {
 			t.Fatalf("authorized metrics status=%d body=%q", response.Code, response.Body.String())
 		}
 	})
+}
+
+// The shipped alerts and dashboard once named metrics that only the proof
+// harness has, so no alert could fire on a production server.
+func TestShippedAlertsAndDashboardUseServedMetrics(t *testing.T) {
+	const adminKey = "serve-metrics-admin-key-with-at-least-32-bytes"
+	server, verifier, _ := newBrowserServeTestServer(t, adminKey)
+	mux := newBrowserServeMux(server, newServeState(), verifier, false)
+	scrape := func() string {
+		request := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+		request.Header.Set("Authorization", "Bearer "+adminKey)
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, request)
+		return "\n" + response.Body.String()
+	}
+	served := scrape()
+	for _, path := range []string{"observability/alerts.yaml", "observability/dashboard.json"} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := regexp.MustCompile(`hami_[a-z_]+`).FindAllString(string(data), -1)
+		if len(names) == 0 {
+			t.Errorf("%s uses no Hami metric", path)
+		}
+		for _, name := range names {
+			if !strings.Contains(served, "\n"+name+" ") {
+				t.Errorf("%s uses %s, which serve does not export", path, name)
+			}
+		}
+		for _, runbook := range regexp.MustCompile(`runbook: "([^"#]+)#([^"]+)"`).FindAllStringSubmatch(string(data), -1) {
+			if text, err := os.ReadFile(runbook[1]); err != nil || !strings.Contains(string(text), "## "+runbook[2]+" ") {
+				t.Errorf("%s links to a missing runbook entry %s#%s", path, runbook[1], runbook[2])
+			}
+		}
+	}
+
+	// A counter must not fall when a room closes: Prometheus would take that
+	// for a restart and count everything twice.
+	room, err := server.rooms.createRoom("closing", "H264", defaultProfileConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, release, err := room.acquireRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	runtime.router.rtpForwarded.Add(7)
+	total := 7
+	forwarded := func(step string) {
+		t.Helper()
+		if got := scrape(); !strings.Contains(got, fmt.Sprintf("\nhami_sfu_rtp_forwarded_packets_total %d\n", total)) {
+			t.Fatalf("the forwarded counter is wrong with the room %s:%s", step, got)
+		}
+	}
+	forwarded("open")
+	deleted := make(chan error, 1)
+	go func() { deleted <- server.rooms.deleteRoom("closing") }()
+	for {
+		if _, exists := server.rooms.getRoom("closing"); !exists {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	forwarded("closing") // the operation that is still active holds up the close
+	release()
+	if err := <-deleted; err != nil {
+		t.Fatal(err)
+	}
+	forwarded("closed")
+	server.router.rtpForwarded.Add(5) // another room goes on
+	total += 5
+	forwarded("closed, and 5 more packets in another room")
 }
 
 func TestServePublisherJoinRateLimitsAtRoute(t *testing.T) {
@@ -1504,6 +1580,9 @@ func TestBrowserServeCrossRoomRTPAndRTCPFeedbackIsolation(t *testing.T) {
 		runtime.router.mu.RUnlock()
 		if source == nil || source.remote == nil {
 			t.Fatalf("%s source track is not registered", room)
+		}
+		if got := source.packetHorizon(); got != sfuPacketHistoryWindow {
+			t.Fatalf("%s registered track history = %s, want %s", room, got, sfuPacketHistoryWindow)
 		}
 		runtime.mu.RLock()
 		registeredPublisher := runtime.publishers[publisherID].peer
@@ -2762,5 +2841,45 @@ func TestServeViewerRejectsOverLimitBeforePeerConnection(t *testing.T) {
 	httpMux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("over-limit /viewer status=%d body=%s, want 503 before PeerConnection/SDP", rec.Code, rec.Body.String())
+	}
+}
+
+// TestServeSFUAPIKeepsDefaultMediaCapabilities: dropping the per-viewer packet
+// history must not change what serve mode negotiates with browsers.
+func TestServeSFUAPIKeepsDefaultMediaCapabilities(t *testing.T) {
+	serveAPI, err := newServeSFUAPI(webrtc.SettingEngine{})
+	if err != nil {
+		t.Fatalf("newServeSFUAPI: %v", err)
+	}
+	capabilities := func(api *webrtc.API) []string {
+		t.Helper()
+		peer, err := api.NewPeerConnection(webrtc.Configuration{})
+		if err != nil {
+			t.Fatalf("create peer: %v", err)
+		}
+		defer func() { _ = peer.Close() }()
+		for _, kind := range []webrtc.RTPCodecType{webrtc.RTPCodecTypeVideo, webrtc.RTPCodecTypeAudio} {
+			if _, err := peer.AddTransceiverFromKind(kind); err != nil {
+				t.Fatalf("add %s transceiver: %v", kind, err)
+			}
+		}
+		offer, err := peer.CreateOffer(nil)
+		if err != nil {
+			t.Fatalf("create offer: %v", err)
+		}
+		var lines []string
+		for _, line := range strings.Split(offer.SDP, "\r\n") {
+			for _, prefix := range []string{"m=", "a=rtpmap:", "a=fmtp:", "a=rtcp-fb:", "a=extmap:"} {
+				if strings.HasPrefix(line, prefix) {
+					lines = append(lines, line)
+				}
+			}
+		}
+		sort.Strings(lines)
+		return lines
+	}
+	got, want := capabilities(serveAPI), capabilities(webrtc.NewAPI())
+	if len(want) == 0 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("serve capabilities differ from the Pion defaults\n got: %v\nwant: %v", got, want)
 	}
 }

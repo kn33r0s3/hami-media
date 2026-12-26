@@ -200,7 +200,7 @@ func newFaultInjectionRouter(t *testing.T, injector *faultInjector) (*sfuRouter,
 		nackQueue:       make(chan queuedNACK, nackQueueSize),
 		faultInjector:   injector,
 	}
-	go router.nackWorker(subscription)
+	startNACKWorker(t, router, subscription)
 	cleanup := func() {
 		close(subscription.rtpQueue)
 		close(subscription.nackQueue)
@@ -377,7 +377,7 @@ func TestFaultInjectionForcedDropRun(t *testing.T) {
 			faultInjector:   injector,
 		}
 		if drain {
-			go router.nackWorker(sub)
+			startNACKWorker(t, router, sub)
 		}
 		return sub, viewerSSRC, func() {
 			close(sub.rtpQueue)
@@ -553,7 +553,7 @@ func TestFaultInjectionForcedDropRun(t *testing.T) {
 		if got := sub.keyframeNeededAt.Load(); got == 0 {
 			t.Fatal("phase B2: markNeedsKeyframe must be set after queue-full sheds")
 		}
-		go router.nackWorker(sub)
+		startNACKWorker(t, router, sub)
 		waitFaultInjectionWrites(t, sub, 64)
 		if got := router.rtpRecoverySamples.Load(); got != 1 {
 			t.Fatalf("phase B2: keyframe recoveries = %d, want 1", got)

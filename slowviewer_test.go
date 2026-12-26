@@ -133,7 +133,7 @@ func TestSlowViewerShardLayerFilter(t *testing.T) {
 		closed:        make(chan struct{}),
 	}
 	go shard.run()
-	go router.nackWorker(subscription)
+	startNACKWorker(t, router, subscription)
 	defer func() {
 		subscription.stop()
 		shard.stop()

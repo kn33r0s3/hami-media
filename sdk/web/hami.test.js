@@ -47,7 +47,9 @@ function fakePeerConnection(calls, options = {}) {
       };
       if (options.gathering) setTimeout(() => peer.completeICEGathering(), 5);
     },
-    async setRemoteDescription() {},
+    async setRemoteDescription() {
+      if (!options.blocked) peer.setConnectionState('connected');
+    },
     setICEState(state) {
       peer.iceConnectionState = state;
       peer.emitStateChange('iceconnectionstatechange');
@@ -294,6 +296,22 @@ test('publish preserves single-encoding behavior by default', async () => {
   assert.equal(result.simulcast, false);
   assert.deepEqual(result.renditions, []);
   assert.equal(Object.hasOwn(calls[0].init, 'sendEncodings'), false);
+});
+
+test('publish names the common stream, so that browsers keep sound and picture together', async t => {
+  class FakeMediaStream { getTracks() { return [{ kind: 'video', enabled: true }, { kind: 'audio', enabled: true }]; } }
+  const before = globalThis.MediaStream;
+  globalThis.MediaStream = FakeMediaStream;
+  t.after(() => { globalThis.MediaStream = before; });
+  const stream = new FakeMediaStream();
+  const { client, calls } = newClient();
+  await client.publish(stream);
+  assert.deepEqual(calls.map(({ init }) => init.streams), [[stream], [stream]]);
+
+  // Anything else with tracks is still accepted; a browser would refuse it here.
+  const other = newClient();
+  await other.client.publish({ getTracks: () => [{ kind: 'video', enabled: true }] });
+  assert.equal(Object.hasOwn(other.calls[0].init, 'streams'), false);
 });
 
 test('subscribe requests one exact rendition and rejects unknown layers', async () => {
@@ -946,6 +964,43 @@ test('media recovery re-arms active state if lifecycle cleanup cleared it', asyn
   await client.leave();
 });
 
+test('legacy one-track subscription reconnect survives unavailable roster metadata', async () => {
+  const errors = [];
+  const { client, peers, calls, posts } = newClient({
+    autoReconnect: true,
+    viewerID: 'stable-viewer',
+    subscriberID: 'stable-subscriber',
+    onError: error => errors.push(error)
+  });
+  client._reconnectDelay = async () => {};
+  let memberLookups = 0;
+  client.getMembers = async () => {
+    memberLookups++;
+    throw new Error('membership metadata unavailable');
+  };
+  try {
+    await client.subscribe('stable-publisher', 'video-track', { layer: 'middle' });
+    const original = client.pc;
+    original.setICEState('failed');
+    await client._viewerReconnectPromise;
+
+    assert.equal(memberLookups, 1, 'the best-effort roster refresh must not turn into repeated lookups');
+    assert.deepEqual(errors, []);
+    assert.equal(peers.length, 2);
+    assert.equal(original.closed, true);
+    assert.equal(client.pc, peers[1]);
+    assert.deepEqual(calls.map(call => call.track), ['video', 'audio', 'video', 'audio']);
+    assert.deepEqual(posts.map(call => call.path), ['/viewer', '/viewer/leave', '/viewer']);
+    assert.equal(posts[2].body.room_id, posts[0].body.room_id);
+    assert.equal(posts[2].body.viewer_id, 'stable-viewer');
+    assert.equal(posts[2].body.subscriber_id, 'stable-subscriber');
+    assert.deepEqual(posts[2].body.key, posts[0].body.key);
+    assert.equal(posts[2].body.key.layer, 'middle');
+  } finally {
+    await client.leave();
+  }
+});
+
 test('duplicate terminal callbacks do not start concurrent reconnect attempts', async () => {
   const { client, peers, posts } = newClient({ autoReconnect: true });
   client._reconnectDelay = async () => {};
@@ -1586,7 +1641,7 @@ test('pcFactory observes ICE and aggregate state independently without starting 
     autoReconnect: true,
     pcFactory(configuration) {
       assert.ok(configuration && typeof configuration === 'object');
-      const peer = fakePeerConnection(calls);
+      const peer = fakePeerConnection(calls, { blocked: true });
       peer.addEventListener('iceconnectionstatechange', () => {
         observations.push({ stateMachine: 'iceConnectionState', state: peer.iceConnectionState });
         eventOrder.push('observer:ice:' + peer.iceConnectionState);
@@ -1639,5 +1694,1458 @@ test('pcFactory observes ICE and aggregate state independently without starting 
   assert.equal(recoveryStarts, 0);
   assert.deepEqual(posts.map(call => call.path), ['/publisher']);
 
+  await client.leave();
+});
+
+test('event stream keeps reconnecting after more drops than the consecutive-failure limit', async () => {
+  const sources = [];
+  const errors = [];
+  const { client } = newClient({
+    autoReconnect: true,
+    onError: error => errors.push(error.code),
+    eventSourceFactory: () => {
+      const source = { addEventListener() {}, close() {} };
+      sources.push(source);
+      return source;
+    }
+  });
+  client._setTimer = callback => { setImmediate(callback); return 1; };
+  client._clearTimer = () => {};
+  client._ensureToken = async () => {};
+  client.getMembers = async () => ({ members: [] });
+  const settle = () => new Promise(resolve => setTimeout(resolve, 5));
+
+  client.connectEvents('test-room');
+  await settle();
+  for (let drop = 1; drop <= 15; drop++) {
+    sources.at(-1).onopen();
+    await settle();
+    sources.at(-1).onerror();
+    await settle();
+    assert.equal(sources.length, drop + 1, `stream must reopen after healthy drop ${drop}`);
+  }
+  assert.equal(errors.includes('RECONNECT_FAILED'), false);
+  await client.leave();
+});
+
+test('event stream still gives up when it opens but can never rehydrate members', async () => {
+  let opened = 0;
+  const { client } = newClient({
+    autoReconnect: true,
+    onError() {},
+    eventSourceFactory: () => {
+      opened++;
+      const source = { addEventListener() {}, close() {} };
+      setImmediate(() => source.onopen());
+      return source;
+    }
+  });
+  client._setTimer = callback => { setImmediate(callback); return 1; };
+  client._clearTimer = () => {};
+  client._ensureToken = async () => {};
+  client.getMembers = async () => { throw new Error('members unavailable'); };
+
+  client.connectEvents('test-room');
+  await new Promise(resolve => setTimeout(resolve, 200));
+  await client.leave();
+  assert.equal(opened, 13, 'initial open plus twelve bounded retries');
+});
+
+test('legacy subscribe() resubscribes to the new track after its publisher rejoins', async () => {
+  const { client } = newClient();
+  const requests = [];
+  client._post = async (path, body) => {
+    requests.push({ path, body });
+    return { answer: 'answer' };
+  };
+  client.getMembers = async () => ({
+    members: [{ id: 'publisher-1', tracks: [
+      { id: 'audio-new', kind: 'audio' }, { id: 'video-new', kind: 'video' }
+    ] }]
+  });
+
+  await client.subscribe('publisher-1', 'video-old');
+  await client._resubscribeAfterRejoin('publisher-1');
+
+  const views = requests.filter(request => request.path === '/viewer');
+  assert.equal(views.length, 2, 'viewer must renegotiate after the publisher rejoins');
+  assert.equal(views[1].body.key.track_id, 'video-new');
+  assert.equal(client._subscriptionUsesLegacyTransceivers, true);
+});
+
+test('rejoin keeps every watched track instead of collapsing same-kind tracks or losing late audio', async () => {
+  const { client } = newClient();
+  const requests = [];
+  client._post = async (path, body) => {
+    requests.push({ path, body });
+    return { answer: 'answer' };
+  };
+  const video = [{ id: 'camera', kind: 'video' }, { id: 'screen', kind: 'video' }];
+  let polls = 0;
+  client.getMembers = async () => ({
+    members: [{ id: 'publisher-1', tracks: ++polls === 1 ? video : [...video, { id: 'mic', kind: 'audio' }] }]
+  });
+
+  await client.subscribeTracks([
+    { publisherID: 'publisher-1', trackID: 'screen', kind: 'video' },
+    { publisherID: 'publisher-1', trackID: 'camera-old', kind: 'video' },
+    { publisherID: 'publisher-1', trackID: 'mic', kind: 'audio' }
+  ]);
+  await client._resubscribeAfterRejoin('publisher-1');
+
+  const views = requests.filter(request => request.path === '/viewer');
+  assert.deepEqual(views.at(-1).body.keys.map(key => key.track_id), ['screen', 'camera', 'mic']);
+});
+
+test('publisher reconnect keeps sending the shared screen and returns to the replaced camera', async () => {
+  const original = { id: 'camera', kind: 'video', enabled: true };
+  const filtered = { id: 'filtered', kind: 'video', enabled: true };
+  const screen = { id: 'screen', kind: 'video', enabled: true, stop() {} };
+  const peers = [];
+  const { client } = newClient({
+    autoReconnect: true,
+    pcFactory: () => {
+      const senders = [];
+      const peer = {
+        iceGatheringState: 'complete',
+        addTransceiver(track) {
+          const sender = { track, async replaceTrack(next) { this.track = next; } };
+          senders.push(sender);
+          return { sender };
+        },
+        getSenders: () => senders,
+        async createOffer() { return { type: 'offer', sdp: 'offer' }; },
+        async setLocalDescription(description) { this.localDescription = description; },
+        async setRemoteDescription() {},
+        close() {}
+      };
+      peers.push(peer);
+      return peer;
+    }
+  });
+  client._post = async () => ({ answer: 'answer' });
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { mediaDevices: { getDisplayMedia: async () => ({
+      getTracks: () => [screen], getVideoTracks: () => [screen]
+    }) } }
+  });
+  try {
+    await client.publish({ getTracks: () => [original] });
+    await client.replaceVideoTrack(filtered);
+    await client.shareScreen();
+
+    client._beginMediaReconnect('publisher', peers[0]);
+    await client._publisherReconnectPromise;
+
+    assert.equal(peers.length, 2);
+    assert.equal(peers[1].getSenders()[0].track, screen, 'viewers must keep seeing the screen');
+    await client.stopScreenShare();
+    assert.equal(peers[1].getSenders()[0].track, filtered, 'the replaced camera must be restored');
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', navigatorDescriptor);
+  }
+});
+
+test('failed switchLayer leave keeps the live subscription eligible for reconnect', async () => {
+  const { client } = newClient({ autoReconnect: true });
+  client._post = async () => ({ answer: 'answer', layer: 'top' });
+  await client.subscribeTracks([{ publisherID: 'publisher-1', trackID: 'video-1', kind: 'video' }]);
+  const peer = client.pc;
+  client._post = async () => { throw new Error('network down'); };
+
+  await assert.rejects(() => client.switchLayer('base'), /network down/);
+
+  assert.equal(client.pc, peer);
+  assert.equal(client._viewerActive, true);
+});
+
+// Lifecycle regressions. fakeServer answers like serve: /viewer is refused when
+// any requested track is missing.
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function memberToken(subject, roles, ttl = 3600) {
+  return signedToken({ room: 'test-room', sub: subject, roles, exp: Math.floor(Date.now() / 1000) + ttl, nonce: Math.random() });
+}
+
+function fakeServer(live) {
+  const requests = [];
+  const answer = (status, body) => ({ ok: status < 400, status, json: async () => body });
+  return {
+    live,
+    requests,
+    count: path => requests.filter(request => request.path === path).length,
+    async fetchImpl(url, init) {
+      const path = new URL(url).pathname;
+      const body = init && init.body ? JSON.parse(init.body) : null;
+      requests.push({ path, body });
+      if (path.endsWith('/members')) {
+        return answer(200, { members: Object.keys(live).map(id => ({
+          id, tracks: live[id].map(track => ({ id: track, kind: track.startsWith('audio') ? 'audio' : 'video' }))
+        })) });
+      }
+      if (path === '/viewer') {
+        const keys = body.keys || [body.key];
+        const missing = keys.some(key => !(live[key.publisher_id] || []).includes(key.track_id));
+        return missing ? answer(404, { error: 'track is not available' }) : answer(200, { answer: 'answer-sdp', layer: 'top' });
+      }
+      return answer(200, { answer: 'answer-sdp', left: true });
+    }
+  };
+}
+
+function lifecycleClient(server, options = {}) {
+  const peers = [];
+  const errors = [];
+  const client = new HamiClient({
+    serverUrl: 'http://127.0.0.1:1',
+    token: memberToken('member', ['publish', 'subscribe']),
+    room: 'test-room',
+    publisherID: 'member',
+    viewerID: 'member',
+    autoReconnect: true,
+    fetchImpl: server.fetchImpl,
+    onError: error => errors.push(error.code),
+    pcFactory() {
+      const senders = [];
+      const peer = fakePeerConnection([]);
+      peer.addTransceiver = track => {
+        const sender = { track: typeof track === 'string' ? null : track, async replaceTrack(next) { sender.track = next; } };
+        senders.push(sender);
+        return { mid: String(senders.length), sender };
+      };
+      peer.getSenders = () => senders;
+      // Like Chromium: close() reports nothing, and an operation that it
+      // interrupts never settles.
+      for (const name of ['createOffer', 'setLocalDescription', 'setRemoteDescription']) {
+        const operation = peer[name];
+        peer[name] = async (...args) => {
+          if (peer.closed) throw new Error('InvalidStateError');
+          const result = await operation(...args);
+          await sleep(options.operationMs || 0);
+          return peer.closed ? new Promise(() => {}) : result;
+        };
+      }
+      peer.close = () => { peer.closed = true; };
+      peers.push(peer);
+      return peer;
+    },
+    ...options
+  });
+  client._setTimer = (callback, ms) => setTimeout(callback, Math.min(ms, 1));
+  return { client, peers, errors };
+}
+
+function fakeEventSources() {
+  const sources = [];
+  return {
+    sources,
+    factory() {
+      const listeners = {};
+      const source = {
+        readyState: 0,
+        addEventListener(name, handler) { listeners[name] = handler; },
+        close() { source.readyState = 2; },
+        open() { source.readyState = 1; source.onopen(); },
+        emit(name, data) { listeners[name]({ data: JSON.stringify(data) }); }
+      };
+      sources.push(source);
+      return source;
+    }
+  };
+}
+
+const twoHosts = [
+  { publisherID: 'A', trackID: 'video-A', kind: 'video' },
+  { publisherID: 'B', trackID: 'video-B', kind: 'video' }
+];
+const mediaTrack = (id, kind = 'video') => ({ id, kind, enabled: true, stopped: false, stop() { this.stopped = true; } });
+const mediaStream = (...tracks) => ({ getTracks: () => tracks, getVideoTracks: () => tracks.filter(track => track.kind === 'video') });
+const watched = client => client._subscriptionTracks.map(track => track.trackID);
+
+test('viewer recovery keeps the live host when another host has left', async () => {
+  const server = fakeServer({ A: ['video-A'], B: ['video-B'] });
+  const { client, peers, errors } = lifecycleClient(server);
+  await client.subscribeTracks(twoHosts);
+  delete server.live.B;
+  peers[0].setICEState('failed');
+  await sleep(100);
+  assert.equal(client.getState(), 'watching');
+  assert.deepEqual(watched(client), ['video-A']);
+  assert.deepEqual(errors, []);
+  await client.leave();
+});
+
+test('viewer recovery uses the new track IDs of a host that rejoined', async () => {
+  const server = fakeServer({ A: ['video-A'] });
+  const { client, peers } = lifecycleClient(server);
+  await client.subscribeTracks([twoHosts[0]]);
+  server.live.A = ['video-A2'];
+  peers[0].setICEState('failed');
+  await sleep(100);
+  assert.equal(client.getState(), 'watching');
+  assert.deepEqual(watched(client), ['video-A2']);
+});
+
+test('hosts that return at different times after a server restart are all restored', async () => {
+  const server = fakeServer({ A: ['video-A'], B: ['video-B'] });
+  const events = fakeEventSources();
+  const { client, peers, errors } = lifecycleClient(server, { eventSourceFactory: events.factory });
+  client.connectEvents();
+  await sleep(5);
+  events.sources[0].open();
+  await client.subscribeTracks(twoHosts);
+  delete server.live.B;
+  peers[0].setICEState('failed');
+  await sleep(50);
+  assert.deepEqual(watched(client), ['video-A']);
+  server.live.B = ['video-B2'];
+  events.sources[0].emit('publisher-joined', { id: 'B' });
+  await sleep(50);
+  assert.deepEqual(watched(client).sort(), ['video-A', 'video-B2']);
+  assert.deepEqual(errors, []);
+  await client.leave();
+});
+
+test('two hosts that rejoin together are both restored', async () => {
+  const server = fakeServer({ A: ['video-A'], B: ['video-B'] });
+  const events = fakeEventSources();
+  const { client, errors } = lifecycleClient(server, { eventSourceFactory: events.factory });
+  client.connectEvents();
+  await sleep(5);
+  events.sources[0].open();
+  await client.subscribeTracks(twoHosts);
+  delete server.live.B;
+  server.live.A = ['video-A2'];
+  events.sources[0].emit('publisher-joined', { id: 'A' });
+  server.live.B = ['video-B2'];
+  events.sources[0].emit('publisher-joined', { id: 'B' });
+  await sleep(100);
+  assert.deepEqual(watched(client).sort(), ['video-A2', 'video-B2']);
+  assert.deepEqual(errors, []);
+  await client.leave();
+});
+
+test('a host rejoining after another left does not end the viewer', async () => {
+  const server = fakeServer({ A: ['video-A'], B: ['video-B'] });
+  const { client } = lifecycleClient(server);
+  await client.subscribeTracks(twoHosts);
+  delete server.live.B;
+  server.live.A = ['video-A2'];
+  client._resubscribeAfterRejoin('A');
+  await sleep(50);
+  assert.equal(client.getState(), 'watching');
+  assert.deepEqual(watched(client), ['video-A2']);
+  await client.leave();
+});
+
+test('a host joining during viewer recovery does not start a second one', async () => {
+  const server = fakeServer({ A: ['video-A'] });
+  const events = fakeEventSources();
+  const { client, peers, errors } = lifecycleClient(server, {
+    eventSourceFactory: events.factory,
+    fetchImpl: async (url, init) => {
+      const response = await server.fetchImpl(url, init);
+      if (url.endsWith('/viewer')) await sleep(10);
+      return response;
+    }
+  });
+  client.connectEvents();
+  await sleep(5);
+  events.sources[0].open();
+  await client.subscribeTracks([twoHosts[0]]);
+  peers[0].setICEState('failed');
+  await sleep(5);
+  events.sources[0].emit('publisher-joined', { id: 'A' });
+  await sleep(100);
+  assert.deepEqual(errors, []);
+  assert.equal(client.getState(), 'watching');
+  assert.equal(peers.filter(peer => !peer.closed).length, 1);
+  await client.leave();
+});
+
+test('switchLayer still works after one watched host has left', async () => {
+  const server = fakeServer({ A: ['video-A'], B: ['video-B'] });
+  const { client, peers } = lifecycleClient(server);
+  await client.subscribeTracks(twoHosts);
+  delete server.live.B;
+  await client.switchLayer('base');
+  assert.deepEqual(watched(client), ['video-A']);
+  delete server.live.A;
+  client.layer = 'top';
+  await assert.rejects(client.switchLayer('base'), { code: 'TRACK_UNAVAILABLE' });
+  assert.equal(peers.at(-1).closed, false, 'the connection must stay when no track can replace it');
+});
+
+test('reconnection survives a token provider that fails once', async () => {
+  const server = fakeServer({});
+  let online = false;
+  const { client, peers } = lifecycleClient(server, {
+    tokenProvider: async () => {
+      if (!online) throw new TypeError('Failed to fetch');
+      return memberToken('member', ['publish', 'subscribe']);
+    }
+  });
+  await client.publish(mediaStream(mediaTrack('camera')));
+  client.token = memberToken('member', ['publish'], -5);
+  peers[0].setICEState('failed');
+  await sleep(3);
+  online = true;
+  await sleep(100);
+  assert.equal(client.getState(), 'live');
+});
+
+test('a token provider that never answers cannot block forever', async () => {
+  const { client } = lifecycleClient(fakeServer({}), { requestTimeoutMs: 20, tokenProvider: () => new Promise(() => {}) });
+  client.token = memberToken('member', ['publish'], -5);
+  await assert.rejects(client.publish(mediaStream(mediaTrack('camera'))), { code: 'AUTH_ERROR' });
+});
+
+test('concurrent refreshes for different roles each get a usable token', async () => {
+  const { client } = lifecycleClient(fakeServer({}), {
+    tokenProvider: async ({ role }) => { await sleep(3); return memberToken('member', [role]); }
+  });
+  client.token = memberToken('member', ['publish'], -5);
+  const tokens = await Promise.all([client._ensureToken('publish', 'member'), client._ensureToken('subscribe', 'member')]);
+  assert.equal(tokens.length, 2);
+});
+
+test('leave and stopPublishing stop media before the server answers', async () => {
+  for (const method of ['leave', 'stopPublishing']) {
+    const server = fakeServer({});
+    let answering = true;
+    const { client, peers } = lifecycleClient(server, {
+      requestTimeoutMs: 40,
+      fetchImpl: (url, init) => answering ? server.fetchImpl(url, init) : new Promise((_, reject) => {
+        init.signal.addEventListener('abort', () => reject(new Error('aborted')));
+      })
+    });
+    await client.publish(mediaStream(mediaTrack('camera')));
+    answering = false;
+    const finished = client[method]().catch(() => {});
+    assert.equal(peers[0].closed, true, method + ' must close media at once');
+    await finished;
+    assert.equal(client.publishPC, null);
+  }
+});
+
+test('leaving during ICE gathering sends no join request', async () => {
+  const server = fakeServer({});
+  const { client } = lifecycleClient(server, {
+    pcFactory: () => {
+      const peer = fakePeerConnection([], { gathering: true });
+      return peer;
+    }
+  });
+  const publishing = client.publish(mediaStream(mediaTrack('camera')));
+  const left = client.leave();
+  await assert.rejects(publishing, { code: 'CLIENT_LEFT' });
+  await left;
+  assert.equal(server.count('/publisher'), 0);
+});
+
+test('an ICE server that never answers does not block joining', async () => {
+  const silent = localSDP => {
+    const peer = fakePeerConnection([], { gathering: true, localSDP });
+    peer.completeICEGathering = () => {};
+    return peer;
+  };
+  const working = lifecycleClient(fakeServer({}), { iceGatheringTimeoutMs: 10, pcFactory: () => silent() });
+  await working.client.publish(mediaStream(mediaTrack('camera')));
+  assert.equal(working.client.getState(), 'live');
+  const isolated = lifecycleClient(fakeServer({}), { iceGatheringTimeoutMs: 10, pcFactory: () => silent('no candidates') });
+  await assert.rejects(isolated.client.publish(mediaStream(mediaTrack('camera'))), { code: 'ICE_GATHERING_TIMEOUT' });
+});
+
+test('members that leave while the event stream is down are reported', async () => {
+  const server = fakeServer({ A: ['video-A'], B: ['video-B'] });
+  const events = fakeEventSources();
+  const left = [];
+  const { client } = lifecycleClient(server, { eventSourceFactory: events.factory, onMemberLeft: member => left.push(member.id) });
+  client.connectEvents();
+  await sleep(5);
+  events.sources[0].open();
+  await sleep(5);
+  delete server.live.B;
+  events.sources[0].onerror();
+  await sleep(20);
+  events.sources[1].open();
+  // C joins while the member list is on its way, so that list omits it.
+  events.sources[1].emit('publisher-joined', { id: 'C' });
+  await sleep(10);
+  assert.deepEqual(left, ['B']);
+  await client.leave();
+});
+
+test('an event stream that cannot start is reported without autoReconnect', async () => {
+  const events = fakeEventSources();
+  const { client, errors } = lifecycleClient(fakeServer({}), { autoReconnect: false, eventSourceFactory: events.factory });
+  client.connectEvents();
+  await sleep(5);
+  events.sources[0].onerror(); // the browser retries this one itself
+  assert.deepEqual(errors, []);
+  events.sources[0].readyState = 2;
+  events.sources[0].onerror();
+  assert.deepEqual(errors, ['SSE_ERROR']);
+  client.token = memberToken('member', ['subscribe'], -5);
+  client.connectEvents();
+  await sleep(5);
+  assert.deepEqual(errors, ['SSE_ERROR', 'AUTH_ERROR']);
+});
+
+test('a screen chosen after publishing stopped is not captured', async t => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  t.after(() => Object.defineProperty(globalThis, 'navigator', saved));
+  for (const method of ['leave', 'stopPublishing']) {
+    const screen = mediaTrack('screen');
+    let choose;
+    Object.defineProperty(globalThis, 'navigator', saved);
+    const { client } = lifecycleClient(fakeServer({}));
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { mediaDevices: { getDisplayMedia: () => new Promise(resolve => { choose = resolve; }) } }
+    });
+    await client.publish(mediaStream(mediaTrack('camera')));
+    const sharing = client.shareScreen();
+    await client[method]();
+    choose(mediaStream(screen));
+    await assert.rejects(sharing, { code: 'NOT_PUBLISHING' });
+    assert.equal(screen.stopped, true);
+  }
+});
+
+// The server answers this path slowly, so that a test can act meanwhile.
+const slowly = (server, path, ms) => async (url, init) => {
+  if (new URL(url).pathname.endsWith(path)) await sleep(ms);
+  return server.fetchImpl(url, init);
+};
+const openPeers = peers => peers.filter(peer => !peer.closed).length;
+const hosts = ids => ids.map(id => ({ publisherID: id, trackID: 'video-' + id, kind: 'video' }));
+
+async function watchWithEvents(server, ids, options = {}) {
+  const events = fakeEventSources();
+  const viewer = lifecycleClient(server, { eventSourceFactory: events.factory, ...options });
+  viewer.client.connectEvents();
+  await sleep(5);
+  events.sources[0].open();
+  await viewer.client.subscribeTracks(hosts(ids));
+  return { ...viewer, sources: events.sources };
+}
+
+test('leaving during switchLayer does not bring the viewer back', async () => {
+  for (const path of ['/members', '/viewer/leave', '/viewer']) {
+    const server = fakeServer({ A: ['video-A'] });
+    let slow = false;
+    const { client, peers } = lifecycleClient(server, {
+      fetchImpl: (url, init) => (slow ? slowly(server, path, 20) : server.fetchImpl)(url, init)
+    });
+    await client.subscribeTracks(hosts(['A']));
+    slow = true;
+    const switching = client.switchLayer('base').catch(error => error);
+    await sleep(8);
+    await client.leave();
+    assert.ok((await switching) instanceof Error, path);
+    assert.equal(openPeers(peers), 0, path);
+    assert.equal(client.getState(), 'left', path);
+  }
+});
+
+test('without room events a host that returns late is restored', async () => {
+  const server = fakeServer({ A: ['video-A'], B: ['video-B'] });
+  const { client, peers, errors } = lifecycleClient(server);
+  await client.subscribeTracks(twoHosts);
+  delete server.live.B;
+  peers[0].setICEState('failed');
+  await sleep(100);
+  assert.deepEqual(watched(client), ['video-A']);
+  server.live.B = ['video-B2'];
+  await sleep(700);
+  assert.deepEqual(watched(client), ['video-A', 'video-B2']);
+  assert.deepEqual(errors, []);
+  await client.leave();
+});
+
+test('a host that stops one track for good causes one reconnect only', async () => {
+  const server = fakeServer({ A: ['video-A', 'audio-A'] });
+  const { client, peers } = lifecycleClient(server);
+  await client.subscribeTracks([twoHosts[0], { publisherID: 'A', trackID: 'audio-A', kind: 'audio' }]);
+  server.live.A = ['video-A'];
+  peers[0].setICEState('failed');
+  await sleep(3000);
+  assert.equal(peers.length, 2);
+  await client.leave();
+});
+
+test('hosts that rejoin while the event stream is down are restored', async () => {
+  const server = fakeServer({ A: ['video-A'], B: ['video-B'] });
+  let joinedAt = 1;
+  const { client, peers, sources, errors } = await watchWithEvents(server, ['A', 'B'], {
+    async fetchImpl(url, init) {
+      const response = await server.fetchImpl(url, init);
+      const body = await response.json();
+      for (const member of body.members || []) member.joined_at = member.id === 'A' ? 1 : joinedAt;
+      return { ...response, json: async () => body };
+    }
+  });
+  const reopen = async () => {
+    sources.at(-1).readyState = 2;
+    sources.at(-1).onerror();
+    await sleep(20);
+    sources.at(-1).open();
+    await sleep(60);
+  };
+  await reopen();
+  assert.equal(peers.length, 1, 'nothing changed, so the viewer must keep its connection');
+  server.live.B = ['video-B2'];
+  joinedAt = 2;
+  await reopen();
+  assert.deepEqual(watched(client), ['video-A', 'video-B2']);
+  assert.equal(peers.length, 2);
+  joinedAt = 3; // new server tracks with the same IDs
+  await reopen();
+  assert.equal(peers.length, 3);
+  assert.deepEqual(errors, ['SSE_ERROR', 'SSE_ERROR', 'SSE_ERROR']);
+  await client.leave();
+});
+
+test('three hosts that rejoin together are all restored', async () => {
+  const server = fakeServer({ A: ['video-A'], B: ['video-B'], C: ['video-C'] });
+  const { client, sources } = await watchWithEvents(server, ['A', 'B', 'C']);
+  server.live.A = server.live.B = server.live.C = [];
+  for (const id of ['A', 'B', 'C']) sources[0].emit('publisher-joined', { id });
+  await sleep(20);
+  Object.assign(server.live, { A: ['video-A2'], C: ['video-C2'] });
+  await sleep(700);
+  server.live.B = ['video-B2'];
+  await sleep(1500);
+  assert.deepEqual(watched(client).sort(), ['video-A2', 'video-B2', 'video-C2']);
+  await client.leave();
+});
+
+test('switchLayer and recovery take turns, and later rejoins still work', async () => {
+  for (const wait of [0, 4, 8, 14, 20, 30]) {
+    const server = fakeServer({ A: ['video-A'], B: ['video-B'] });
+    const { client, peers, sources, errors } = await watchWithEvents(server, ['A', 'B'], {
+      operationMs: 5, fetchImpl: slowly(server, '/viewer/leave', 5)
+    });
+    server.live.B = ['video-B2'];
+    sources[0].emit('publisher-joined', { id: 'B' });
+    await sleep(wait);
+    await client.switchLayer('base');
+    client.layer = 'top';
+    const switching = client.switchLayer('base');
+    await sleep(wait);
+    server.live.A = ['video-A2'];
+    sources[0].emit('publisher-joined', { id: 'A' });
+    await switching;
+    await sleep(700);
+    assert.deepEqual(watched(client).sort(), ['video-A2', 'video-B2'], wait + ' ms');
+    assert.equal(openPeers(peers), 1);
+    assert.deepEqual(errors, []);
+    await client.leave();
+  }
+});
+
+test('a connection that fails while switchLayer is refused still recovers', async () => {
+  const server = fakeServer({ A: ['video-A'] });
+  let refuse = false;
+  const { client, peers } = lifecycleClient(server, {
+    async fetchImpl(url, init) {
+      if (refuse && url.endsWith('/viewer/leave')) { refuse = false; await sleep(20); throw new Error('offline'); }
+      return server.fetchImpl(url, init);
+    }
+  });
+  await client.subscribeTracks(hosts(['A']));
+  refuse = true;
+  const switching = client.switchLayer('base');
+  await sleep(10);
+  peers[0].setICEState('failed');
+  await assert.rejects(switching, { code: 'NETWORK_ERROR' });
+  await sleep(50);
+  assert.equal(client.getState(), 'watching');
+  assert.equal(peers.length, 2);
+  await client.leave();
+});
+
+test('switchLayer keeps the viewer when the member list is not available', async () => {
+  const server = fakeServer({ A: ['video-A'], B: ['video-B'] });
+  let offline = false;
+  const { client, peers } = lifecycleClient(server, {
+    fetchImpl: (url, init) => offline && url.includes('/members') ? Promise.reject(new Error('offline')) : server.fetchImpl(url, init)
+  });
+  await client.subscribeTracks(twoHosts);
+  delete server.live.B;
+  peers[0].setICEState('failed');
+  await sleep(100);
+  offline = true;
+  await client.switchLayer('base');
+  assert.deepEqual(watched(client), ['video-A']);
+  assert.equal(openPeers(peers), 1);
+  await client.leave();
+});
+
+test('publish() settles when it is cancelled, and publishing can start again', async () => {
+  const server = fakeServer({});
+  const { client, peers } = lifecycleClient(server, { operationMs: 10 });
+  const cancelled = client.publish(mediaStream(mediaTrack('camera')));
+  cancelled.catch(() => {});
+  await client.stopPublishing();
+  await assert.rejects(cancelled, { code: 'CLIENT_LEFT' });
+  for (const wait of [0, 5, 12, 25, 35]) {
+    await client.publish(mediaStream(mediaTrack('camera')));
+    client.publishPC.setICEState('failed');
+    await sleep(wait);
+    await client.stopPublishing();
+  }
+  await client.publish(mediaStream(mediaTrack('camera')));
+  const before = client.publishPC;
+  before.setICEState('failed');
+  await sleep(100);
+  assert.notEqual(client.publishPC, before, 'automatic reconnect must still work');
+  assert.equal(client.getState(), 'live');
+  assert.equal(openPeers(peers), 1);
+  await client.leave();
+});
+
+test('leaving during join() sends no join request', async () => {
+  const server = fakeServer({});
+  const { client } = lifecycleClient(server, { pcFactory: () => fakePeerConnection([], { gathering: true }) });
+  const joining = client.join();
+  const left = client.leave();
+  await assert.rejects(joining, { code: 'CLIENT_LEFT' });
+  await left;
+  assert.equal(server.count('/viewer'), 0);
+});
+
+test('a member that leaves while the member list loads is not added again', async () => {
+  const server = fakeServer({ A: ['video-A'] });
+  const events = fakeEventSources();
+  const seen = [];
+  const { client } = lifecycleClient(server, {
+    eventSourceFactory: events.factory,
+    onMemberJoined: member => seen.push('+' + member.id),
+    onMemberLeft: member => seen.push('-' + member.id),
+    async fetchImpl(url, init) {
+      const response = await server.fetchImpl(url, init);
+      await sleep(20);
+      return response;
+    }
+  });
+  client.connectEvents();
+  await sleep(5);
+  events.sources[0].open();
+  await sleep(5);
+  events.sources[0].emit('publisher-left', { id: 'A' });
+  await sleep(40);
+  assert.deepEqual(seen, ['-A']);
+  await client.leave();
+});
+
+test('a cancelled publish does not remove the next one', async () => {
+  for (const reconnecting of [false, true]) {
+    const server = fakeServer({});
+    let slow = !reconnecting;
+    const { client } = lifecycleClient(server, {
+      async fetchImpl(url, init) {
+        const response = await server.fetchImpl(url, init);
+        if (slow && url.endsWith('/publisher')) { slow = false; await sleep(40); }
+        return response;
+      }
+    });
+    const first = client.publish(mediaStream(mediaTrack('camera')));
+    first.catch(() => {});
+    if (reconnecting) {
+      await first;
+      slow = true;
+      client.publishPC.setICEState('failed');
+    }
+    await sleep(15);
+    assert.equal(slow, false, 'the slow request must be in progress');
+    await client.stopPublishing();
+    await client.publish(mediaStream(mediaTrack('camera')));
+    await sleep(60);
+    assert.equal(server.requests.at(-1).path, '/publisher', 'reconnecting: ' + reconnecting);
+    assert.equal(client.getState(), 'live');
+    await client.leave();
+  }
+});
+
+test('a host that rejoined before the event stream first opened is restored', async () => {
+  const server = fakeServer({ A: ['video-A'], B: ['video-B'] });
+  const events = fakeEventSources();
+  const { client } = lifecycleClient(server, { eventSourceFactory: events.factory });
+  await client.subscribeTracks(twoHosts);
+  server.live.B = ['video-B2'];
+  client.connectEvents();
+  await sleep(5);
+  events.sources[0].open();
+  await sleep(50);
+  assert.deepEqual(watched(client), ['video-A', 'video-B2']);
+  await client.leave();
+});
+
+test('a host that returns while the event stream cannot open is restored', async () => {
+  const server = fakeServer({ A: ['video-A'], B: ['video-B'] });
+  const { client, peers, sources } = await watchWithEvents(server, ['A', 'B']);
+  sources[0].readyState = 2;
+  sources[0].onerror();
+  delete server.live.B;
+  peers[0].setICEState('failed');
+  await sleep(100);
+  server.live.B = ['video-B2'];
+  await sleep(700);
+  assert.deepEqual(watched(client), ['video-A', 'video-B2']);
+  await client.leave();
+});
+
+test('without room events a host whose video returns after its audio is fully restored', async () => {
+  for (const duringRecovery of [true, false]) {
+    const server = fakeServer({ A: ['video-A'], B: ['audio-B', 'video-B'] });
+    const { client, peers } = lifecycleClient(server);
+    await client.subscribeTracks([twoHosts[0], { publisherID: 'B', trackID: 'audio-B', kind: 'audio' }, twoHosts[1]]);
+    server.live.B = duringRecovery ? ['audio-B2'] : [];
+    peers[0].setICEState('failed');
+    await sleep(100);
+    server.live.B = ['audio-B2'];
+    await sleep(650);
+    server.live.B = ['audio-B2', 'video-B2'];
+    await sleep(700);
+    assert.deepEqual(watched(client).sort(), ['audio-B2', 'video-A', 'video-B2']);
+    assert.equal(peers.length, 3, 'one reconnect for the failure and one for the returned tracks');
+    await client.leave();
+  }
+});
+
+test('a host that leaves while its rejoin is checked is not looked for any longer', async () => {
+  const server = fakeServer({ A: ['video-A'], B: ['video-B'] });
+  const { client, sources } = await watchWithEvents(server, ['A', 'B'], { fetchImpl: slowly(server, '/members', 10) });
+  delete server.live.B;
+  sources[0].emit('publisher-joined', { id: 'B' });
+  await sleep(3);
+  sources[0].emit('publisher-left', { id: 'B' });
+  await sleep(30);
+  const before = server.count('/rooms/test-room/members');
+  await sleep(700);
+  assert.equal(server.count('/rooms/test-room/members'), before);
+  await client.leave();
+});
+
+test('neither a rejoin event nor switchLayer() interrupts a subscribe in progress', async () => {
+  const server = fakeServer({ A: ['video-A'], B: ['video-B'] });
+  const { client, sources, peers } = await watchWithEvents(server, ['A', 'B'], { operationMs: 20 });
+  client._viewerReconnectGeneration++; // as after recovery gave up
+  client._viewerActive = false;
+  peers[0].close();
+  client.pc = null;
+  const subscribing = client.subscribeTracks([twoHosts[1]]);
+  await sleep(5);
+  sources[0].emit('publisher-joined', { id: 'A' });
+  await assert.rejects(client.switchLayer('base'), { code: 'NOT_JOINED' });
+  await subscribing;
+  await sleep(700);
+  assert.deepEqual(watched(client), ['video-B'], 'the application chose this selection');
+  assert.equal(openPeers(peers), 1);
+  await client.leave();
+});
+
+test('switchLayer() does not wait without limit for a reconnect', async () => {
+  const server = fakeServer({ A: ['video-A'] });
+  let silent = false;
+  const { client, peers } = lifecycleClient(server, {
+    requestTimeoutMs: 50,
+    fetchImpl: (url, init) => silent ? new Promise((_, reject) => {
+      init.signal.addEventListener('abort', () => reject(new Error('aborted')));
+    }) : server.fetchImpl(url, init)
+  });
+  await client.subscribeTracks(hosts(['A']));
+  silent = true;
+  peers[0].setICEState('failed');
+  await assert.rejects(client.switchLayer('base'), { code: 'REQUEST_TIMEOUT' });
+  await client.leave();
+});
+
+// A blocked UDP port or a wrong server address leaves signaling working but
+// media dead. Without an error the application shows an empty player forever.
+test('a media connection that fails is reported once', async () => {
+  const errors = [];
+  const { client } = newClient({
+    onError: error => errors.push(error),
+    pcFactory: () => fakePeerConnection([], { blocked: true })
+  });
+  await client.subscribeTracks([{ publisherID: 'publisher-1', trackID: 'video-1', kind: 'video' }]);
+  client.pc.setICEState('failed');
+  client.pc.setConnectionState('failed');
+  assert.deepEqual(errors.map(error => error.code), ['CONNECTION_FAILED']);
+  assert.match(errors[0].message, /viewer/);
+  assert.match(errors[0].message, /UDP/);
+  await client.leave();
+  assert.equal(errors.length, 1);
+});
+
+test('reconnection backs off and gives up when media never connects', async () => {
+  const errors = [];
+  const delays = [];
+  const peers = [];
+  const { client } = newClient({
+    autoReconnect: true,
+    onError: error => errors.push(error),
+    pcFactory: () => {
+      peers.push(fakePeerConnection([], { blocked: true }));
+      return peers.at(-1);
+    }
+  });
+  client.getMembers = async () => ({ members: [{ id: 'publisher-1', tracks: [{ id: 'video-1', kind: 'video' }] }] });
+  client._reconnectDelay = async (kind, attempt) => { delays.push(attempt); };
+  await client.subscribeTracks([{ publisherID: 'publisher-1', trackID: 'video-1', kind: 'video' }]);
+  for (let round = 0; round < 40 && client.pc; round++) {
+    client.pc.setICEState('connected'); // ICE works, but DTLS does not
+    client.pc.setConnectionState('failed');
+    await client._viewerReconnectPromise;
+  }
+  assert.equal(peers.length, 13, 'one join and twelve retries');
+  assert.deepEqual(delays, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  assert.deepEqual(errors.map(error => error.code), ['CONNECTION_FAILED', 'RECONNECT_FAILED']);
+  await client.leave();
+});
+
+test('a connection that worked starts the reconnect backoff again', async () => {
+  const errors = [];
+  const delays = [];
+  const { client } = newClient({ autoReconnect: true, onError: error => errors.push(error) });
+  client.getMembers = async () => ({ members: [{ id: 'publisher-1', tracks: [{ id: 'video-1', kind: 'video' }] }] });
+  client._reconnectDelay = async (kind, attempt) => { delays.push(attempt); };
+  await client.subscribeTracks([{ publisherID: 'publisher-1', trackID: 'video-1', kind: 'video' }]);
+  for (let round = 0; round < 30; round++) {
+    client.pc.setConnectionState('connected');
+    client.pc.setConnectionState('failed');
+    await client._viewerReconnectPromise;
+  }
+  assert.deepEqual(delays, []);
+  assert.deepEqual(errors, []);
+  assert.equal(client.getState(), 'watching');
+  await client.leave();
+});
+
+test('stopping from the error handler keeps the camera off the air', async () => {
+  for (const slowStop of [5, 30]) { // which leave request is answered first
+    const peers = [];
+    let stopped = null;
+    let posts = 0;
+    const { client } = newClient({
+      autoReconnect: true,
+      onError: () => { stopped = stopped || client.stopPublishing(); },
+      pcFactory: () => {
+        peers.push(fakePeerConnection([], { blocked: true }));
+        return peers.at(-1);
+      }
+    });
+    client._post = async () => {
+      posts++;
+      await new Promise(resolve => setTimeout(resolve, posts === 2 ? slowStop : 15));
+      return { answer: 'answer-sdp' };
+    };
+    await client.publish({ getTracks: () => [{ kind: 'video', id: 'camera', enabled: true }] });
+    peers[0].setICEState('failed');
+    await stopped;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(client.getState(), 'idle');
+    assert.ok(peers.every(peer => peer.closed), 'a publisher connection is still open');
+    await client.leave();
+  }
+});
+
+test('every new series of failed connections is reported', async () => {
+  const errors = [];
+  const { client } = newClient({
+    autoReconnect: true,
+    onError: error => errors.push(error.code),
+    pcFactory: () => fakePeerConnection([], { blocked: true })
+  });
+  client.getMembers = async () => ({ members: [{ id: 'publisher-1', tracks: [{ id: 'video-1', kind: 'video' }] }] });
+  client._reconnectDelay = async () => {};
+  const camera = { getTracks: () => [{ kind: 'video', id: 'camera', enabled: true }] };
+  // The application stops and tries again.
+  for (let round = 1; round <= 2; round++) {
+    await client.publish(camera);
+    client.publishPC.setICEState('failed');
+    await client._publisherReconnectPromise;
+    await client.stopPublishing();
+    assert.equal(errors.length, round);
+  }
+  // The media works for a while.
+  errors.length = 0;
+  const watch = () => client.subscribeTracks([{ publisherID: 'publisher-1', trackID: 'video-1', kind: 'video' }]);
+  const fail = () => {
+    client.pc.setICEState('failed');
+    return client._viewerReconnectPromise;
+  };
+  await watch();
+  await fail();
+  client.pc.setConnectionState('connected');
+  await fail();
+  assert.equal(errors.length, 1, 'losing media that worked is not a failure to connect');
+  await fail();
+  assert.deepEqual(errors, ['CONNECTION_FAILED', 'CONNECTION_FAILED']);
+  // The client gave up, and the application joins again.
+  for (let round = 0; round < 20 && client.pc; round++) await fail();
+  assert.equal(client.pc, null);
+  errors.length = 0;
+  await watch();
+  await fail();
+  assert.deepEqual(errors, ['CONNECTION_FAILED']);
+  await client.leave();
+});
+
+test('a browser without connectionState counts a working ICE connection', async () => {
+  const errors = [];
+  const { client } = newClient({
+    autoReconnect: true,
+    onError: error => errors.push(error.code),
+    pcFactory: () => {
+      const peer = fakePeerConnection([], { blocked: true });
+      delete peer.connectionState;
+      return peer;
+    }
+  });
+  client.getMembers = async () => ({ members: [{ id: 'publisher-1', tracks: [{ id: 'video-1', kind: 'video' }] }] });
+  await client.subscribeTracks([{ publisherID: 'publisher-1', trackID: 'video-1', kind: 'video' }]);
+  client.pc.setICEState('connected');
+  client.pc.setICEState('failed');
+  await client._viewerReconnectPromise;
+  assert.deepEqual(errors, []);
+  await client.leave();
+});
+
+test('a connection that fails during a refused layer switch is reported', async () => {
+  const errors = [];
+  const { client, peers } = newClient({ onError: error => errors.push(error.code) });
+  client.getMembers = async () => ({ members: [{ id: 'publisher-1', tracks: [{ id: 'video-1', kind: 'video' }] }] });
+  await client.subscribeTracks([{ publisherID: 'publisher-1', trackID: 'video-1', kind: 'video' }]);
+  client._post = async () => {
+    peers[0].setICEState('failed');
+    peers[0].setConnectionState('failed');
+    throw new Error('refused');
+  };
+  await assert.rejects(client.switchLayer('base'), /refused/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(errors, ['CONNECTION_FAILED']);
+  await client.leave();
+});
+
+test('opusDTX asks the encoder to pause in silence, and only when it is set', async () => {
+  const answer = ['v=0', 'm=audio 9 UDP/TLS/RTP/SAVPF 111 9', 'a=rtpmap:111 opus/48000/2', 'a=fmtp:111 minptime=10;useinbandfec=1',
+    'a=rtpmap:9 G722/8000', 'm=audio 9 UDP/TLS/RTP/SAVPF 96', 'a=rtpmap:96 opus/48000/2', 'm=video 9 UDP/TLS/RTP/SAVPF 102',
+    'a=rtpmap:102 H264/90000', 'a=fmtp:102 packetization-mode=1', ''].join('\r\n');
+  const publish = async options => {
+    let applied;
+    const { client } = newClient({
+      ...options,
+      pcFactory: () => {
+        const peer = fakePeerConnection([]);
+        peer.setRemoteDescription = async description => { applied = description.sdp; };
+        return peer;
+      }
+    });
+    client._post = async () => ({ answer });
+    const track = { kind: 'audio', id: 'mic', enabled: true };
+    await client.publish({ getTracks: () => [track] });
+    return applied;
+  };
+  assert.equal(await publish({}), answer);
+  assert.equal(await publish({ opusDTX: true }), answer
+    .replace('useinbandfec=1', 'useinbandfec=1;usedtx=1')
+    .replace('a=rtpmap:96 opus/48000/2', 'a=rtpmap:96 opus/48000/2\r\na=fmtp:96 usedtx=1'));
+});
+
+// repairViewer is a connected viewer whose statistics the test sets. Each
+// pass() runs the next check of the repair buffer and returns its delay.
+async function repairViewer(options = {}, support = true, silent = false) {
+  const state = { rtt: 0.12, frames: 0, nacks: 0, audioNacks: 0 };
+  const receiver = kind => Object.assign({ track: { id: kind + '-in', kind: kind.replace('silent-', '') } }, support ? { jitterBufferTarget: null } : {});
+  const video = receiver('video');
+  const audio = receiver('audio');
+  let reads = 0;
+  const { client, peers } = newClient({
+    ...options,
+    pcFactory: () => {
+      const peer = fakePeerConnection([]);
+      peer.getReceivers = () => silent ? [audio, video, receiver('silent-video')] : [audio, video];
+      peer.getStats = async () => {
+        reads++;
+        return new Map([
+          ['old', { type: 'candidate-pair', nominated: false, currentRoundTripTime: 3 }],
+          ['pair', { type: 'candidate-pair', nominated: true, currentRoundTripTime: state.rtt }],
+          ['a', { type: 'inbound-rtp', kind: 'audio', trackIdentifier: 'audio-in', nackCount: state.audioNacks }],
+          ['v', { type: 'inbound-rtp', kind: 'video', trackIdentifier: 'video-in', framesDecoded: state.frames, nackCount: state.nacks }]
+        ]);
+      };
+      peers.push(peer);
+      return peer;
+    }
+  });
+  const timers = [];
+  client._setTimer = (run, delay) => timers.push({ run, delay });
+  await client.subscribeTracks([{ publisherID: 'publisher-1', trackID: 'video-1', kind: 'video' }]);
+  const pass = async () => {
+    const timer = timers.shift();
+    if (!timer) return null;
+    timer.run();
+    await new Promise(resolve => setImmediate(resolve));
+    return timer.delay;
+  };
+  return { client, peer: peers[0], state, video, audio, timers, pass, reads: () => reads };
+}
+
+test('video waits for repairs after the first picture, in small steps', async () => {
+  const { client, state, video, audio, pass } = await repairViewer();
+  for (let i = 0; i < 5; i++) assert.equal(await pass(), 100);
+  assert.equal(video.jitterBufferTarget, null, 'the first picture must not wait');
+  state.frames = 1;
+  const seen = [];
+  for (let i = 0; i < 6; i++) { await pass(); seen.push(video.jitterBufferTarget); }
+  assert.deepEqual(seen, [50, 100, 150, 150, 150, 150], 'one round trip and 30 ms, without a jump');
+  assert.equal(await pass(), 1000, 'later checks are rare');
+  assert.equal(audio.jitterBufferTarget, null);
+  await client.leave();
+});
+
+test('the wait for repairs ends slowly on a connection without loss', async () => {
+  const { client, state, video, pass } = await repairViewer();
+  state.frames = 1;
+  for (let i = 0; i < 6; i++) await pass();
+  assert.equal(video.jitterBufferTarget, 150);
+  for (let i = 0; i < 20; i++) await pass();
+  assert.equal(video.jitterBufferTarget, 150, 'one loss may follow another');
+  state.nacks++;
+  for (let i = 0; i < 25; i++) await pass();
+  assert.equal(video.jitterBufferTarget, 150, 'a loss starts the time again');
+  const seen = [];
+  for (let i = 0; i < 30; i++) { await pass(); seen.push(video.jitterBufferTarget); }
+  assert.equal(seen.at(-1), null, 'the browser decides again');
+  const steps = seen.map(value => value || 0);
+  assert.ok(steps.every((value, i) => i === 0 || steps[i - 1] - value <= 20), 'no jump: ' + seen);
+  state.nacks++;
+  for (let i = 0; i < 4; i++) await pass();
+  assert.equal(video.jitterBufferTarget, 150, 'a new loss brings it back');
+  await client.leave();
+});
+
+test('the wait for repairs follows the round trip and has a limit', async () => {
+  const { client, state, video, pass } = await repairViewer();
+  state.frames = 1;
+  for (let i = 0; i < 6; i++) await pass();
+  state.rtt = 0.126;
+  for (let i = 0; i < 6; i++) await pass();
+  assert.equal(video.jitterBufferTarget, 150, 'small changes do not disturb playback');
+  state.rtt = 2;
+  for (let i = 0; i < 40; i++) { state.nacks++; await pass(); }
+  assert.equal(video.jitterBufferTarget, 250);
+  await client.leave();
+});
+
+test('a near server, an old browser or the choice of the application leaves the buffer alone', async () => {
+  const near = await repairViewer();
+  near.state.rtt = 0.015;
+  near.state.frames = 1;
+  for (let i = 0; i < 10; i++) { near.state.nacks++; await near.pass(); }
+  assert.equal(near.video.jitterBufferTarget, null);
+  await near.client.leave();
+
+  const old = await repairViewer({}, false);
+  old.state.frames = 1;
+  for (let i = 0; i < 5; i++) await old.pass();
+  assert.equal('jitterBufferTarget' in old.video, false);
+  assert.equal(old.timers.length, 0);
+  await old.client.leave();
+
+  const off = await repairViewer({ maxRepairDelayMs: 0 });
+  assert.equal(off.timers.length, 0);
+  assert.equal(off.reads(), 0);
+  await off.client.leave();
+
+  const low = await repairViewer({ maxRepairDelayMs: 90 });
+  low.state.frames = 1;
+  for (let i = 0; i < 6; i++) await low.pass();
+  assert.equal(low.video.jitterBufferTarget, 90);
+  await low.client.leave();
+
+  const own = await repairViewer();
+  own.state.frames = 1;
+  own.video.jitterBufferTarget = 40;
+  for (let i = 0; i < 6; i++) await own.pass();
+  assert.equal(own.video.jitterBufferTarget, 40, 'the application decides');
+  await own.client.leave();
+});
+
+test('a camera that sends nothing does not disturb the wait for repairs', async () => {
+  const { client, state, video, pass, reads } = await repairViewer({}, true, true);
+  state.frames = 1;
+  const run = async ms => { for (let time = 0; time < ms;) time += await pass(); };
+  await run(20000);
+  assert.equal(video.jitterBufferTarget, 150, 'the wait lasts 30 seconds, not 30 checks');
+  const before = reads();
+  await run(20000);
+  assert.ok(reads() - before <= 21, `${reads() - before} checks in 20 seconds`);
+  assert.equal(video.jitterBufferTarget, null);
+  await client.leave();
+});
+
+test('checks for repairs end with the connection', async () => {
+  const { client, state, timers, pass, reads } = await repairViewer();
+  state.frames = 1;
+  await pass();
+  await client.leave();
+  const before = reads();
+  assert.ok(before > 0);
+  for (let i = 0; i < 3; i++) await pass();
+  assert.equal(reads(), before);
+  assert.equal(timers.length, 0);
+});
+
+// demandPublisher publishes a camera with pauseUnwatched and returns what the
+// server and the browser would do.
+async function demandPublisher(options = {}) {
+  const senders = [];
+  const urls = [];
+  const sources = [];
+  const { client, peers, posts } = newClient({
+    pauseUnwatched: true,
+    viewerID: '',
+    getUserMedia() {},
+    pcFactory: () => {
+      const peer = fakePeerConnection([]);
+      const add = peer.addTransceiver;
+      peer.addTransceiver = (track, init) => {
+        const transceiver = add(track, init);
+        const encodings = (init.sendEncodings || [{}]).map(encoding => ({ active: true, ...encoding }));
+        transceiver.sender = {
+          track, encodings, refuse: 0, changes: 0, attempts: 0, waiting: 0, overlaps: 0,
+          getParameters: () => ({ encodings: transceiver.sender.encodings.map(encoding => ({ ...encoding })) }),
+          async setParameters(parameters) {
+            transceiver.sender.attempts++;
+            if (transceiver.sender.waiting++ > 0) transceiver.sender.overlaps++;
+            await new Promise(resolve => setImmediate(resolve));
+            transceiver.sender.waiting--;
+            if (transceiver.sender.refuse > 0) { transceiver.sender.refuse--; throw new Error('InvalidModificationError'); }
+            transceiver.sender.changes++;
+            transceiver.sender.encodings = parameters.encodings;
+          },
+          async replaceTrack(next) { transceiver.sender.track = next; }
+        };
+        if (track.kind === 'video') senders.push(transceiver.sender);
+        return transceiver;
+      };
+      peers.push(peer);
+      return peer;
+    },
+    eventSourceFactory: url => {
+      const listeners = {};
+      const source = { closed: false, addEventListener(name, run) { listeners[name] = run; }, close() { source.closed = true; } };
+      source.emit = (name, data) => listeners[name]({ data: JSON.stringify(data) });
+      urls.push(url);
+      sources.push(source);
+      return source;
+    },
+    ...options
+  });
+  client._ensureToken = async roles => { client.askedRoles = roles; };
+  const timers = [];
+  client._setTimer = (run, delay) => { const timer = { run, delay }; timers.push(timer); return timer; };
+  client._clearTimer = timer => { const at = timers.indexOf(timer); if (at >= 0) timers.splice(at, 1); };
+  const camera = { id: 'camera-1', kind: 'video', stop() {} };
+  const microphone = { id: 'mic-1', kind: 'audio', stop() {} };
+  await client.publish({ getTracks: () => [camera, microphone] });
+  await new Promise(resolve => setImmediate(resolve));
+  const demand = async (paused, publisher = 'publisher-1') => {
+    sources.at(-1).emit('publisher-demand', { publisher_id: publisher, paused, expires_ms: 15000 });
+    await new Promise(resolve => setTimeout(resolve, 5));
+  };
+  const active = (sender = senders.at(-1)) => sender.encodings.map(encoding => encoding.active);
+  return { client, peers, posts, senders, urls, sources, timers, demand, active };
+}
+
+test('pauseUnwatched does not cost a viewer its room events', async () => {
+  const urls = [];
+  const { client } = newClient({ pauseUnwatched: true, viewerID: 'publisher-1', eventSourceFactory: url => { urls.push(url); return { addEventListener() {}, close() {} }; } });
+  const roles = [];
+  client._ensureToken = async asked => { roles.push(...asked); };
+  client.connectEvents(); // its token cannot publish
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(roles, ['subscribe']);
+  assert.equal(urls.length, 1);
+  assert.doesNotMatch(urls[0], /demand/);
+  await client.publish({ getTracks: () => [{ id: 'camera-1', kind: 'video', stop() {} }] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(urls.length, 2, 'a publisher opens the stream again to ask for its demand');
+  assert.match(urls[1], /demand=1$/);
+  await client.stopPublishing();
+  await client.publish({ getTracks: () => [{ id: 'camera-2', kind: 'video', stop() {} }] });
+  assert.equal(urls.length, 2, 'once is enough');
+  // The backend may no longer let this identity publish.
+  client._ensureToken = async ([role]) => { if (role === 'publish') throw new Error('refused'); };
+  client.connectEvents();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(urls.length, 3);
+  assert.doesNotMatch(urls[2], /demand/);
+  await client.leave();
+});
+
+test('pauseUnwatched asks only for the identity and room that publish', async () => {
+  const open = async (options, room) => {
+    const urls = [];
+    const { client } = newClient({ pauseUnwatched: true, eventSourceFactory: url => { urls.push(url); return { addEventListener() {}, close() {} }; }, ...options });
+    const asked = [];
+    client._ensureToken = async (roles, subject) => { asked.push(roles[0], subject); };
+    client.hasRole = () => true;
+    client.connectEvents(room);
+    await new Promise(resolve => setImmediate(resolve));
+    await client.leave();
+    return [...asked, /demand/.test(urls[0])];
+  };
+  assert.deepEqual(await open({ viewerID: '' }), ['publish', 'publisher-1', true]);
+  assert.deepEqual(await open({ viewerID: '' }, 'lobby'), ['subscribe', 'publisher-1', false]);
+  assert.deepEqual(await open({ viewerID: 'viewer-1' }), ['subscribe', 'viewer-1', false]);
+});
+
+test('publish() opens the event stream again after a failed or broken one', async () => {
+  for (const failure of ['no token', 'closed']) {
+    const { client, urls, sources } = await demandPublisher();
+    await client.stopPublishing();
+    const ensure = client._ensureToken;
+    client.hasRole = () => true;
+    if (failure === 'no token') client._ensureToken = async () => { throw new Error('refused'); };
+    client.connectEvents();
+    await new Promise(resolve => setImmediate(resolve));
+    client._ensureToken = ensure;
+    if (failure === 'closed') Object.assign(sources.at(-1), { readyState: 2 }).onerror();
+    const before = urls.length;
+    await client.publish({ getTracks: () => [{ id: 'camera-1', kind: 'video', stop() {} }] });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(urls.length, before + 1, failure);
+    assert.match(urls.at(-1), /demand=1$/);
+    await client.leave();
+  }
+});
+
+test('pauseUnwatched stops the video that nobody needs, and starts it again', async () => {
+  const { client, senders, urls, demand, active, timers } = await demandPublisher();
+  assert.match(urls[0], /[?&]demand=1$/, 'the publisher asks the server for its demand');
+  assert.deepEqual(client.askedRoles, ['publish']);
+  await demand([{ track_id: 'camera-1' }]);
+  assert.deepEqual(active(), [false]);
+  await demand([{ track_id: 'camera-1' }]);
+  assert.equal(senders[0].changes, 1, 'a repeated message changes nothing');
+  assert.equal(timers.filter(timer => timer.delay === 15000).length, 1, 'one lease at a time');
+  await demand([]);
+  assert.deepEqual(active(), [true]);
+  assert.equal(timers.filter(timer => timer.delay === 15000).length, 0);
+  await demand([{ track_id: 'camera-1' }], 'publisher-2');
+  assert.deepEqual(active(), [true], 'a message for another publisher does nothing');
+  await demand([{ track_id: 'screen-9' }]);
+  assert.deepEqual(active(), [true], 'a message for another track does nothing');
+  await client.leave();
+});
+
+test('pauseUnwatched pauses simulcast layers one by one', async () => {
+  const { client, demand, active } = await demandPublisher({ simulcast: true });
+  await demand([{ track_id: 'camera-1', layer: 'middle' }]);
+  assert.deepEqual(active(), [true, false, true]);
+  await demand([{ track_id: 'camera-1', layer: 'base' }, { track_id: 'camera-1', layer: 'top' }]);
+  assert.deepEqual(active(), [false, true, false]);
+  await client.leave();
+});
+
+test('paused video starts again when the server falls silent or the event stream breaks', async () => {
+  const silent = await demandPublisher();
+  await silent.demand([{ track_id: 'camera-1' }]);
+  silent.timers.find(timer => timer.delay === 15000).run();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(silent.active(), [true]);
+  await silent.client.leave();
+
+  const broken = await demandPublisher();
+  await broken.demand([{ track_id: 'camera-1' }]);
+  broken.sources[0].onerror();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(broken.active(), [true]);
+  await broken.client.leave();
+
+  const moved = await demandPublisher();
+  await moved.demand([{ track_id: 'camera-1' }]);
+  moved.client.connectEvents();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(moved.active(), [true]);
+  moved.sources[0].emit('publisher-demand', { publisher_id: 'publisher-1', paused: [{ track_id: 'camera-1' }], expires_ms: 15000 });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(moved.active(), [true], 'a late message of the closed stream does nothing');
+  await moved.client.leave();
+});
+
+test('a resume is tried again until the browser accepts it', async () => {
+  const { client, senders, demand, active } = await demandPublisher();
+  await demand([{ track_id: 'camera-1' }]);
+  senders[0].refuse = 2;
+  await demand([]);
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.deepEqual(active(), [true]);
+  // Messages that arrive during a change take effect after it.
+  demand([{ track_id: 'camera-1' }]);
+  demand([]);
+  await demand([{ track_id: 'camera-1' }]);
+  await demand([]);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(active(), [true]);
+  assert.equal(senders[0].overlaps, 0, 'the browser takes one change at a time');
+
+  senders[0].refuse = 1;
+  await demand([{ track_id: 'camera-1' }]);
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.deepEqual(active(), [true], 'a refused pause waits for the next message');
+  await demand([{ track_id: 'camera-1' }]);
+  assert.deepEqual(active(), [false]);
+
+  senders[0].refuse = Infinity;
+  await demand([]);
+  await client.leave();
+  await new Promise(resolve => setTimeout(resolve, 60));
+  const attempts = senders[0].attempts;
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.equal(senders[0].attempts, attempts, 'the attempts end with the connection');
+});
+
+test('pausing keeps a layer off that the application turned off', async () => {
+  const { client, senders, demand, active } = await demandPublisher({ simulcast: true });
+  senders[0].encodings[2].active = false;
+  await demand([{ track_id: 'camera-1', layer: 'middle' }, { track_id: 'camera-1', layer: 'top' }]);
+  await demand([]);
+  assert.deepEqual(active(), [true, true, false]);
+  await client.leave();
+});
+
+test('video starts unpaused on a new publisher connection', async () => {
+  const { client, senders, demand, active, timers } = await demandPublisher();
+  await demand([{ track_id: 'camera-1' }]);
+  await client.stopPublishing();
+  assert.equal(timers.filter(timer => timer.delay === 15000).length, 0);
+  await client.publish({ getTracks: () => [{ id: 'camera-1', kind: 'video', stop() {} }] });
+  assert.equal(senders.length, 2);
+  assert.deepEqual(active(), [true]);
+  await demand([{ track_id: 'camera-1' }]);
+  assert.deepEqual(active(), [false]);
+  await client.leave();
+  assert.equal(timers.filter(timer => timer.delay === 15000).length, 0, 'leave() ends the lease');
+});
+
+test('without pauseUnwatched nothing is requested and nothing pauses', async () => {
+  const { client, urls, sources, active } = await demandPublisher({ pauseUnwatched: undefined });
+  assert.equal(sources.length, 0, 'publish() opens no event stream');
+  client.connectEvents();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.doesNotMatch(urls[0], /demand/);
+  assert.deepEqual(client.askedRoles, ['subscribe']);
+  sources[0].emit('publisher-demand', { publisher_id: 'publisher-1', paused: [{ track_id: 'camera-1' }], expires_ms: 15000 });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(active(), [true]);
   await client.leave();
 });

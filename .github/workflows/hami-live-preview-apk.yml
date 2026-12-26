@@ -1,17 +1,30 @@
-name: Hami Live connected test APK
+name: Hami Live Android app for a server
 
+# Builds the app for one deployed server. With the signing secrets it is a release
+# (APK, and bundle for an app store); without them it is a debug build for tests.
+#
+# Secrets, all from the one key that signs every version:
+#   HAMI_LIVE_KEYSTORE_BASE64, HAMI_LIVE_KEYSTORE_PASSWORD,
+#   HAMI_LIVE_KEY_ALIAS, HAMI_LIVE_KEY_PASSWORD
 on:
   workflow_dispatch:
     inputs:
       api_origin:
-        description: HTTPS origin of the deployed Hami Live application backend
+        description: HTTPS address of the deployed Hami Live server, without a path
         required: true
         type: string
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-26.04
     timeout-minutes: 35
+    env:
+      HAMI_LIVE_API_ORIGIN: ${{ inputs.api_origin }}
+      # Android installs an update only if this number is higher than before.
+      HAMI_LIVE_VERSION_CODE: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -21,37 +34,25 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: validate deployed Hami Live backend and media configuration
-        env:
-          HAMI_LIVE_API_ORIGIN: ${{ inputs.api_origin }}
+      - name: check the server's address and health
         shell: bash
         run: |
           set -euo pipefail
           if [[ ! "$HAMI_LIVE_API_ORIGIN" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
-            echo "The Hami Live API origin must be an HTTPS origin without a path, query or fragment." >&2
+            echo "The address must start with https:// and have no path." >&2
             exit 1
           fi
-          health_json="$(curl --fail --silent --show-error --max-time 15 "$HAMI_LIVE_API_ORIGIN/api/health")"
-          printf '%s' "$health_json" | node -e '
+          curl --fail --silent --show-error --max-time 15 "$HAMI_LIVE_API_ORIGIN/api/ready"
+          curl --fail --silent --show-error --max-time 15 "$HAMI_LIVE_API_ORIGIN/api/health" | node -e '
             let body = "";
-            process.stdin.on("data", chunk => body += chunk);
-            process.stdin.on("end", () => {
-              let health;
-              try { health = JSON.parse(body); }
-              catch { console.error("Hami Live /api/health did not return JSON."); process.exit(1); }
-              const checks = {
-                app: health.ok === true,
-                media: health.mediaConfigured === true,
-                publicIce: health.publicIceConfigured === true,
-                turn: health.turnConfigured === true
-              };
-              const failed = Object.entries(checks).filter(([, ok]) => !ok).map(([name]) => name);
-              if (failed.length) {
-                console.error("Hami Live backend is not ready for a connected test APK; failed checks: " + failed.join(", "));
+            process.stdin.on("data", chunk => { body += chunk; }).on("end", () => {
+              const health = JSON.parse(body);
+              const failed = ["mediaConfigured", "publicIceConfigured", "turnConfigured"].filter(name => health[name] !== true);
+              if (health.app !== "hami-live" || failed.length) {
+                console.error("The server is not ready for an app. Not true in /api/health: " + (failed.join(", ") || "app"));
                 process.exit(1);
               }
-              console.log("Backend health/configuration checks passed: app, Hami Media, public ICE and TURN.");
-              console.log("This verifies configuration only; external ICE/TURN reachability and real media still require separate device/network tests.");
+              console.log("The settings are complete. They do not prove that video arrives: test with two devices on different networks.");
             });
           '
       - name: configure Android SDK
@@ -65,8 +66,6 @@ jobs:
           fi
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
           set +o pipefail
           yes | "$SDKMANAGER" --licenses >/dev/null
           set -o pipefail
@@ -74,23 +73,31 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "9.9.4"
-      - name: assemble connected Hami Live test APK
+      - name: build
         working-directory: examples/android/hami-live
+        shell: bash
         env:
-          HAMI_LIVE_API_ORIGIN: ${{ inputs.api_origin }}
+          KEYSTORE_BASE64: ${{ secrets.HAMI_LIVE_KEYSTORE_BASE64 }}
+          HAMI_LIVE_KEYSTORE_PASSWORD: ${{ secrets.HAMI_LIVE_KEYSTORE_PASSWORD }}
+          HAMI_LIVE_KEY_ALIAS: ${{ secrets.HAMI_LIVE_KEY_ALIAS }}
+          HAMI_LIVE_KEY_PASSWORD: ${{ secrets.HAMI_LIVE_KEY_PASSWORD }}
         run: |
-          gradle --no-daemon --stacktrace -PhamiLiveApiOrigin="$HAMI_LIVE_API_ORIGIN" assembleDebug
-      - name: verify embedded application backend
-        working-directory: examples/android/hami-live
-        env:
-          HAMI_LIVE_API_ORIGIN: ${{ inputs.api_origin }}
-        run: |
-          BUILD_CONFIG="app/build/generated/source/buildConfig/debug/org/hamisystems/hamilive/BuildConfig.java"
-          grep -F "$HAMI_LIVE_API_ORIGIN" "$BUILD_CONFIG"
-      - name: upload connected Hami Live test APK
-        uses: actions/upload-artifact@v4
+          set -euo pipefail
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            export HAMI_LIVE_KEYSTORE="$RUNNER_TEMP/hami-live.jks"
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$HAMI_LIVE_KEYSTORE"
+            trap 'rm -f "$HAMI_LIVE_KEYSTORE"' EXIT
+            gradle --no-daemon --stacktrace :app:assembleRelease :app:bundleRelease
+          else
+            echo "::notice::No signing key: this is a debug build for tests. Android will not update it with a release."
+            gradle --no-daemon --stacktrace :app:assembleDebug
+          fi
+          find app/build/outputs \( -name '*.apk' -o -name '*.aab' \) -exec sha256sum {} +
+      - uses: actions/upload-artifact@v4
         with:
-          name: hami-live-connected-test-${{ github.run_id }}
-          path: examples/android/hami-live/app/build/outputs/apk/debug/app-debug.apk
+          name: hami-live-android-${{ github.run_number }}
+          path: |
+            examples/android/hami-live/app/build/outputs/**/*.apk
+            examples/android/hami-live/app/build/outputs/**/*.aab
           if-no-files-found: error
           retention-days: 14

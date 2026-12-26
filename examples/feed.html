@@ -77,8 +77,8 @@
         await releaseActive();
         if (serial !== selectionSerial) return;
         const cfg = config();
-        const videoTrack = (member.tracks || []).find(track => track.kind === 'video');
-        if (!videoTrack) {
+        const tracks = member.tracks || [];
+        if (!tracks.some(track => track.kind === 'video')) {
           status('The publisher has not registered a video track yet.');
           return;
         }
@@ -97,7 +97,9 @@
         });
         active = { publisherID: member.id, client, video };
         try {
-          await client.subscribe(member.id, videoTrack.id);
+          await client.subscribeTracks(tracks.map(track => ({
+            publisherID: member.id, trackID: track.id, kind: track.kind
+          })));
           if (serial === selectionSerial) status('Watching ' + (member.name || member.id));
           else await releaseActive();
         } catch (error) {

@@ -1,47 +1,37 @@
 #!/bin/sh
-# Job 17.8 — Release checklist enforcement.
-# A tag cannot be created until: tests pass (except the 6 known VM
-# sandbox UDP failures), gofmt + go vet are clean, the leak scan
-# passes, the benchmark preregistration exists (16.1/16.2, R6), the
-# docs set exists, and the source manifest exists. Exit 0 = all gates
-# pass. This script does NOT create the tag; it only gates it.
-#
+# Release gate (T07). Exit 0 means that every local gate passed; it does not
+# create a tag, and it cannot prove remote-device, public-network or capacity
+# claims. No test failure is tolerated: the media tests need a machine on which
+# UDP works. The human checklist is docs/archive/release-checklist-17.8.md.
 set -eu
-export PATH="$HOME/go/bin:$PATH"
+cd "$(dirname "$0")/.."
+export PATH="$PATH:$HOME/go/bin"
+LOGS="$(mktemp -d)"
 FAIL=0
 check() { # check <name> <command...>
   name="$1"; shift
-  if "$@" >/tmp/release-check.log 2>&1; then echo "PASS: $name"; else echo "FAIL: $name (see /tmp/release-check.log)"; FAIL=1; fi
+  log="$LOGS/$(printf '%s' "$name" | tr -c 'A-Za-z0-9\n' '-').log"
+  if "$@" >"$log" 2>&1; then echo "PASS: $name"; else echo "FAIL: $name (see $log)"; FAIL=1; fi
 }
-check "gofmt clean" sh -c 'test -z "$(gofmt -l .)"'
+check "gofmt" sh -c 'test -z "$(gofmt -l .)"'
 check "go vet" go vet ./...
-check "leak scan" ./scripts/leak-scan.sh .
-# This manifest records the historical Cluster A source snapshot, not
-# the current combined tree. Checking its hashes against current sources
-# would fail after the later merged work; retain it as evidence, not a gate.
-check "historical source manifest" test -s docs/archive/joblist/cluster-a/source-manifest-2026-11-25.sha256
-check "preregistration 16.1/16.2" test -f docs/benchmark-preregistration.json
-check "docs set" test -f docs/architecture.md -a -f docs/operator.md -a -f docs/api.md -a -f docs/known-limitations.md
-check "changelog" test -f CHANGELOG.md
-check "notice" test -f NOTICE
-go test -json ./... 2>/dev/null > /tmp/release-check-tests.json || true
-python3 - <<'PY' || FAIL=1
-import json
-known = {"TestCountingUDPMuxCountsPeerWritesWithoutClosingSharedMux",
- "TestLocalPairReceivesAudioAndVideoRTP", "TestLocalSFUCascadeRoutesRTCPAcrossWorkers",
- "TestLocalSFURoutesAuthorizedStreamsAndRTCP", "TestPacketReadCountingConnCountsDatagrams",
- "TestSFUTURNRelayCarriesMedia"}
-fails = set()
-for line in open("/tmp/release-check-tests.json"):
-    try: d = json.loads(line)
-    except Exception: continue
-    if d.get("Action") == "fail" and d.get("Test"):
-        fails.add(d["Test"])
-extra = fails - known
-print(f"tests: {len(fails)} failing, known-sandbox={sorted(fails & known)}")
-if extra:
-    print(f"FAIL: unexpected test failures: {sorted(extra)}")
-    raise SystemExit(1)
-print("PASS: tests (only the 6 known VM sandbox UDP failures)")
-PY
-[ "$FAIL" -eq 0 ] && echo "RELEASE CHECK: ALL GATES PASS — tag may be created" || { echo "RELEASE CHECK: BLOCKED"; exit 1; }
+check "vulnerability scan" sh scripts/vuln-scan.sh
+check "leak scan" sh scripts/leak-scan.sh .
+check "source manifest" python3 scripts/source-manifest.py --check
+check "architecture atlas" python3 scripts/atlas-coverage.py
+check "deployment contract" python3 deploy/test_deployment_contract.py
+check "leak scan tests" python3 scripts/test_leak_scan.py
+check "Hami Live" npm run -s --prefix examples/android/hami-live check
+check "benchmark preregistration" test -f docs/benchmark-preregistration.json
+check "changelog, licence and notice" test -f CHANGELOG.md -a -f LICENSE -a -f NOTICE
+check "browser SDK tests" node --test sdk/web/hami.test.js sdk/web/livestate.test.js \
+  sdk/web/hami-direct.test.js sdk/web/peertree.test.js sdk/web/index.test.js
+check "browser SDK types" npm run -s test:types
+check "Go tests" go test -count=1 ./...
+check "Go tests with race detection" go test -race -count=1 ./...
+if [ "$FAIL" -ne 0 ]; then
+  echo "RELEASE CHECK: BLOCKED (logs in $LOGS)"
+  exit 1
+fi
+rm -rf "$LOGS"
+echo "RELEASE CHECK: ALL LOCAL GATES PASS"

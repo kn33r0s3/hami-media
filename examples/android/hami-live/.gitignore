@@ -1,7 +1,18 @@
 .gradle/
-local.properties
 .idea/
 *.iml
+local.properties
 build/
 app/build/
 node_modules/
+# Settings and data of a server that runs from this folder.
+.env
+.env.*
+!.env.example
+.data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+# Signing keys never belong into the repository.
+*.jks
+*.keystore

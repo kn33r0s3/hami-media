@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -23,22 +24,22 @@ func TestCoreDeliveryIntelligenceUsesMedianAndMAD(t *testing.T) {
 			ObservedAt:    observedAt,
 			SFU:           coreSFUObservation{ObservedAt: observedAt},
 			Deltas: coreDeliveryDeltas{
-				SFUIntervalSeconds:              metric(intervals[index], "seconds"),
-				ServerCPUPercentOfOneCore:       metric(100, "percent"),
-				RTPForwardedPayloadBytes:        counter(1<<30, "bytes"),
-				RTPQueueDrops:                   counter(queueDrops[index], "packets"),
-				RTPForwardedPackets:             counter(100, "packets"),
-				ForwardedPerActiveSubscriber:    metric(float64(index+1)*125_000, "bytes/second/subscriber"),
-				ForwardedToIngressAmplification: metric(fanout[index], "ratio"),
+				SFUIntervalSeconds:                        metric(intervals[index], "seconds"),
+				ServerCPUPercentOfOneCore:                 metric(100, "percent"),
+				RTPForwardedPayloadBytes:                  counter(1<<30, "bytes"),
+				RTPQueueDrops:                             counter(queueDrops[index], "packets"),
+				RTPForwardedPackets:                       counter(100, "packets"),
+				ForwardedPerActiveSubscriber:              metric(float64(index+1)*125_000, "bytes/second/subscriber"),
+				ForwardedToIngressAmplification:           metric(fanout[index], "ratio"),
 				ReceiverFeedbackEligibleSubscriptionCount: metric(float64((index+1)*4), "subscriptions"),
-				ReceiverReportFreshSubscriptionCount: metric(float64((index+1)*2), "subscriptions"),
-				ReceiverRTTFreshSubscriptionCount: metric(float64(index+1), "subscriptions"),
-				ReceiverReportCoverageFraction: metric([]float64{0.5, 0.75, 1}[index], "fraction"),
-				ReceiverRTTP50MS: metric([]float64{50, 100, 200}[index], "milliseconds"),
-				ReceiverRTTP95MS: metric([]float64{100, 200, 400}[index], "milliseconds"),
-				ReceiverLossP50Fraction: metric([]float64{0, 0.02, 0.04}[index], "fraction"),
-				ReceiverLossP95Fraction: metric([]float64{0.01, 0.03, 0.05}[index], "fraction"),
-				ReceiverLossMaxFraction: metric([]float64{0.02, 0.04, 0.06}[index], "fraction"),
+				ReceiverReportFreshSubscriptionCount:      metric(float64((index+1)*2), "subscriptions"),
+				ReceiverRTTFreshSubscriptionCount:         metric(float64(index+1), "subscriptions"),
+				ReceiverReportCoverageFraction:            metric([]float64{0.5, 0.75, 1}[index], "fraction"),
+				ReceiverRTTP50MS:                          metric([]float64{50, 100, 200}[index], "milliseconds"),
+				ReceiverRTTP95MS:                          metric([]float64{100, 200, 400}[index], "milliseconds"),
+				ReceiverLossP50Fraction:                   metric([]float64{0, 0.02, 0.04}[index], "fraction"),
+				ReceiverLossP95Fraction:                   metric([]float64{0.01, 0.03, 0.05}[index], "fraction"),
+				ReceiverLossMaxFraction:                   metric([]float64{0.02, 0.04, 0.06}[index], "fraction"),
 			},
 		}
 		if _, err := appendCoreEvent(store, "delivery_observation", "hami-core-delivery-test-fixture/v1", observation); err != nil {
@@ -68,7 +69,8 @@ func TestCoreDeliveryIntelligenceUsesMedianAndMAD(t *testing.T) {
 			if item.Status != "available" || item.Median == nil || item.MedianAbsoluteDeviation == nil {
 				t.Fatalf("%s not available: %+v", name, item)
 			}
-			if *item.Median != wantMedian || *item.MedianAbsoluteDeviation != wantMAD {
+			// Deviations are float differences (0.05-0.03), so compare with a tolerance.
+			if math.Abs(*item.Median-wantMedian) > 1e-9 || math.Abs(*item.MedianAbsoluteDeviation-wantMAD) > 1e-9 {
 				t.Fatalf("%s median/MAD = %v/%v, want %v/%v", name, *item.Median, *item.MedianAbsoluteDeviation, wantMedian, wantMAD)
 			}
 			if item.RepeatStatus != "repeat_count_met_descriptive_only" {
@@ -200,7 +202,7 @@ func TestCoreDeliveryIntelligenceNoObservationsIsExplicit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Status != "no_delivery_observations" || report.ObservationCount != 0 || len(report.Metrics) != 5 {
+	if report.Status != "no_delivery_observations" || report.ObservationCount != 0 || len(report.Metrics) != 14 {
 		t.Fatalf("empty-ledger report = %+v", report)
 	}
 	for _, item := range report.Metrics {

@@ -374,3 +374,45 @@ func newMultiroomBenchmarkRuntime(b *testing.B, maxRooms int) (*m7hRemoteSFUServ
 	server.rooms = newRoomManagerWithRuntime(server.createRoomRuntime, maxRooms)
 	return server, cfg
 }
+
+// BenchmarkForwardPacketToViewer measures one packet for one healthy viewer,
+// from the publisher's track to the RTP writer. Encryption and the socket are
+// not included. Before header extensions were removed on arrival, every viewer
+// paid for the first case.
+func BenchmarkForwardPacketToViewer(b *testing.B) {
+	for _, extensions := range []bool{true, false} {
+		name := "headerless"
+		if extensions {
+			name = "with-publisher-extensions"
+		}
+		b.Run(name, func(b *testing.B) {
+			router := &sfuRouter{}
+			source := &sfuPublishedTrack{key: sfuTrackKey{PublisherID: "publisher", TrackID: "camera"}, kind: "video"}
+			subscription := &sfuSubscription{
+				viewerID: "viewer", key: source.key, source: source, router: router, active: true, h264Video: true,
+				rtpQueue: make(chan queuedRTP, 1), writeRTPOverride: func(*rtp.Packet) error { return nil },
+			}
+			subscription.setMaxLayer(layerDelta)
+			packet := videoShapePacket()
+			packet.Header.Extension, packet.Header.ExtensionProfile, packet.Header.Extensions = false, 0, nil
+			if extensions { // Chrome sends these three with video
+				for id, size := range map[uint8]int{2: 3, 3: 2, 4: 1} {
+					if err := packet.Header.SetExtension(id, make([]byte, size)); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				router.enqueueRTPFromSource(subscription, source, packet, layerDelta, time.Now())
+				queued := <-subscription.rtpQueue
+				router.forwardQueuedRTP(subscription, queued)
+				releaseQueuedRTP(queued)
+			}
+			if got := router.rtpForwarded.Load(); got != uint64(b.N) {
+				b.Fatalf("forwarded %d of %d packets", got, b.N)
+			}
+		})
+	}
+}

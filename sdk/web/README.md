@@ -51,6 +51,10 @@ const publisher = new HamiClient({
   displayName: currentUser.displayName,
   // Optional: recover media after terminal PeerConnection failure.
   autoReconnect: true,
+  // Optional: send almost no audio while nobody speaks. Leave it off for music.
+  opusDTX: true,
+  // Optional: send no video while nobody watches. Audio continues.
+  pauseUnwatched: true,
   // Optional: obtain a fresh scoped token from the application backend.
   tokenProvider: async ({ room, subject, role, reason }) =>
     appBackend.mintHamiToken({ room, subject, role, reason })
@@ -65,8 +69,9 @@ stream.getTracks().forEach(track => track.stop());
 
 ## Subscribe
 
-Track IDs are assigned by WebRTC at runtime. Discover the publisher's video
-track through `getMembers()`; do not hard-code track IDs.
+Track IDs are assigned by WebRTC at runtime. Discover the publisher's tracks
+through `getMembers()`; do not hard-code track IDs. Camera and microphone are
+separate tracks: subscribe to both, or there is no sound.
 
 ```ts
 const viewer = new HamiClient({
@@ -85,10 +90,11 @@ const viewer = new HamiClient({
 
 const { members } = await viewer.getMembers();
 const publisher = members.find(item => item.id === publisherID);
-const videoTrack = publisher?.tracks.find(item => item.kind === 'video');
-if (!videoTrack) throw new Error('Publisher has no registered video track');
+if (!publisher?.tracks.length) throw new Error('The publisher is not live yet');
 
-await viewer.subscribe(publisher.id, videoTrack.id);
+await viewer.subscribeTracks(publisher.tracks.map(track => (
+  { publisherID: publisher.id, trackID: track.id, kind: track.kind }
+)));
 
 // Always leave when the subscription is no longer needed.
 await viewer.leave();
@@ -104,14 +110,32 @@ The client waits 16 seconds after an ICE `disconnected` state before retrying
 retries after `failed` or `closed`. Before replacement, it releases the old
 publisher or viewer endpoint through the existing leave route. Retries preserve
 the same room, participant/subscriber IDs, token, local stream, and selected
-viewer tracks. A reconnected event stream rehydrates the current room member
-list. Authentication failures
-are reported through `onError` and stop retrying unless `tokenProvider`
+viewer tracks. A publisher that was sharing its screen, or had replaced its
+camera track, keeps sending that video after a reconnect. A reconnected event
+stream rehydrates the current room member list; its limit of 12 attempts counts
+consecutive failures, so a recovered stream starts again from zero. Before each
+viewer attempt the SDK reads the member list: it follows new track IDs, and a
+host that has left does not stop the viewer from watching the others. If the
+roster lookup is unavailable, legacy single-track `subscribe()` can still
+retry with its original track selection and video/audio transceiver layout. Open
+`connectEvents()` if hosts can leave and return: without it, the SDK looks for a
+missing host for about one minute only, then calls `onError` with
+`TRACK_UNAVAILABLE`.
+
+`subscribeTracks()` and `publish()` resolve when the server has accepted the
+session, before media connects. If media then cannot connect, `onError` gets
+`CONNECTION_FAILED`: usually a firewall blocks the server's UDP ports, or its
+advertised address is wrong. With `autoReconnect`, the client keeps trying, at
+growing intervals, and reports `RECONNECT_FAILED` after 12 connections in a row
+that never worked.
+Authentication failures are reported through `onError` and stop retrying unless `tokenProvider`
 returns a valid replacement token. The provider is called for an expired
 current token or once after a 401; concurrent calls share one result. The SDK
 rejects replacement tokens whose room, subject, role, or expiry does not
 match the request. The application backend owns minting and keeps the HMAC key
-server-side. Explicit `leave()` and `stopPublishing()` cancel retries. A
+server-side. A provider that throws or does not answer within
+`requestTimeoutMs` is tried again. Explicit `leave()` and `stopPublishing()`
+cancel retries and stop sending media before they contact the server. A
 same-host Chromium/loopback server-process restart proof is available; remote
 network paths and devices still require separate validation.
 

@@ -7,6 +7,7 @@ test('CommonJS package entry keeps HamiClient default and exposes named helpers'
   const HamiClient = require('./index.cjs');
   assert.equal(typeof HamiClient, 'function');
   assert.equal(HamiClient.HamiClient, HamiClient);
+  assert.equal(HamiClient.default, HamiClient);
   assert.equal(typeof HamiClient.HamiDirectPeer, 'function');
   assert.equal(typeof HamiClient.HamiLiveState.encode, 'function');
   assert.equal(typeof HamiClient.HamiPeerTree.planFanout, 'function');

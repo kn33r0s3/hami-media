@@ -94,6 +94,7 @@ if (linkToken) {
 }
 
 let client = null;
+let sessionToken = ''; // kept in page memory only, to join again
 let members = new Map(); // id -> { id, name, tileEl, videoEl, client }
 let focusedId = null;
 
@@ -343,7 +344,9 @@ $('btn-watch').onclick = async () => {
     const viewerID = $('viewer-id').value.trim();
     if (!viewerID) throw new Error('Enter a Viewer ID.');
     setStatus('Connecting to room...');
-    const token = $('token').value.trim() || await window.requestBrowserToken('subscribe', viewerID, serverURI, $('room').value);
+    const token = $('token').value.trim() ||
+      window.reusableHamiToken(sessionToken, $('room').value, viewerID) ||
+      await window.requestBrowserToken('subscribe', viewerID, serverURI, $('room').value);
     const claims = window.inspectHamiToken(token);
     if (claims && claims.sub && claims.sub !== viewerID) {
       throw new Error(`Token is for Viewer ID "${claims.sub}", but this page is "${viewerID}". Open the matching invite link or change Viewer ID.`);
@@ -359,7 +362,7 @@ $('btn-watch').onclick = async () => {
       displayName: $('display-name').value,
       onMemberJoined: addParticipantTile,
       onMemberLeft: data => removeParticipantTile(data.id),
-      onError: () => setStatus('Room events disconnected; the browser will retry automatically.'),
+      onError: () => setStatus('Room events stopped. Leave the room and watch again to reconnect.'),
       onChat: appendChat
     });
 
@@ -372,6 +375,7 @@ $('btn-watch').onclick = async () => {
       res.members.forEach(addParticipantTile);
     }
 
+    sessionToken = client.token;
     $('token').value = '';
     setStatus(`Watching room: ${$('room').value}`);
     $('btn-watch').disabled = true;

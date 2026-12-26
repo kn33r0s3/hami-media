@@ -23,15 +23,18 @@ import (
 	"context"
 	"crypto/rand"
 	"embed"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,11 +47,20 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-//go:embed examples sdk/web
+// Only these files. Whole folders would also take whatever else is there at build
+// time, such as the settings, database and packages of an example application.
+//
+//go:embed examples/*.html examples/*.js sdk/web/*.js sdk/web/*.mjs sdk/web/*.cjs sdk/web/*.ts sdk/web/*.mts sdk/web/*.md
 var browserAssets embed.FS
 
 const servePeerConnectTimeout = 30 * time.Second
 const servePeerDisconnectGrace = 15 * time.Second
+
+// A publisher may pause a video layer that no viewer needed for
+// serveDemandGrace. It sends the layer again after serveDemandLease if the
+// server stops repeating the pause.
+const serveDemandGrace = 5 * time.Second
+const serveDemandLease = 15 * time.Second
 
 // watchServePeerLifecycle removes a browser media endpoint when connection
 // establishment stalls, after a terminal PeerConnection state, or after a
@@ -295,8 +307,40 @@ type serveState struct {
 	closedRooms  map[string]bool
 	peerPresence map[serveMemberKey]map[chan sseEvent]servePeerPresence
 	chatLimiter  *rateLimiter
+	// chatAccounts bounds each signed identity within its room.
+	chatAccounts *rateLimiter
 	joinLimits   *joinRateLimits
 	sessions     map[serveMemberKey]string
+
+	eventKeepAlive    time.Duration
+	eventWriteTimeout time.Duration
+	eventReplaceAge   time.Duration
+
+	demandGrace time.Duration
+	demandCheck time.Duration
+	demandLease time.Duration
+	demandMu    sync.Mutex
+	demandFeeds map[serveMemberKey]map[*demandFeed]struct{}
+}
+
+// demandFeed tells one publisher which of its video layers no viewer needs. It
+// belongs to an event stream that the publisher opened for this.
+type demandFeed struct {
+	gate   *demandGate
+	wake   chan struct{}
+	needed func() map[*sfuPublishedTrack]bool
+	sentAt time.Time
+}
+
+type serveDemandEvent struct {
+	PublisherID string             `json:"publisher_id"`
+	Paused      []servePausedLayer `json:"paused"`
+	ExpiresMS   int64              `json:"expires_ms"`
+}
+
+type servePausedLayer struct {
+	TrackID string `json:"track_id"`
+	Layer   string `json:"layer,omitempty"`
 }
 
 type serveMemberKey struct {
@@ -304,7 +348,10 @@ type serveMemberKey struct {
 	id   string
 }
 
-type servePeerPresence struct{ canRelay bool }
+type servePeerPresence struct {
+	canRelay bool
+	opened   time.Time
+}
 
 type servePeerSummary struct {
 	ID       string `json:"id"`
@@ -371,8 +418,17 @@ func newServeState() *serveState {
 		closedRooms:  make(map[string]bool),
 		peerPresence: make(map[serveMemberKey]map[chan sseEvent]servePeerPresence),
 		chatLimiter:  newRateLimiter(chatLimitPerIPPerMin, time.Minute),
+		chatAccounts: newRateLimiter(chatLimitPerAccountPerMin, time.Minute),
 		joinLimits:   newJoinRateLimits(),
 		sessions:     make(map[serveMemberKey]string),
+
+		eventKeepAlive:    serveEventKeepAlive,
+		eventWriteTimeout: serveEventWriteTimeout,
+		eventReplaceAge:   serveEventReplaceAge,
+		demandGrace:       serveDemandGrace,
+		demandCheck:       time.Second,
+		demandLease:       serveDemandLease,
+		demandFeeds:       make(map[serveMemberKey]map[*demandFeed]struct{}),
 	}
 }
 
@@ -437,7 +493,8 @@ func remoteClientIPFromRequest(r *http.Request) (string, error) {
 	if err != nil || !isTrustedProxyAddr(peerAddr, prefixes) {
 		return peerIP, nil
 	}
-	xff := r.Header.Get("X-Forwarded-For")
+	// A proxy may append its own header line instead of extending the client's.
+	xff := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
 	if xff == "" {
 		return peerIP, nil
 	}
@@ -528,6 +585,11 @@ func (s *serveState) closeRoom(room string) {
 			delete(s.peerPresence, key)
 		}
 	}
+	for key := range s.sessions {
+		if key.room == room {
+			delete(s.sessions, key)
+		}
+	}
 	broker := s.brokers[room]
 	delete(s.brokers, room)
 	s.mu.Unlock()
@@ -536,9 +598,11 @@ func (s *serveState) closeRoom(room string) {
 	}
 }
 
-func (s *serveState) addPeerPresence(room, identity string, channel chan sseEvent, roles []string) {
+// addPeerPresence registers an event stream. It reports false when the identity
+// has too many streams and none is old enough to be replaced.
+func (s *serveState) addPeerPresence(room, identity string, channel chan sseEvent, roles []string) bool {
 	if identity == "" || channel == nil {
-		return
+		return true
 	}
 	canRelay := false
 	for _, role := range roles {
@@ -554,8 +618,26 @@ func (s *serveState) addPeerPresence(room, identity string, channel chan sseEven
 		channels = make(map[chan sseEvent]servePeerPresence)
 		s.peerPresence[key] = channels
 	}
-	channels[channel] = servePeerPresence{canRelay: canRelay}
+	var oldest chan sseEvent
+	if len(channels) >= maxEventStreamsPerSubject {
+		for candidate, presence := range channels {
+			if oldest == nil || presence.opened.Before(channels[oldest].opened) {
+				oldest = candidate
+			}
+		}
+		if time.Since(channels[oldest].opened) < s.eventReplaceAge {
+			s.mu.Unlock()
+			return false
+		}
+		delete(channels, oldest)
+	}
+	channels[channel] = servePeerPresence{canRelay: canRelay, opened: time.Now()}
+	broker := s.brokers[room]
 	s.mu.Unlock()
+	if oldest != nil && broker != nil {
+		broker.unsubscribe(oldest) // closes the channel, which ends that stream
+	}
+	return true
 }
 
 func (s *serveState) removePeerPresence(room, identity string, channel chan sseEvent) {
@@ -571,6 +653,63 @@ func (s *serveState) removePeerPresence(room, identity string, channel chan sseE
 		}
 	}
 	s.mu.Unlock()
+}
+
+func (s *serveState) addDemandFeed(room, publisherID string, router *sfuRouter) (*demandFeed, func()) {
+	feed := &demandFeed{
+		gate:   newDemandGate(s.demandGrace),
+		wake:   make(chan struct{}, 1),
+		needed: func() map[*sfuPublishedTrack]bool { return router.neededVideo(publisherID) },
+	}
+	key := serveMemberKey{room: room, id: publisherID}
+	s.demandMu.Lock()
+	defer s.demandMu.Unlock()
+	if s.demandFeeds[key] == nil {
+		s.demandFeeds[key] = make(map[*demandFeed]struct{})
+	}
+	s.demandFeeds[key][feed] = struct{}{}
+	return feed, func() {
+		s.demandMu.Lock()
+		defer s.demandMu.Unlock()
+		delete(s.demandFeeds[key], feed)
+		if len(s.demandFeeds[key]) == 0 {
+			delete(s.demandFeeds, key)
+		}
+	}
+}
+
+// noteDemand tells the publisher's feeds that a viewer needs a layer, and wakes
+// them if it is paused. Everything else can wait for the next check.
+func (s *serveState) noteDemand(room string, key sfuTrackKey) {
+	s.demandMu.Lock()
+	defer s.demandMu.Unlock()
+	for feed := range s.demandFeeds[serveMemberKey{room: room, id: key.PublisherID}] {
+		if feed.gate.noteNeed(key, time.Now()) {
+			select {
+			case feed.wake <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
+// next returns the event to send now, or nil. A pause ends by itself after the
+// lease, so it is repeated before that, and a lost event cannot keep a layer off.
+func (f *demandFeed) next(publisherID string, lease time.Duration, now time.Time) *serveDemandEvent {
+	changed := f.gate.update(f.needed(), now)
+	if changed {
+		f.gate.update(f.needed(), now) // a viewer that joined meanwhile did not wake this feed
+	}
+	paused := f.gate.pausedKeys()
+	if !changed && (len(paused) == 0 || now.Sub(f.sentAt) < lease/3) {
+		return nil
+	}
+	f.sentAt = now
+	event := &serveDemandEvent{PublisherID: publisherID, Paused: make([]servePausedLayer, 0, len(paused)), ExpiresMS: lease.Milliseconds()}
+	for _, key := range paused {
+		event.Paused = append(event.Paused, servePausedLayer{TrackID: key.TrackID, Layer: key.Layer})
+	}
+	return event
 }
 
 func (s *serveState) hasPeerPresence(room, identity string) bool {
@@ -684,13 +823,32 @@ func (s *serveState) recentChat(room string) []serveChatMessage {
 	return append([]serveChatMessage(nil), s.chat[room]...)
 }
 
-// serveICEConfig is opt-in public ICE configuration for browser serve mode.
-// The default stays loopback-only. Public mode requires an advertised
+// serveICEConfig is opt-in ICE configuration for browser serve mode.
+// The default stays loopback-only. Remote access requires an advertised
 // address and bounded UDP port range so remote peers never receive 127/8.
+// privateNetwork selects a trusted LAN: the address must then be private, and
+// media sockets never listen on a public or wildcard address. It is not a
+// firewall: the mDNS resolver below still listens on wildcard addresses.
 type serveICEConfig struct {
-	advertisedIP net.IP
-	portMin      uint16
-	portMax      uint16
+	advertisedIP   net.IP
+	portMin        uint16
+	portMax        uint16
+	privateNetwork bool
+}
+
+// portRangeWarning reports a UDP port range that is too small for the admission
+// limits: every publisher and viewer connection needs a port of its own.
+func (config serveICEConfig) portRangeWarning(limits capacityLimits) string {
+	if config.advertisedIP == nil {
+		return ""
+	}
+	ports := int(config.portMax) - int(config.portMin) + 1
+	if limits.MaxPublishers > 0 && limits.MaxSubscribers > 0 && limits.MaxPublishers+limits.MaxSubscribers <= ports {
+		return ""
+	}
+	return fmt.Sprintf("the media port range has %d UDP ports, and each publisher or viewer connection needs one: "+
+		"the limits of %s publishers and %s viewers can exceed it, and joins without a free port get HTTP 503",
+		ports, capacityLimitString(limits.MaxPublishers), capacityLimitString(limits.MaxSubscribers))
 }
 
 func validateServeICEConfig(config serveICEConfig) error {
@@ -705,8 +863,13 @@ func validateServeICEConfig(config serveICEConfig) error {
 	// from the public internet, so reject them explicitly alongside loopback
 	// and link-local. This becomes load-bearing once IPv6 is supported:
 	// fc00::/7 and fe80::/10 would otherwise pass as "public" and silently
-	// produce unreachable candidates.
-	if !config.advertisedIP.IsGlobalUnicast() ||
+	// produce unreachable candidates. An operator can choose a private address
+	// only with HAMI_SFU_ICE_PRIVATE_NETWORK, which then accepts nothing else.
+	if config.privateNetwork {
+		if !config.advertisedIP.IsPrivate() {
+			return errors.New("HAMI_SFU_ICE_PRIVATE_NETWORK accepts only an RFC 1918 or IPv6 unique local address in HAMI_SFU_ICE_PUBLIC_IP")
+		}
+	} else if !config.advertisedIP.IsGlobalUnicast() ||
 		config.advertisedIP.IsLoopback() ||
 		config.advertisedIP.IsLinkLocalUnicast() ||
 		config.advertisedIP.IsPrivate() {
@@ -727,18 +890,25 @@ func loadServeICEConfig() (serveICEConfig, error) {
 // listeners must provide the advertised address and bounded UDP media range;
 // local loopback development keeps the safe same-machine default.
 func loadServeICEConfigForListenAddress(listenAddr string) (serveICEConfig, error) {
-	requirePublicICE := !isLoopbackListenAddress(listenAddr)
-	if value := strings.TrimSpace(os.Getenv("HAMI_SFU_REQUIRE_PUBLIC_ICE")); value != "" {
-		parsed, err := strconv.ParseBool(value)
-		if err != nil {
-			return serveICEConfig{}, fmt.Errorf("HAMI_SFU_REQUIRE_PUBLIC_ICE must be a boolean: %w", err)
-		}
-		requirePublicICE = requirePublicICE || parsed
+	publicOnly, err := serveBoolEnv("HAMI_SFU_REQUIRE_PUBLIC_ICE")
+	if err != nil {
+		return serveICEConfig{}, err
 	}
+	privateNetwork, err := serveBoolEnv(privateNetworkICEEnv)
+	if err != nil {
+		return serveICEConfig{}, err
+	}
+	if publicOnly && privateNetwork {
+		return serveICEConfig{}, errors.New("HAMI_SFU_ICE_PRIVATE_NETWORK conflicts with HAMI_SFU_REQUIRE_PUBLIC_ICE; set only one")
+	}
+	requirePublicICE := publicOnly || !isLoopbackListenAddress(listenAddr)
 	ipText := strings.TrimSpace(os.Getenv("HAMI_SFU_ICE_PUBLIC_IP"))
 	minText := strings.TrimSpace(os.Getenv("HAMI_SFU_ICE_PORT_MIN"))
 	maxText := strings.TrimSpace(os.Getenv("HAMI_SFU_ICE_PORT_MAX"))
 	if ipText == "" && minText == "" && maxText == "" {
+		if privateNetwork {
+			return serveICEConfig{}, errors.New("HAMI_SFU_ICE_PRIVATE_NETWORK needs HAMI_SFU_ICE_PUBLIC_IP, HAMI_SFU_ICE_PORT_MIN, and HAMI_SFU_ICE_PORT_MAX")
+		}
 		if requirePublicICE {
 			return serveICEConfig{}, errors.New("public ICE is required: set HAMI_SFU_ICE_PUBLIC_IP, HAMI_SFU_ICE_PORT_MIN, and HAMI_SFU_ICE_PORT_MAX; loopback-only ICE cannot serve remote clients")
 		}
@@ -759,11 +929,69 @@ func loadServeICEConfigForListenAddress(listenAddr string) (serveICEConfig, erro
 	if err != nil || maxPort < minPort {
 		return serveICEConfig{}, errors.New("HAMI_SFU_ICE_PORT_MAX must be >= HAMI_SFU_ICE_PORT_MIN and <= 65535")
 	}
-	config := serveICEConfig{advertisedIP: ip, portMin: uint16(minPort), portMax: uint16(maxPort)}
+	config := serveICEConfig{
+		advertisedIP: ip, portMin: uint16(minPort), portMax: uint16(maxPort), privateNetwork: privateNetwork,
+	}
 	if err := validateServeICEConfig(config); err != nil {
 		return serveICEConfig{}, err
 	}
 	return config, nil
+}
+
+// privateNetworkICEEnv opts in to a private advertised media address.
+const privateNetworkICEEnv = "HAMI_SFU_ICE_PRIVATE_NETWORK"
+
+func serveBoolEnv(name string) (bool, error) {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return false, nil
+	}
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("%s must be a boolean: %w", name, err)
+	}
+	return parsed, nil
+}
+
+// privateICEInterfaceFilter chooses the interface addresses that media sockets
+// may use in private network mode. If this host owns the advertised address,
+// only that address is used. Otherwise (a container or router maps it) every
+// private address is, but never a public one.
+func privateICEInterfaceFilter(advertised net.IP, interfaces []net.Addr) (func(net.IP) bool, error) {
+	mappable := false
+	for _, address := range interfaces {
+		network, ok := address.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		if network.IP.Equal(advertised) {
+			return func(ip net.IP) bool { return ip.Equal(advertised) }, nil
+		}
+		if network.IP.IsPrivate() && (network.IP.To4() == nil) == (advertised.To4() == nil) {
+			mappable = true
+		}
+	}
+	for _, address := range interfaces {
+		if network, ok := address.(*net.IPNet); ok && isIPv4SubnetEdge(advertised, network) {
+			return nil, fmt.Errorf("private media address %s is the network or broadcast address of a local subnet", advertised)
+		}
+	}
+	if !mappable {
+		return nil, fmt.Errorf("no local interface can carry media for private address %s", advertised)
+	}
+	return net.IP.IsPrivate, nil
+}
+
+// isIPv4SubnetEdge reports whether ip is the network or broadcast address of an
+// IPv4 subnet. Point-to-point subnets (/31 and /32) have neither.
+func isIPv4SubnetEdge(ip net.IP, network *net.IPNet) bool {
+	address, base := ip.To4(), network.IP.To4()
+	ones, size := network.Mask.Size()
+	if address == nil || base == nil || size != 8*net.IPv4len || ones > 30 || !network.Contains(ip) {
+		return false
+	}
+	host := binary.BigEndian.Uint32(address) & (1<<(32-ones) - 1)
+	return host == 0 || host == 1<<(32-ones)-1
 }
 
 func serveICEPeerNetworkType(advertisedIP net.IP) webrtc.NetworkType {
@@ -776,16 +1004,37 @@ func serveICEPeerNetworkType(advertisedIP net.IP) webrtc.NetworkType {
 	return webrtc.NetworkTypeUDP4
 }
 
+// serveMDNSMode decides whether peers look up the .local names that browsers
+// send in place of their local addresses. For each peer the resolver opens three
+// wildcard UDP sockets (port 5353 and two random ports) and runs five
+// goroutines. A client on the server's own network needs the lookup when its
+// router does not lead the public address back inside, or when the server's
+// firewall lets media in only after the server has sent some. Neither applies
+// to a host that owns its public address: every client can reach that directly.
+func serveMDNSMode(config serveICEConfig, interfaces []net.Addr) ice.MulticastDNSMode {
+	if !config.privateNetwork {
+		for _, address := range interfaces {
+			if network, ok := address.(*net.IPNet); ok && network.IP.Equal(config.advertisedIP) {
+				return ice.MulticastDNSModeDisabled
+			}
+		}
+	}
+	return ice.MulticastDNSModeQueryOnly
+}
+
 func serveICEPeerSettings(config serveICEConfig) (webrtc.SettingEngine, ice.UDPMux, error) {
 	if config.advertisedIP == nil {
 		return loopbackSettings(false, 0)
 	}
 	networkType := serveICEPeerNetworkType(config.advertisedIP)
+	interfaces, err := net.InterfaceAddrs()
+	if err != nil {
+		return webrtc.SettingEngine{}, nil, fmt.Errorf("list interfaces for media address: %w", err)
+	}
 	settings := webrtc.SettingEngine{}
-	// Browser peers may signal privacy-preserving mDNS host candidates.
-	// QueryOnly resolves remote mDNS candidates while keeping this server's
-	// own host candidates as IP addresses.
-	settings.SetICEMulticastDNSMode(ice.MulticastDNSModeQueryOnly)
+	settings.SetICEMulticastDNSMode(serveMDNSMode(config, interfaces))
+	// UDP only: with TCP enabled, a client's TCP candidate would make Pion add
+	// this host's interface addresses to the answer without the rewrite below.
 	settings.SetNetworkTypes([]webrtc.NetworkType{networkType})
 	if err := settings.SetEphemeralUDPPortRange(config.portMin, config.portMax); err != nil {
 		return webrtc.SettingEngine{}, nil, fmt.Errorf("set public ICE UDP port range: %w", err)
@@ -798,7 +1047,24 @@ func serveICEPeerSettings(config serveICEConfig) (webrtc.SettingEngine, ice.UDPM
 	}); err != nil {
 		return webrtc.SettingEngine{}, nil, fmt.Errorf("set public ICE address rewrite: %w", err)
 	}
+	if config.privateNetwork {
+		filter, err := privateICEInterfaceFilter(config.advertisedIP, interfaces)
+		if err != nil {
+			return webrtc.SettingEngine{}, nil, err
+		}
+		settings.SetIPFilter(filter)
+	}
 	return settings, nil, nil
+}
+
+// setServeAPIs prepares server for connections with settings. New rooms copy it.
+func (server *m7hRemoteSFUServer) setServeAPIs(settings webrtc.SettingEngine) (err error) {
+	server.joinFromHistory = true
+	if server.apis[0], err = newServeSFUAPI(settings); err != nil {
+		return err
+	}
+	server.viewerAPI, err = newServeAPI(settings, false)
+	return err
 }
 
 // runServeMode starts the browser-facing SFU on listenAddr.
@@ -835,6 +1101,7 @@ func runServeMode(
 		maxRoomPublishers:           maxRoomPublishers,
 		maxRoomSubscribers:          maxRoomSubscribers,
 		allowManagedRuntimeControls: managedRuntimeControls,
+		redundantNACKRepair:         true,
 	}
 
 	iceConfig, err := loadServeICEConfigForListenAddress(listenAddr)
@@ -845,9 +1112,17 @@ func runServeMode(
 	if settingsErr != nil {
 		return fmt.Errorf("configure serve ICE: %w", settingsErr)
 	}
+	if iceConfig.privateNetwork {
+		fmt.Fprintf(os.Stderr, "serve: private network mode: clients receive media address %s; restrict access to this network yourself\n", iceConfig.advertisedIP)
+	}
+	if warning := iceConfig.portRangeWarning(limits); warning != "" {
+		fmt.Fprintf(os.Stderr, "serve: warning: %s\n", warning)
+	}
 	server.settingsByShard[0] = settings
 	server.muxByShard[0] = mux
-	server.apis[0] = webrtc.NewAPI(webrtc.WithSettingEngine(settings))
+	if err := server.setServeAPIs(settings); err != nil {
+		return fmt.Errorf("build serve WebRTC API: %w", err)
+	}
 	if mux != nil {
 		server.muxes = append(server.muxes, mux)
 	}
@@ -882,29 +1157,52 @@ func runServeMode(
 		return errors.New("managed runtime controls require a loopback listener")
 	}
 
-	httpMux := newBrowserServeMux(server, state, authVerifier, isLoopbackListener(listener.Addr()))
+	httpMux := newBrowserServeMux(server, state, authVerifier, serveMintsBrowserTokens(listener.Addr(), iceConfig))
 
 	// Add CORS middleware
 	handler := corsMiddleware(httpMux)
 
-	httpServer := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	httpServer := newServeHTTPServer(handler)
 
-	// Graceful shutdown on SIGINT/SIGTERM.
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigCh
-		fmt.Fprintf(os.Stderr, "serve: shutting down...\n")
-		_ = shutdownServeHTTP(httpServer, server, 5*time.Second)
-	}()
+	// The first SIGINT or SIGTERM drains. Restoring the default action then
+	// lets a second one end a drain that takes too long.
+	ctx, restoreSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer restoreSignals()
+	context.AfterFunc(ctx, restoreSignals)
 
 	fmt.Fprintf(os.Stderr, "serve: listening on %s, defaultRoom=%s maxRooms=%d auth=on\n",
 		listener.Addr().String(), authVerifier.room, maxRooms)
-	if err := httpServer.Serve(listener); err != nil && err != http.ErrServerClosed {
+	return serveUntilStopped(ctx, httpServer, server, listener, serveShutdownTimeout)
+}
+
+// newServeHTTPServer bounds how long a client may take to send a request or
+// keep an unused connection. It sets no WriteTimeout, which would end event
+// streams. ReadTimeout does not: net/http drops it once a request is read.
+func newServeHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       serveRequestTimeout,
+		IdleTimeout:       serveIdleTimeout,
+	}
+}
+
+// serveUntilStopped serves until ctx ends, then waits for the drain. Serve
+// returns as soon as Shutdown begins, and returning then would end the process
+// before requests in progress are answered.
+func serveUntilStopped(ctx context.Context, httpServer *http.Server, server *m7hRemoteSFUServer, listener net.Listener, timeout time.Duration) error {
+	drained := make(chan error, 1)
+	cancelStop := context.AfterFunc(ctx, func() {
+		fmt.Fprintf(os.Stderr, "serve: shutting down...\n")
+		drained <- shutdownServeHTTP(httpServer, server, timeout)
+	})
+	defer cancelStop()
+	if err := httpServer.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	if err := <-drained; err != nil {
+		fmt.Fprintf(os.Stderr, "serve: shutdown was not clean: %v\n", err)
+		_ = httpServer.Close()
 	}
 	return nil
 }
@@ -924,6 +1222,7 @@ func shutdownServeHTTP(httpServer *http.Server, server *m7hRemoteSFUServer, time
 // newBrowserServeMux extends the one shared SFU route table with browser-only
 // endpoints and overrides authentication/signaling where the browser contract differs.
 func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerifier *sfuAuthVerifier, allowLoopbackBrowserTokens bool) *http.ServeMux {
+	server.rootServer().demandChanged = state.noteDemand
 	handlers := map[string]http.Handler{
 		"/": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/" {
@@ -969,7 +1268,7 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 					token := r.URL.Query().Get("token")
 					runtime, _, release, err := server.acquireRoomForBrowserToken(token, sfuTokenRoleSubscribe, "", room)
 					if err != nil {
-						writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired token"))
+						writeRoomScopeError(w, err)
 						return
 					}
 					defer release()
@@ -987,7 +1286,7 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 					token := r.URL.Query().Get("token")
 					runtime, _, release, err := server.acquireRoomForBrowserToken(token, sfuTokenRoleSubscribe, "", room)
 					if err != nil {
-						writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired token"))
+						writeRoomScopeError(w, err)
 						return
 					}
 					claims, claimsErr := verifyBrowserSFUToken(runtime.auth, token, sfuTokenRoleSubscribe, "")
@@ -996,7 +1295,11 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 						writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired token"))
 						return
 					}
-					serveSSE(w, r, state, room, claims.Subject, claims.Roles)
+					var publisher *sfuRouter
+					if r.URL.Query().Get("demand") == "1" && slices.Contains(claims.Roles, sfuTokenRolePublish) {
+						publisher = runtime.router
+					}
+					serveSSE(w, r, state, room, claims.Subject, claims.Roles, publisher)
 				case action == "peer-signal" && r.Method == http.MethodPost:
 					serveHandlePeerSignal(w, r, server, state, room)
 				case action == "chat" && r.Method == http.MethodPost:
@@ -1050,7 +1353,7 @@ func (server *m7hRemoteSFUServer) handleManagedSubscriberControl() http.HandlerF
 			request.RoomID = r.URL.Query().Get("room_id")
 			request.SubscriberID = r.URL.Query().Get("subscriber_id")
 		case http.MethodPost:
-			if err := decodeM7HJSON(w, r, &request); err != nil {
+			if err := decodeServeJSON(w, r, &request); err != nil {
 				writeM7HJSONError(w, http.StatusBadRequest, err)
 				return
 			}
@@ -1113,6 +1416,24 @@ func isLoopbackListener(addr net.Addr) bool {
 	return ok && tcpAddr.IP.IsLoopback()
 }
 
+// serveMintsBrowserTokens reports whether this is a same-machine test server.
+// A loopback listener alone does not show that: a public deployment listens on
+// loopback too, behind a reverse proxy, and a proxy that rewrites Host makes
+// its remote clients look local.
+func serveMintsBrowserTokens(addr net.Addr, iceConfig serveICEConfig) bool {
+	return isLoopbackListener(addr) && iceConfig.advertisedIP == nil && len(trustedProxyPrefixes()) == 0
+}
+
+// isForwardedRequest reports whether a proxy says that it relayed the request.
+func isForwardedRequest(r *http.Request) bool {
+	for _, name := range []string{"Forwarded", "Via", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-Ip", "Cf-Connecting-Ip"} {
+		if len(r.Header.Values(name)) != 0 { // even an empty line shows a proxy
+			return true
+		}
+	}
+	return false
+}
+
 func browserTokenMintHandler(verifier *sfuAuthVerifier, allowLoopback bool) http.HandlerFunc {
 	return browserTokenMintHandlerForServer(nil, verifier, allowLoopback)
 }
@@ -1123,7 +1444,7 @@ func browserTokenMintHandlerForServer(server *m7hRemoteSFUServer, verifier *sfuA
 			writeM7HJSONError(w, http.StatusMethodNotAllowed, fmt.Errorf("POST required"))
 			return
 		}
-		if !allowLoopback || !isLoopbackRemoteAddr(r.RemoteAddr) || !isLoopbackSameOriginRequest(r) {
+		if !allowLoopback || isForwardedRequest(r) || !isLoopbackRemoteAddr(r.RemoteAddr) || !isLoopbackSameOriginRequest(r) {
 			writeM7HJSONError(w, http.StatusForbidden, fmt.Errorf("browser tokens can only be minted from this loopback server"))
 			return
 		}
@@ -1137,7 +1458,7 @@ func browserTokenMintHandlerForServer(server *m7hRemoteSFUServer, verifier *sfuA
 			Role    string `json:"role"`
 			Subject string `json:"subject"`
 		}
-		if err := decodeM7HJSON(w, r, &request); err != nil {
+		if err := decodeServeJSON(w, r, &request); err != nil {
 			writeM7HJSONError(w, http.StatusBadRequest, err)
 			return
 		}
@@ -1235,6 +1556,17 @@ func browserMetricsHandler(server *m7hRemoteSFUServer) http.Handler {
 	})
 }
 
+// decodeServeJSON decodes the body of a client that has not been authenticated
+// yet, so its limit is far below the private M7-H transport's.
+func decodeServeJSON(w http.ResponseWriter, r *http.Request, target any) error {
+	err := decodeLimitedJSON(w, r, target, maxServeRequestBytes)
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return fmt.Errorf("request body exceeds %d bytes", tooLarge.Limit)
+	}
+	return err
+}
+
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -1299,12 +1631,17 @@ func serveHandlePublisher(server *m7hRemoteSFUServer, state *serveState) http.Ha
 			DisplayName string   `json:"display_name"`
 			SessionID   string   `json:"session_id,omitempty"`
 		}
-		if err := decodeM7HJSON(w, r, &request); err != nil {
+		if err := decodeServeJSON(w, r, &request); err != nil {
 			writeM7HJSONError(w, http.StatusBadRequest, err)
 			return
 		}
-		if request.PublisherID == "" || request.Offer == "" {
+		// A blank identity would skip the comparison with the token's subject.
+		if strings.TrimSpace(request.PublisherID) == "" || request.Offer == "" {
 			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("publisher_id and offer are required"))
+			return
+		}
+		if len(request.DisplayName) > maxDisplayNameBytes {
+			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("display_name exceeds %d bytes", maxDisplayNameBytes))
 			return
 		}
 		if err := validateSDPSize(request.Offer); err != nil {
@@ -1388,7 +1725,7 @@ func serveHandlePublisher(server *m7hRemoteSFUServer, state *serveState) http.Ha
 		answer, err := answerM7HRemoteOffer(r.Context(), peer, request.Offer)
 		if err != nil {
 			server.discardFailedPublisher(request.PublisherID)
-			writeM7HJSONError(w, http.StatusBadRequest, err)
+			writeM7HJSONError(w, answerErrorStatus(err), err)
 			return
 		}
 		// Add member to presence list.
@@ -1429,11 +1766,11 @@ func serveHandlePublisherLeave(server *m7hRemoteSFUServer, state *serveState) ht
 			Token       string `json:"token"`
 			SessionID   string `json:"session_id,omitempty"`
 		}
-		if err := decodeM7HJSON(w, r, &request); err != nil {
+		if err := decodeServeJSON(w, r, &request); err != nil {
 			writeM7HJSONError(w, http.StatusBadRequest, err)
 			return
 		}
-		if request.PublisherID == "" {
+		if strings.TrimSpace(request.PublisherID) == "" {
 			writeM7HJSONError(w, http.StatusBadRequest, fmt.Errorf("publisher_id is required"))
 			return
 		}
@@ -1482,6 +1819,9 @@ func serveHandlePublisherLeave(server *m7hRemoteSFUServer, state *serveState) ht
 			server.admission.releasePublisher()
 		}
 		state.removeMember(roomID, request.PublisherID)
+		state.mu.Lock()
+		delete(state.sessions, serveMemberKey{room: roomID, id: request.PublisherID})
+		state.mu.Unlock()
 		writeM7HJSON(w, http.StatusOK, map[string]string{"left": request.PublisherID})
 	}
 }
@@ -1495,7 +1835,7 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			return
 		}
 		var request m7hRemoteViewerRequest
-		if err := decodeM7HJSON(w, r, &request); err != nil {
+		if err := decodeServeJSON(w, r, &request); err != nil {
 			writeM7HJSONError(w, http.StatusBadRequest, err)
 			return
 		}
@@ -1525,11 +1865,38 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 		defer server.stateOps.RUnlock()
 		unlockEndpoint := server.lockEndpoint("viewer", subscriberID)
 		defer unlockEndpoint()
+		server.mu.RLock()
+		existing, viewerExists := server.viewers[subscriberID]
+		full := !viewerExists && server.subscriberLimitReached()
+		server.mu.RUnlock()
+		if viewerExists && existing.viewerID != request.ViewerID {
+			writeM7HJSONError(w, http.StatusForbidden, fmt.Errorf("viewer does not own subscriber %q", subscriberID))
+			return
+		}
+		// Refuse at once when full. The slot itself is reserved below.
+		if full || (!viewerExists && server.admission.subscribersFull()) {
+			writeM7HJSONError(w, http.StatusServiceUnavailable, fmt.Errorf("subscriber limit reached"))
+			return
+		}
+		// Wait before taking a slot or replacing a connection, so that a request
+		// for a track that never appears costs nothing.
+		selectedKeys := make([]sfuTrackKey, 0, len(requestKeys))
+		var renditionDecision *hamicore.VideoRenditionSelection
+		waitCtx, stopWaiting := server.trackWaitContext(r.Context())
+		defer stopWaiting()
+		for _, key := range requestKeys {
+			selectedKey, decision, waitErr := server.router.waitForPreferredRendition(waitCtx, key)
+			if waitErr != nil {
+				writeM7HJSONError(w, http.StatusNotFound, fmt.Errorf("track %s of publisher %s is not available", key.TrackID, key.PublisherID))
+				return
+			}
+			selectedKeys = append(selectedKeys, selectedKey)
+			if decision != nil {
+				renditionDecision = decision
+			}
+		}
 		// Replace-fencing for viewers, same human rule as publishers:
 		// a reconnecting viewer evicts its stale subscription.
-		server.mu.RLock()
-		_, viewerExists := server.viewers[subscriberID]
-		server.mu.RUnlock()
 		if viewerExists {
 			server.mu.Lock()
 			if _, exists := server.viewers[subscriberID]; exists {
@@ -1565,19 +1932,6 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			server.mu.Unlock()
 			server.admission.releaseSubscriber()
 		}()
-		selectedKeys := make([]sfuTrackKey, 0, len(requestKeys))
-		var renditionDecision *hamicore.VideoRenditionSelection
-		for _, key := range requestKeys {
-			selectedKey, decision, waitErr := server.router.waitForPreferredRendition(r.Context(), key)
-			if waitErr != nil {
-				writeM7HJSONError(w, http.StatusRequestTimeout, waitErr)
-				return
-			}
-			selectedKeys = append(selectedKeys, selectedKey)
-			if decision != nil {
-				renditionDecision = decision
-			}
-		}
 		request.Key = preferredViewerResponseTrackKey(server.router, selectedKeys)
 		server.mu.RLock()
 		publisher, exists := server.publishers[selectedKeys[0].PublisherID]
@@ -1595,7 +1949,10 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 				return
 			}
 		}
-		routerPeerAPI := server.apis[publisher.shard]
+		routerPeerAPI := server.viewerAPI
+		if routerPeerAPI == nil {
+			routerPeerAPI = server.apis[publisher.shard]
+		}
 		serverPeer, err := routerPeerAPI.NewPeerConnection(webrtc.Configuration{})
 		if err != nil {
 			writeM7HJSONError(w, http.StatusInternalServerError, err)
@@ -1641,7 +1998,7 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 		answer, err := answerM7HRemoteOffer(r.Context(), serverPeer, request.Offer)
 		if err != nil {
 			cleanupSubscriptions()
-			writeM7HJSONError(w, http.StatusBadRequest, err)
+			writeM7HJSONError(w, answerErrorStatus(err), err)
 			return
 		}
 		server.mu.Lock()
@@ -1670,6 +2027,20 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			Layer:             responseRenditionLayer(request.Key.Layer),
 			RenditionDecision: renditionDecision,
 		})
+	}
+}
+
+// trackWaitContext bounds how long a viewer waits for a track. It also ends
+// when the room closes, because a waiting request holds the room open.
+func (server *m7hRemoteSFUServer) trackWaitContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(parent, serveTrackWaitTimeout)
+	if server.closing == nil {
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(server.closing, cancel)
+	return ctx, func() {
+		stop() // otherwise the room keeps every finished request
+		cancel()
 	}
 }
 
@@ -1706,6 +2077,9 @@ func (r *sfuRouter) requestViewerRenditionRecovery(subscriberID string, keys []s
 	r.mu.RUnlock()
 
 	for _, subscription := range subscriptions {
+		if subscription.isStarting() {
+			continue // startFromHistory gets it a keyframe
+		}
 		subscription.markNeedsKeyframe()
 		r.requestRecoveryKeyframe(subscription)
 	}
@@ -1727,7 +2101,7 @@ func serveHandleViewerLeave(server *m7hRemoteSFUServer) http.HandlerFunc {
 			return
 		}
 		var request serveViewerLeaveRequest
-		if err := decodeM7HJSON(w, r, &request); err != nil {
+		if err := decodeServeJSON(w, r, &request); err != nil {
 			writeM7HJSONError(w, http.StatusBadRequest, err)
 			return
 		}
@@ -1783,10 +2157,10 @@ func serveHandleViewerLeave(server *m7hRemoteSFUServer) http.HandlerFunc {
 	}
 }
 
-// serveSSE streams Server-Sent Events for a room.
-func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room, subject string, roles []string) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+// serveSSE streams Server-Sent Events for a room. With demandRouter it also
+// tells the subject, a publisher, which of its video layers no viewer needs.
+func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room, subject string, roles []string, demandRouter *sfuRouter) {
+	if _, ok := w.(http.Flusher); !ok {
 		writeM7HJSONError(w, http.StatusInternalServerError, fmt.Errorf("streaming unsupported"))
 		return
 	}
@@ -1796,23 +2170,69 @@ func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room, s
 		return
 	}
 	defer broker.unsubscribe(ch)
-	state.addPeerPresence(room, subject, ch, roles)
+	if !state.addPeerPresence(room, subject, ch, roles) {
+		writeM7HJSONError(w, http.StatusTooManyRequests, fmt.Errorf("too many event streams for this identity"))
+		return
+	}
 	defer state.removePeerPresence(room, subject, ch)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
-	flusher.Flush()
 
+	// A client that stops reading must not hold its stream open forever.
+	controller := http.NewResponseController(w)
+	send := func(text string) bool {
+		_ = controller.SetWriteDeadline(time.Now().Add(state.eventWriteTimeout))
+		if _, err := io.WriteString(w, text); err != nil {
+			return false
+		}
+		return controller.Flush() == nil
+	}
 	// Replay is captured atomically with the live subscription above.
+	var history strings.Builder
 	for _, msg := range replay {
 		data, _ := json.Marshal(msg)
-		fmt.Fprintf(w, "event: chat\ndata: %s\n\n", data)
+		fmt.Fprintf(&history, "event: chat\ndata: %s\n\n", data)
 	}
-	flusher.Flush()
+	if !send(history.String()) {
+		return
+	}
 
+	keepAlive := time.NewTicker(state.eventKeepAlive)
+	defer keepAlive.Stop()
+	var demand *demandFeed
+	var demandWake <-chan struct{}
+	var demandCheck <-chan time.Time
+	if demandRouter != nil {
+		feed, stop := state.addDemandFeed(room, subject, demandRouter)
+		defer stop()
+		ticker := time.NewTicker(state.demandCheck)
+		defer ticker.Stop()
+		demand, demandWake, demandCheck = feed, feed.wake, ticker.C
+	}
+	sendDemand := func() bool {
+		event := demand.next(subject, state.demandLease, time.Now())
+		if event == nil {
+			return true
+		}
+		data, _ := json.Marshal(event)
+		return send(fmt.Sprintf("event: publisher-demand\ndata: %s\n\n", data))
+	}
 	for {
 		select {
+		case <-demandWake:
+			if !sendDemand() {
+				return
+			}
+		case <-demandCheck:
+			if !sendDemand() {
+				return
+			}
+		case <-keepAlive.C:
+			if !send(": keep-alive\n\n") {
+				return
+			}
 		case ev, ok := <-ch:
 			if !ok {
 				return
@@ -1821,8 +2241,9 @@ func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room, s
 				continue
 			}
 			data, _ := json.Marshal(ev.Data)
-			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, data)
-			flusher.Flush()
+			if !send(fmt.Sprintf("event: %s\ndata: %s\n\n", ev.Type, data)) {
+				return
+			}
 		case <-r.Context().Done():
 			return
 		}
@@ -1841,7 +2262,7 @@ func serveHandleChat(w http.ResponseWriter, r *http.Request, server *m7hRemoteSF
 		Text  string `json:"text"`
 		From  string `json:"from"`
 	}
-	if err := decodeM7HJSON(w, r, &request); err != nil {
+	if err := decodeServeJSON(w, r, &request); err != nil {
 		writeM7HJSONError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -1892,7 +2313,7 @@ func serveHandleChat(w http.ResponseWriter, r *http.Request, server *m7hRemoteSF
 	}
 
 	from := request.From
-	if from == "" && server.auth != nil {
+	if server.auth != nil {
 		expectedRoom := server.auth.room
 		if server.rootServer().rooms != nil {
 			expectedRoom = ""
@@ -1902,7 +2323,13 @@ func serveHandleChat(w http.ResponseWriter, r *http.Request, server *m7hRemoteSF
 			writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired token"))
 			return
 		}
-		from = claims.Subject
+		if !state.chatAccounts.allow(room+"\x00"+claims.Subject, time.Now()) {
+			writeM7HJSONError(w, http.StatusTooManyRequests, fmt.Errorf("rate limit exceeded"))
+			return
+		}
+		if from == "" {
+			from = claims.Subject
+		}
 	}
 	if from == "" {
 		from = "anonymous"

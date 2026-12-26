@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"strings"
 	"testing"
 )
@@ -196,5 +198,34 @@ func TestBrowserServeStaticAssetsAreIndependentOfWorkingDirectory(t *testing.T) 
 				t.Fatalf("GET %s body does not contain %q", tt.path, tt.want)
 			}
 		})
+	}
+}
+
+// The server's program contains the example pages and the browser SDK, and it
+// answers requests for them without a token. Nothing else in those folders, such
+// as an application's settings, database or packages, may get into it.
+func TestServerProgramContainsOnlyPagesAndSDK(t *testing.T) {
+	kinds := map[string]bool{".html": true, ".js": true, ".mjs": true, ".cjs": true, ".mts": true, ".ts": true, ".md": true}
+	files := 0
+	err := fs.WalkDir(browserAssets, ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		files++
+		if folder := path.Dir(name); (folder != "examples" && folder != "sdk/web") || !kinds[path.Ext(name)] {
+			t.Errorf("the program contains %s", name)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"examples/streamer.html", "examples/viewer.html", "sdk/web/hami.js", "sdk/web/index.mjs"} {
+		if _, err := fs.Stat(browserAssets, name); err != nil {
+			t.Errorf("a page or SDK file is missing: %v", err)
+		}
+	}
+	if files < 10 {
+		t.Errorf("only %d files", files)
 	}
 }

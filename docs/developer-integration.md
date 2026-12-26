@@ -158,8 +158,9 @@ camera/microphone tracks.
 ## 5. Render a scrolling live feed
 
 The SDK returns a room member list with the tracks registered by each live
-publisher. Select the video's track ID dynamically; track IDs are assigned by
-WebRTC and must not be hard-coded.
+publisher. Select the track IDs dynamically; they are assigned by WebRTC and
+must not be hard-coded. Camera and microphone are separate tracks: subscribe to
+both, or there is no sound.
 
 ```ts
 const viewerToken = await fetch('/api/live/viewer-token', { method: 'POST' })
@@ -175,8 +176,7 @@ async function watchPublisher(publisherID: string, video: HTMLVideoElement) {
 
   const { members } = await directory.getMembers();
   const member = members.find(item => item.id === publisherID);
-  const track = member?.tracks.find(item => item.kind === 'video');
-  if (!track) throw new Error('live video track not found');
+  if (!member?.tracks.length) throw new Error('the publisher is not live yet');
 
   const client = new HamiClient({
     serverUrl: 'https://media.example.com',
@@ -187,10 +187,14 @@ async function watchPublisher(publisherID: string, video: HTMLVideoElement) {
     onTrack: (remoteTrack, streams) => {
       video.srcObject = streams[0] ?? new MediaStream([remoteTrack]);
       video.play().catch(() => showPlayButton());
-    }
+    },
+    // For example CONNECTION_FAILED, when a firewall blocks the server's UDP ports.
+    onError: error => showMessage(error.code, error.message)
   });
 
-  await client.subscribe(member.id, track.id);
+  await client.subscribeTracks(member.tracks.map(track => (
+    { publisherID: member.id, trackID: track.id, kind: track.kind }
+  )));
   return () => client.leave();
 }
 ```

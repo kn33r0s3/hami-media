@@ -1,169 +1,168 @@
-# Single-host Hami Live deployment
+# Hami Live on one server
 
-This guide wires the customer app, Hami SFU and Hami TURN process onto one
-UDP-capable Linux host. The app/API is the public HTTPS origin; Hami SFU HTTP
-signaling and administration remain loopback-only. WebRTC media goes directly
-over the configured UDP paths.
+This guide puts Hami Live, the media server and the TURN relay on one Linux server, behind HTTPS.
 
-**Deployment scope:** this is a single-host pilot deployment. Hami Live's
-current app database is a single-process JSON store, not a multi-instance
-transactional database. The included serve-mode defaults admit at most 500
-viewers across the process. Neither a healthy HTTP endpoint nor this guide
-proves public media or a 5,000-viewer capacity target.
+**What is proven:** the parts work together on one computer, and the settings below are checked by
+`python3 deploy/test_deployment_contract.py`. The database steps (create, back up, switch
+the version, go back, restore) were rehearsed on a Mac. Nobody has run this guide on a real server yet. Do step 8 with
+two devices on different networks before you invite people.
 
-## 1. Host prerequisites
+**Limits:** one server and one database file. The media server admits 500 viewers and 100 publishers in all
+rooms together. These numbers are settings, not measured capacity.
 
-Use a Linux host with:
-- a globally routable IPv4 or IPv6 address, not CGNAT;
-- Node.js 22 or newer and npm;
-- Go 1.26 or newer for building Hami Media (or a binary built for this host);
-- DNS names for the app (for example `live.example.com`) and TURN (for example `turn.example.com`);
-- permission to open/forward the UDP ranges below.
+## 1. What you need
 
-Do not use a serverless or HTTP-only hosting service for the SFU/TURN processes.
+- A Linux server with a public IP address of its own (no carrier-grade NAT) and full control over UDP ports.
+- Two DNS names that point to it, here `live.example.com` and `turn.example.com`.
+- Node.js 22.13 or newer with npm, [Caddy](https://caddyserver.com), and Go 1.26 or newer to build. Use the
+  latest patch version of Go: older ones have known weaknesses in the standard library.
 
-## 2. Build and install Hami Media and the app
+Platforms that offer only HTTP cannot run the media server.
 
-```sh
-sudo git clone https://github.com/kn33r0s3/hami-media.git /opt/hami-media
-cd /opt/hami-media
-sudo git switch main
-sudo go build -trimpath -o hami-media .
-sudo install -m 0755 hami-media /usr/local/bin/hami-media
-```
-
-Create the unprivileged service identity and state/secret directories:
+## 2. Users and keys
 
 ```sh
 sudo useradd --system --home /nonexistent --shell /usr/sbin/nologin hami-media
 sudo install -d -o root -g hami-media -m 0750 /etc/hami-media
-sudo install -d -o hami-media -g hami-media -m 0750 /var/lib/hami-live
+sudo install -d -o hami-media -g hami-media -m 0750 /var/lib/hami-live /var/lib/hami-live/backups
+sudo install -d /opt/hami-live/releases
+openssl rand -hex 32 | sudo install -o hami-media -g hami-media -m 0600 /dev/stdin /etc/hami-media/hmac.key
+openssl rand -hex 32 | sudo install -o hami-media -g hami-media -m 0600 /dev/stdin /etc/hami-media/turn-rest.secret
 ```
 
-Generate the two owner-only media secrets:
+## 3. Build a release
+
+Each version gets a folder of its own, and `/opt/hami-live/current` points to the one in use. The media
+server, the application server and the page always change together.
 
 ```sh
-openssl rand -hex 32 | sudo tee /etc/hami-media/hmac.key >/dev/null
-openssl rand -hex 32 | sudo tee /etc/hami-media/turn-rest.secret >/dev/null
-sudo chown hami-media:hami-media /etc/hami-media/hmac.key /etc/hami-media/turn-rest.secret
-sudo chmod 0600 /etc/hami-media/hmac.key /etc/hami-media/turn-rest.secret
-```
-
-Build the app's browser bundle from the same repository checkout:
-
-```sh
-cd /opt/hami-media/examples/android/hami-live
-sudo npm install
-sudo npm run check
+sudo git clone https://github.com/kn33r0s3/hami-media.git /opt/hami-live/releases/v1
+cd /opt/hami-live/releases/v1
+sudo git rev-parse HEAD   # write it down: this is the version you run
+sudo env "PATH=$PATH" go build -trimpath -o hami-media .
+cd examples/android/hami-live
+sudo npm ci
 sudo npm run build
+sudo npm run check
+sudo ln -sfn /opt/hami-live/releases/v1 /opt/hami-live/current
 ```
 
-The app backend serves its HTML, built HamiClient bundle, JSON-backed API and
-same-origin `/media` proxy from one origin. The Android app's API origin is
-selected by the operator at APK build time; customers never enter a server URL.
-
-## 3. Configure the SFU, TURN and app backend
-
-Copy both example env files and replace every placeholder:
+## 4. Settings
 
 ```sh
-sudo install -o root -g hami-media -m 0640 deploy/serve.env.example /etc/hami-media/serve.env
-sudo install -o root -g hami-media -m 0640 deploy/live.env.example /etc/hami-media/live.env
+cd /opt/hami-live/current/deploy
+sudo install -o root -g hami-media -m 0640 serve.env.example /etc/hami-media/serve.env
+sudo install -o root -g hami-media -m 0640 live.env.example /etc/hami-media/live.env
 sudoedit /etc/hami-media/serve.env
 sudoedit /etc/hami-media/live.env
 ```
 
-Set the same random `HAMI_ADMIN_KEY` in both files. Use the same HMAC key
-file and TURN REST shared-secret file in all services. Set
-`HAMI_SFU_ICE_PUBLIC_IP` and `HAMI_SFU_TURN_RELAY_IP` to the actual public
-address assigned/routed to this host. Set `HAMI_SFU_TURN_URL` to the public
-TURN DNS name. Do not use example domains or guessed IPs.
+Replace every placeholder:
 
-The SFU service enforces ten publishing seats per room
-(`-max-room-publishers=10`). Serve mode has a process-wide default of 100
-publishers and 500 subscribers shared across all rooms. These are admission
-ceilings, not measured safe capacity. This deployment does not admit 5,000
-viewers by default.
+- the same new `HAMI_ADMIN_KEY` in both files (`openssl rand -hex 32`);
+- `YOUR_PUBLIC_IP`: the address of this server;
+- the two DNS names.
 
-## 4. Install and start services
+All other shared values must stay the same in both files. `HAMI_SFU_TURN_SFU_ONLY=true` makes the relay pass
+traffic only to your media server: to its address, its media ports (`HAMI_SFU_ICE_PORT_MIN` to `_MAX`) and over
+UDP. Without it, every guest could use it to reach any public address.
+
+## 5. Create the database and start
 
 ```sh
-sudo install -m 0644 deploy/hami-media-serve.service /etc/systemd/system/
-sudo install -m 0644 deploy/hami-media-turn.service /etc/systemd/system/
-sudo install -m 0644 deploy/hami-live-api.service /etc/systemd/system/
+cd /opt/hami-live/current/deploy
+sudo -u hami-media env HAMI_LIVE_DATABASE_PATH=/var/lib/hami-live/live.sqlite node ../examples/android/hami-live/demo-server/server.mjs init
+sudo install -m 0644 hami-media-serve.service hami-media-turn.service hami-live-api.service hami-live-backup.service hami-live-backup.timer /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now hami-media-serve hami-media-turn hami-live-api
-sudo systemctl --no-pager --full status hami-media-serve hami-media-turn hami-live-api
+sudo systemctl enable --now hami-media-serve hami-media-turn hami-live-api hami-live-backup.timer
 ```
 
-The SFU HTTP listener is loopback-only on port 8080. TURN binds UDP 3478 and
-allocates relay ports 49152–59152. The app backend binds loopback port 18080.
-Its database is stored at `/var/lib/hami-live/demo-database.json`. The API and
-media services run under the same unprivileged account so owner-only HMAC
-files remain private.
+Hami Live does not start without its database, so that a wrong path or a missing disk cannot look like a new,
+empty service.
 
-## 5. Configure HTTPS
+## 6. HTTPS
 
-Replace `live.example.com` in `Caddyfile.example` with the app DNS name.
-Install it as the Caddy site configuration and reload Caddy. Caddy terminates
-HTTPS and proxies only to the Hami Live app backend on `127.0.0.1:18080`.
-Do not publish the SFU HTTP listener or `/admin` endpoints directly to the
-internet.
+Put your DNS name into `Caddyfile.example`, install it as Caddy's configuration, and reload Caddy. Only Hami
+Live is public. The media server's HTTP port and its `/admin` routes stay on this server: Hami Live passes on
+the few requests that viewers and hosts need, and checks each of them.
 
-The app env file uses the private upstream
-`HAMI_MEDIA_PUBLIC_URL=http://127.0.0.1:8080` and
-`HAMI_MEDIA_ADMIN_URL=http://127.0.0.1:8080`; the app backend proxies only
-the allowlisted HamiClient API routes.
+Media tokens are part of some addresses below `/media/`. If you turn on access logs, leave out the query.
 
-## 6. Firewall
+## 7. Firewall
 
-Allow:
-- TCP 80 and 443 to Caddy (ACME and HTTPS);
-- UDP 40000–49151 to the Hami SFU;
-- UDP 3478 to Hami TURN;
-- UDP 49152–59152 to TURN relay allocations.
+| Port | For |
+|---|---|
+| TCP 80, 443 | Caddy |
+| UDP 40000–49151 | live video (media server) |
+| UDP 3478 | TURN relay |
+| UDP 49152–59152 | relayed video |
 
-Open the complete configured UDP ranges in the host firewall, cloud security
-group and any upstream NAT. Caddy does not forward UDP. The SFU and TURN
-advertised addresses must route to this host.
+Open them in the server's firewall and in the provider's. Leave everything else closed.
 
-## 7. Verify and build a connected APK
+**Networks that block UDP** need a relay that looks like HTTPS. Set `HAMI_SFU_TURN_TLS_LISTEN=0.0.0.0:5349` with
+`HAMI_SFU_TURN_TLS_CERT_FILE` and `HAMI_SFU_TURN_TLS_KEY_FILE`, use
+`HAMI_SFU_TURN_URL=turns:turn.example.com:5349?transport=tcp` in both files, and open TCP 5349. Everybody else
+still connects directly over UDP. Hami's tests cover this relay on one computer only.
 
-Check the public app health endpoint:
+## 8. Check it
 
 ```sh
+curl -fsS https://live.example.com/api/ready
 curl -fsS https://live.example.com/api/health
 ```
 
-Before a connected APK build, health must report `ok`,
-`mediaConfigured=true`, `publicIceConfigured=true` and
-`turnConfigured=true`. The manual connected-APK workflow rejects missing
-configuration. Build it with the exact HTTPS app origin; never ship the generic
-unconfigured developer-shell artifact as a customer APK.
+The first must say `"ready":true`. In the second, `mediaConfigured`, `publicIceConfigured` and `turnConfigured`
+must be true. This does not prove that video arrives. So take two devices on different networks, for example a
+phone on mobile data and a computer at home: go live with one, watch with the other, and check picture, sound
+and chat in both directions.
 
-Configuration flags are not proof of media reachability. Test two devices on
-different networks, confirm a nominated ICE path, publish camera/microphone
-media, receive decoded audio/video, and force TURN relay-only mode to verify
-actual allocations and relayed RTP before calling the release connected.
+Let your monitoring ask `/api/ready`. It answers with an error status and names the part that fails.
 
-## 8. Data and capacity boundary
+Make yourself an administrator, after you have created an account in the app:
 
-The app database is a single-process JSON store under
-`/var/lib/hami-live`. Keep one app-server instance, back it up, and do not
-run multiple API replicas against this file. It currently lacks transactional
-multi-instance storage, email verification/recovery, MFA and distributed
-session revocation; it is not yet a horizontally scalable identity backend.
+```sh
+cd /opt/hami-live/current/examples/android/hami-live
+sudo -u hami-media env HAMI_LIVE_DATABASE_PATH=/var/lib/hami-live/live.sqlite node demo-server/server.mjs grant-admin YOUR_USER_NAME
+```
 
-Hami serve mode defaults to 500 concurrent subscribers process-wide. Raising
-that cap does not create capacity: measure real bitrate, egress, packet rates,
-CPU, memory, ICE stability and sustained multi-room behavior on the target
-hardware first. Use `/stats` privately and keep production evidence separate
-from local and loopback tests.
+## 9. Backups
 
-## Upgrade and rollback
+`hami-live-backup.timer` writes a complete copy to `/var/lib/hami-live/backups` every night and keeps 14. Copy
+them to another machine: they do not help if this server is lost. They contain personal data, so protect them
+like the database.
 
-Build a versioned binary outside the live path, validate it, then switch the
-symlink and restart the affected service. Preserve the previous binary and
-known-good env files until public media and TURN smoke tests pass. Never
-rotate HMAC/admin/TURN secrets without coordinating the API, SFU and TURN
-processes.
+To restore one:
+
+```sh
+sudo systemctl stop hami-live-api
+sudo rm -f /var/lib/hami-live/live.sqlite-wal /var/lib/hami-live/live.sqlite-shm
+sudo install -o hami-media -g hami-media -m 0600 /var/lib/hami-live/backups/live-DATE.sqlite /var/lib/hami-live/live.sqlite
+sudo systemctl start hami-live-api
+```
+
+## 10. A new version, and back again
+
+Build it in a new folder as in step 3, but do not change `current` yet. The running version does not notice.
+Then switch:
+
+```sh
+sudo systemctl start hami-live-backup
+sudo ln -sfn /opt/hami-live/releases/v2 /opt/hami-live/current
+sudo systemctl restart hami-media-serve hami-media-turn hami-live-api
+curl -fsS https://live.example.com/api/ready
+```
+
+Running broadcasts are interrupted for some seconds and come back by themselves.
+
+To go back, point `current` to the old folder and restart. If the new version has changed the database, the old
+one refuses to open it. Restore the copy `/var/lib/hami-live/live.sqlite.before-version-N` then, as in step 9;
+what happened after the switch is lost.
+
+Change the keys only in all files at the same time, and restart all services. Everybody who is connected then
+has to connect again.
+
+## 11. The Android app
+
+The app contains your server's address, so you build it yourself; see
+[the app's README](../examples/android/hami-live/README.md#android-app). The workflow
+`.github/workflows/hami-live-preview-apk.yml` does it on GitHub, after it has checked your server's health answer.

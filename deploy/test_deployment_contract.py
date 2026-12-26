@@ -37,7 +37,7 @@ def main() -> None:
         "HAMI_SFU_HMAC_KEY_FILE", "HAMI_ADMIN_KEY", "HAMI_SFU_ICE_PUBLIC_IP",
         "HAMI_SFU_ICE_PORT_MIN", "HAMI_SFU_ICE_PORT_MAX", "HAMI_SFU_TURN_URL",
         "HAMI_SFU_TURN_REST_SECRET_FILE", "HAMI_SFU_TURN_LISTEN",
-        "HAMI_SFU_TURN_RELAY_IP", "HAMI_SFU_TURN_REALM",
+        "HAMI_SFU_TURN_RELAY_IP", "HAMI_SFU_TURN_REALM", "HAMI_SFU_TURN_SFU_ONLY",
     )
     for key in shared:
         if not serve.get(key) or serve.get(key) != live.get(key):
@@ -50,8 +50,12 @@ def main() -> None:
         raise AssertionError("TURN must bind its public UDP listener")
     if live.get("HAMI_LIVE_HOST") != "127.0.0.1" or live.get("HAMI_LIVE_PORT") != "18080":
         raise AssertionError("Hami Live API must remain loopback-bound on 18080")
-    if live.get("HAMI_LIVE_DATABASE_PATH") != "/var/lib/hami-live/demo-database.json":
+    if live.get("HAMI_LIVE_DATABASE_PATH") != "/var/lib/hami-live/live.sqlite":
         raise AssertionError("Hami Live state must use its systemd StateDirectory")
+    if serve.get("HAMI_TRUSTED_PROXY_CIDRS") != "127.0.0.1":
+        raise AssertionError("the SFU must count joins per client, not per proxy")
+    if serve.get("HAMI_SFU_TURN_SFU_ONLY") != "true":
+        raise AssertionError("the public TURN server must not relay to arbitrary addresses")
     for key in ("HAMI_MEDIA_PUBLIC_URL", "HAMI_MEDIA_ADMIN_URL"):
         if live.get(key) != "http://127.0.0.1:8080":
             raise AssertionError(f"{key} must keep SFU HTTP/admin private")
@@ -67,9 +71,22 @@ def main() -> None:
     contains(turn, "-mode turn-server", "TURN unit")
     contains(turn, "EnvironmentFile=/etc/hami-media/serve.env", "TURN unit")
     contains(api, "EnvironmentFile=/etc/hami-media/live.env", "API unit")
-    contains(api, "Requires=hami-media-serve.service hami-media-turn.service", "API unit")
+    if "Requires=" in api or "BindsTo=" in api:
+        raise AssertionError("API unit: accounts and chat must keep working when the SFU restarts")
+    contains(api, "WorkingDirectory=/opt/hami-live/current/examples/android/hami-live", "API unit")
     contains(api, "StateDirectory=hami-live", "API unit")
     contains(api, "ReadWritePaths=/var/lib/hami-live", "API unit")
+    backup = (DEPLOY / "hami-live-backup.service").read_text(encoding="utf-8")
+    contains(backup, "HAMI_LIVE_DATABASE_PATH=" + live["HAMI_LIVE_DATABASE_PATH"], "backup unit")
+    contains(backup, "ReadWritePaths=/var/lib/hami-live", "backup unit")
+    # One switch changes the SFU, the relay, the API and the page together.
+    for name, unit in (("SFU unit", sfu), ("TURN unit", turn)):
+        contains(unit, "ExecStart=/opt/hami-live/current/hami-media ", name)
+    if live.get("HAMI_MEDIA_BINARY") != "/opt/hami-live/current/hami-media":
+        raise AssertionError("token signing must use the same release as the SFU")
+    guide = (DEPLOY / "README.md").read_text(encoding="utf-8")
+    for unit in sorted(DEPLOY.glob("hami-live-*")) + [DEPLOY / "hami-media-serve.service", DEPLOY / "hami-media-turn.service"]:
+        contains(guide, unit.name, "deployment guide")
     caddy_directives = [
         line.strip()
         for line in caddy.splitlines()

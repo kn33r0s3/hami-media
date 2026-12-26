@@ -18,6 +18,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"sync"
 	"time"
 )
@@ -245,6 +247,47 @@ const (
 	sfuAdaptiveMinimumSamples = 2
 	sfuRTCPMaxSenderReportAge = 30 * time.Second
 	sfuRTCPMaxPlausibleRTT    = 10 * time.Second
+
+	// A link is overloaded if it loses overloadLossPercent of at least
+	// overloadPackets packets. Random loss of a few percent stays far below.
+	// Without a new verdict, a viewer keeps its layer after overloadHold.
+	// If a step down is decided already, decidedPackets are enough to hold back video.
+	overloadPackets     = 20
+	decidedPackets      = 8
+	overloadLossPercent = 40
+	overloadHold        = time.Second
+	// If packets get lost, the queue on the way is full. The keyframe of the lower layer
+	// would lose packets too, and Chromium may then show nothing for three seconds, even
+	// after repairs. It is asked for once the queue had queueRoomTime to empty. One that
+	// comes before, asked for earlier or by another viewer, is still taken: refusing it
+	// would cost a viewerKeyframeGap.
+	queueRoomTime = 150 * time.Millisecond
+	// A link is overloaded too if the browser lowers its bandwidth report to
+	// less than overloadBandwidthPercent of what the viewer's layer sends. It
+	// reports 85 % of what arrives.
+	overloadBandwidthPercent = 70
+	// Once the queue on the way is full, the browser sees no more delay and keeps
+	// or raises its report. The viewer leaves the layer if the average loss reaches
+	// queueLossPercent while the round trip is longer than usual by queueDelay.
+	// Random loss does not make the round trip longer. Only heavyLossPercent counts
+	// without that.
+	queueLossPercent = 8
+	heavyLossPercent = 25
+	queueDelay       = 100 * time.Millisecond
+	// The next layer gets its turn if the report leaves much room, or if nothing
+	// got worse for calmTime. A browser reports at most 150 % of what arrives, and
+	// after a short stall it can report far less than the link carries for 10
+	// seconds and more.
+	roomBandwidthPercent = 140
+	calmTime             = 5 * time.Second
+	// A step up fails if the viewer leaves the layer within raiseTrial. It waits
+	// raiseWaitMin before it tries the layer again, twice as long after each failure.
+	// It also fails if the round trip grows by raiseDelay: the queue on the way
+	// fills, and packets get lost soon.
+	raiseTrial                = 10 * time.Second
+	raiseDelay                = 200 * time.Millisecond
+	raiseWaitMin              = 20 * time.Second
+	raiseWaitMax              = time.Minute
 	ntpUnixEpochOffsetSeconds = uint64(2208988800)
 )
 
@@ -297,6 +340,28 @@ type adaptiveRenditionController struct {
 	desiredSamples int
 	lastFeedback   time.Time
 	forcedTarget   bool
+
+	// The report that noteLoss compares the next one with, and when a
+	// comparison last showed an overloaded link.
+	lossKnown              bool
+	lossHighest, lossTotal uint32
+	bandwidthKbps          int    // the last bandwidth report
+	choice                 string // the layer that follows from it, or ""
+	choiceAt               time.Time
+	slow                   bool // the reports fell far below what the layer sends, and still are
+	overloadedAt           time.Time
+	lossyAt                time.Time // the last heavy loss of at least decidedPackets
+	lossyHighest           uint32    // the highest sequence number then
+	heldSince              time.Time // when the overload first held back video, or zero
+	lossPercent            float64   // an average
+	minimumRTT, lastRTT    int       // in ms since the last step down, or 0
+	strainedAt             time.Time // the last heavy loss, lower report or switch
+
+	raisesSince time.Time // when the choice became a higher layer, or zero
+	raisedAt    time.Time // the last step up, until the next step down
+	failedRank  int       // the layer that failed last
+	raiseWait   time.Duration
+	raiseAfter  time.Time
 }
 
 func newAdaptiveRenditionController(initialRID string) *adaptiveRenditionController {
@@ -360,6 +425,14 @@ func (c *adaptiveRenditionController) observeLossReportWithRTT(
 	if rttKnown && rttMs >= 0 {
 		effectiveRTT = rttMs
 	}
+	if rttKnown {
+		c.mu.Lock()
+		c.lastRTT = max(1, rttMs)
+		if c.minimumRTT == 0 || c.lastRTT < c.minimumRTT {
+			c.minimumRTT = c.lastRTT
+		}
+		c.mu.Unlock()
+	}
 	estimate := c.estimator.update(c.estimator.estimate(), lossFraction, effectiveRTT)
 	return c.recordBandwidthEstimate(estimate, now, availableRIDs)
 }
@@ -380,6 +453,12 @@ func (c *adaptiveRenditionController) recordBandwidthEstimate(
 		c.clearDesiredLocked()
 	}
 	c.lastFeedback = now
+	if c.forcedTarget && slices.Contains(availableRIDs, c.desiredRID) {
+		return estimate, c.desiredRID, true // the viewer's layer sends nothing
+	}
+	if now.Sub(c.choiceAt) <= sfuAdaptiveFeedbackMaxAge && slices.Contains(availableRIDs, c.choice) {
+		targetRID = c.choice
+	}
 	if targetRID == c.currentRID {
 		c.clearDesiredLocked()
 		return estimate, "", true
@@ -432,8 +511,21 @@ func (c *adaptiveRenditionController) targetReady(targetRID string, now time.Tim
 		c.clearDesiredLocked()
 		return false
 	}
-	return c.desiredRID == targetRID &&
-		(c.forcedTarget || c.desiredSamples >= sfuAdaptiveMinimumSamples)
+	return c.readyLocked(targetRID, now)
+}
+
+// readyLocked reports whether a keyframe of targetRID may start the switch.
+func (c *adaptiveRenditionController) readyLocked(targetRID string, now time.Time) bool {
+	fromRank, fromOK := sfuRenditionRank(c.currentRID)
+	toRank, toOK := sfuRenditionRank(targetRID)
+	if c.desiredRID != targetRID || !fromOK || !toOK {
+		return false
+	}
+	if c.forcedTarget {
+		return true
+	}
+	return c.desiredSamples >= sfuAdaptiveMinimumSamples &&
+		(toRank <= fromRank || now.Sub(c.desiredSince) >= keyframeInterval)
 }
 
 func (c *adaptiveRenditionController) applyAtKeyframe(targetRID string, now time.Time) bool {
@@ -443,23 +535,175 @@ func (c *adaptiveRenditionController) applyAtKeyframe(targetRID string, now time
 		c.clearDesiredLocked()
 		return false
 	}
-	if c.desiredRID != targetRID {
+	if !c.readyLocked(targetRID, now) {
 		return false
 	}
-	if !c.forcedTarget && c.desiredSamples < sfuAdaptiveMinimumSamples {
-		return false
+	from, _ := sfuRenditionRank(c.currentRID)
+	if to, _ := sfuRenditionRank(targetRID); to > from {
+		c.raisedAt = now
+	} else {
+		if now.Sub(c.raisedAt) < raiseTrial {
+			c.failedRank = from
+			c.raiseWait = min(max(2*c.raiseWait, raiseWaitMin), raiseWaitMax)
+			c.raiseAfter = now.Add(c.raiseWait)
+		} else if !c.raisedAt.IsZero() {
+			c.raiseWait = 0
+		}
+		c.raisedAt, c.minimumRTT, c.lastRTT = time.Time{}, 0, 0
 	}
-	fromRank, fromOK := sfuRenditionRank(c.currentRID)
-	toRank, toOK := sfuRenditionRank(targetRID)
-	if !fromOK || !toOK {
-		return false
+	if c.currentRID, c.strainedAt, c.slow = targetRID, now, false; c.choice != "" {
+		c.choice = targetRID
 	}
-	if !c.forcedTarget && toRank > fromRank && now.Sub(c.desiredSince) < keyframeInterval {
-		return false
-	}
-	c.currentRID = targetRID
 	c.clearDesiredLocked()
 	return true
+}
+
+// noteBandwidth takes the rate that a browser reports in a REMB, what the viewer's
+// layer sends now, and what each layer sends on average, in kbps. It chooses the
+// viewer's layer for recordBandwidthEstimate.
+//
+// A browser lowers its report only when packets take longer and longer to arrive.
+// If the link carries much less than the viewer's layer, the queue in front of the
+// viewer fills. The viewer then leaves the layer before packets are lost.
+//
+// Any other report is no reason to leave the layer: it stays low for a while
+// after a short stall or a step up, on any link.
+func (c *adaptiveRenditionController) noteBandwidth(kbps, sending int, rates map[string]int, now time.Time) {
+	if kbps <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	lower, rate := c.bandwidthKbps == 0 || kbps < c.bandwidthKbps, rates[c.currentRID]
+	c.slow = (lower || c.slow) && kbps*100 < rate*overloadBandwidthPercent
+	c.bandwidthKbps, c.choice, c.choiceAt = kbps, "", now
+	if rate == 0 {
+		return
+	}
+	c.choice = c.currentRID
+	raisesSince := c.raisesSince
+	c.raisesSince = time.Time{}
+	ladder := []string{"base", "middle", "top"}
+	current, _ := sfuRenditionRank(c.currentRID)
+	room := kbps*100 >= rate*roomBandwidthPercent
+	delay := time.Duration(c.lastRTT-c.minimumRTT) * time.Millisecond
+	// If the layer itself sends little now, the publisher's upload may be too slow. Its
+	// browser stops the higher layers next. What still comes reaches the viewer, however
+	// low the report gets, unless a longer round trip shows a queue in front of the viewer.
+	slowUpload := sending*100 < rate*overloadBandwidthPercent
+	if lower && c.slow && (!slowUpload || delay >= queueDelay) && kbps*100 < sending*overloadBandwidthPercent {
+		c.overloadLocked(&c.overloadedAt, now)
+	}
+	leaves := c.slow || now.Sub(c.overloadedAt) <= overloadHold || c.lossPercent >= heavyLossPercent ||
+		c.lossPercent >= queueLossPercent && delay >= queueDelay ||
+		now.Sub(c.raisedAt) < raiseTrial && delay >= raiseDelay
+	if leaves || lower && !room {
+		c.strainedAt = now
+	}
+	if leaves {
+		target := "" // the highest lower layer that fits, or the lowest that sends anything
+		for _, rid := range ladder[:current] {
+			if rates[rid] > 0 && (target == "" || rates[rid] <= kbps && !slowUpload) {
+				target = rid
+			}
+		}
+		if target != "" {
+			c.choice, c.lastFeedback = target, now
+			c.desiredRID, c.desiredSince, c.desiredSamples = target, now, sfuAdaptiveMinimumSamples
+		}
+		return
+	}
+	if !room && now.Sub(c.strainedAt) < calmTime {
+		return
+	}
+	for rank, rid := range ladder {
+		if _, ok := rates[rid]; !ok || rank <= current {
+			continue
+		}
+		if rank >= c.failedRank && now.Before(c.raiseAfter) {
+			return
+		}
+		if raisesSince.IsZero() {
+			raisesSince = now
+		}
+		c.choice, c.raisesSince = rid, raisesSince
+		if rates[rid] > 0 || now.Sub(raisesSince) < calmTime {
+			return // a paused layer needs a moment; one that never comes is left out
+		}
+	}
+}
+
+// noteLoss takes the highest sequence number and the 24-bit count of lost packets
+// from a receiver report. It judges at least overloadPackets packets together.
+func (c *adaptiveRenditionController) noteLoss(highest, totalLost uint32, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	packets := int32(highest - c.lossHighest)
+	lost := int32((totalLost-c.lossTotal)<<8) >> 8 // repairs can lower the count
+	if c.lossKnown && packets >= decidedPackets && int32(highest-c.lossyHighest) > 0 &&
+		int64(lost)*100 >= int64(packets)*overloadLossPercent {
+		c.overloadLocked(&c.lossyAt, now)
+		c.lossyHighest = highest // the next report can count the same packets
+	}
+	if packets < 0 || c.lossKnown && packets < overloadPackets { // an old report, or too few packets
+		return
+	}
+	if c.lossKnown {
+		percent := float64(lost) * 100 / float64(packets)
+		if percent >= overloadLossPercent {
+			c.overloadLocked(&c.overloadedAt, now)
+		}
+		c.lossPercent += (percent - c.lossPercent) / 4
+	}
+	c.lossKnown, c.lossHighest, c.lossTotal = true, highest, totalLost
+}
+
+// restartLoss ignores the loss of packets before sequence.
+func (c *adaptiveRenditionController) restartLoss(sequence uint16) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lossKnown, c.lossPercent = false, 0
+	if ahead := int16(sequence - uint16(c.lossHighest)); ahead > 0 {
+		c.lossHighest += uint32(ahead)
+	}
+	c.overloadedAt, c.lossyAt = time.Time{}, time.Time{}
+}
+
+// overloadLocked sets one of the two times of an overload.
+func (c *adaptiveRenditionController) overloadLocked(at *time.Time, now time.Time) {
+	if !c.overloadedLocked(now) {
+		c.heldSince = time.Time{} // a new overload
+	}
+	*at = now
+}
+
+func (c *adaptiveRenditionController) overloadedLocked(now time.Time) bool {
+	return now.Sub(c.overloadedAt) <= overloadHold || now.Sub(c.lossyAt) <= overloadHold
+}
+
+// escapeLayer returns the lower layer that an overloaded viewer gets next, or "",
+// and whether the queue in front of the viewer has room for its keyframe.
+func (c *adaptiveRenditionController) escapeLayer(now time.Time) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.overloadedLocked(now) || !c.readyLocked(c.desiredRID, now) {
+		return "", false
+	}
+	current, _ := sfuRenditionRank(c.currentRID)
+	if next, _ := sfuRenditionRank(c.desiredRID); next >= current {
+		return "", false
+	}
+	if c.heldSince.IsZero() {
+		c.heldSince = now
+	}
+	return c.desiredRID, now.Sub(c.lossyAt) > overloadHold || now.Sub(c.heldSince) >= queueRoomTime
+}
+
+// restartHold starts the wait for room in the queue again after video was sent.
+func (c *adaptiveRenditionController) restartHold() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.heldSince = time.Time{}
 }
 
 func (c *adaptiveRenditionController) forceTarget(targetRID string, now time.Time) {
@@ -470,6 +714,19 @@ func (c *adaptiveRenditionController) forceTarget(targetRID string, now time.Tim
 	c.desiredSamples = sfuAdaptiveMinimumSamples
 	c.lastFeedback = now
 	c.forcedTarget = true
+}
+
+// wants reports whether the controller is about to switch to a layer.
+func (c *adaptiveRenditionController) isForced() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.forcedTarget
+}
+
+func (c *adaptiveRenditionController) wants(rid string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.desiredRID == rid
 }
 
 func (c *adaptiveRenditionController) current() string {
@@ -491,50 +748,76 @@ func (c *adaptiveRenditionController) clearDesiredLocked() {
 
 // --- 6.8 dynacast ------------------------------------------------------------
 //
-// dynacastLayerGate: a layer sends packets only while at least one
-// subscriber is on it. Zero subscribers => zero packets (job 6.8).
-type dynacastGate struct {
-	mu          sync.Mutex
-	subscribers map[string]int // layer name -> subscriber count
-	sent        map[string]uint64
-	suppressed  map[string]uint64
+// demandGate decides which video layers of one publisher may pause. A layer
+// pauses when no viewer has needed it for the grace time, and resumes at once.
+// It holds tracks, not keys: a publisher that returns has new tracks with the
+// same keys, and they start unpaused.
+type demandGate struct {
+	grace  time.Duration
+	mu     sync.Mutex
+	unused map[*sfuPublishedTrack]time.Time // since when
+	paused map[*sfuPublishedTrack]bool
 }
 
-func newDynacastGate() *dynacastGate {
-	return &dynacastGate{subscribers: map[string]int{}, sent: map[string]uint64{}, suppressed: map[string]uint64{}}
+func newDemandGate(grace time.Duration) *demandGate {
+	return &demandGate{grace: grace, unused: make(map[*sfuPublishedTrack]time.Time), paused: make(map[*sfuPublishedTrack]bool)}
 }
 
-func (g *dynacastGate) subscribe(layer string) {
+// update takes the publisher's layers and whether a viewer needs each. It
+// reports whether the paused layers changed.
+func (g *demandGate) update(needed map[*sfuPublishedTrack]bool, now time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.subscribers[layer]++
-}
-
-func (g *dynacastGate) unsubscribe(layer string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.subscribers[layer] > 0 {
-		g.subscribers[layer]--
+	changed := false
+	for track := range g.unused {
+		if need, exists := needed[track]; need || !exists {
+			changed = changed || g.paused[track]
+			delete(g.unused, track)
+			delete(g.paused, track)
+		}
 	}
-}
-
-// send reports whether a packet for layer may be sent. When nobody
-// subscribes, the packet is suppressed and counted, never sent.
-func (g *dynacastGate) send(layer string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.subscribers[layer] == 0 {
-		g.suppressed[layer]++
-		return false
+	for track, need := range needed {
+		if need || g.paused[track] {
+			continue
+		}
+		since, known := g.unused[track]
+		if !known {
+			g.unused[track] = now
+		} else if now.Sub(since) >= g.grace {
+			g.paused[track] = true
+			changed = true
+		}
 	}
-	g.sent[layer]++
-	return true
+	return changed
 }
 
-func (g *dynacastGate) counts(layer string) (sent, suppressed uint64) {
+// noteNeed restarts the grace time of a layer that a viewer needs now: the
+// viewer may have left before the next update. It reports whether the layer is
+// paused.
+func (g *demandGate) noteNeed(key sfuTrackKey, now time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.sent[layer], g.suppressed[layer]
+	paused := false
+	for track := range g.unused {
+		if track.key == key {
+			g.unused[track] = now
+			paused = paused || g.paused[track]
+		}
+	}
+	return paused
+}
+
+func (g *demandGate) pausedKeys() []sfuTrackKey {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	keys := make([]sfuTrackKey, 0, len(g.paused))
+	for track := range g.paused {
+		keys = append(keys, track.key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		return keys[i].TrackID < keys[j].TrackID || keys[i].TrackID == keys[j].TrackID && keys[i].Layer < keys[j].Layer
+	})
+	return keys
 }
 
 // --- 6.11 PLI/FIR -> keyframe -----------------------------------------------

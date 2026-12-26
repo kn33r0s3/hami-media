@@ -98,6 +98,7 @@ This crosswalk is the quickest way to locate the owning source for a runtime beh
 | Replaceable state channel | `internal/livestate`, `sdk/web/livestate.js` | direct peer browser logic |
 | Peer-tree fanout plan | `sdk/web/peertree.js` | peer list `serve.go` and direct peer client |
 | Offline MP4/HLS output | `outputs/packager.go` | `cmd/hami-packager/main.go` |
+| Exploratory Linux CPU test of Hami and LiveKit (test tool, not used by `serve`) | `scripts/linuxcpu/main.go`, `scripts/linuxcpu/signaling.go` | `scripts/linux-cpu-experiment.py`, `docs/load-test.md` |
 | Recording prototype | `recording_prototype_test.go` | packager helper; no current live room integration |
 | WHIP prototype | `whip_prototype_test.go` | Pion PeerConnection, but no current room-router ingress integration |
 | Multi-node model | `multinode_prototype_test.go` | in-process room model; no cross-host data transport |

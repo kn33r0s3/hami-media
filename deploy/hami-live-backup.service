@@ -1,0 +1,17 @@
+[Unit]
+Description=Copy of the Hami Live database
+
+[Service]
+Type=oneshot
+User=hami-media
+Group=hami-media
+WorkingDirectory=/opt/hami-live/current/examples/android/hami-live
+Environment=HAMI_LIVE_DATABASE_PATH=/var/lib/hami-live/live.sqlite
+UMask=0077
+ExecStart=/bin/sh -c 'exec /usr/bin/node demo-server/server.mjs backup "/var/lib/hami-live/backups/live-$(date -u +%%Y%%m%%d-%%H%%M%%S).sqlite"'
+ExecStartPost=/bin/sh -c 'ls -1t /var/lib/hami-live/backups/live-*.sqlite | tail -n +15 | xargs -r rm --'
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/hami-live

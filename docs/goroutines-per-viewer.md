@@ -60,3 +60,10 @@ consistent with it.
 - A Mac media-window mutex profile (Job 5.1) showing goroutine
   *contention* (not count) as the bottleneck — that is a 5.2 question,
   not a count question, and does not change the per-PC model.
+
+## `serve` mode, 25 December 2026
+
+Measured on one Mac with 40 viewers and media on a private address: 23.6
+goroutines per viewer before, 20.6 with a viewer API that only sends, and 15.5
+when mDNS lookup is also off. On loopback there is no mDNS lookup. Method and runs:
+[connection cost](./per-viewer-memory-budget.md#connection-cost--25-dec-2026).

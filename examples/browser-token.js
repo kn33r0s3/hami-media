@@ -31,6 +31,14 @@ window.inspectHamiToken = function (token) {
   }
 };
 
+// Return token if it can still join this room as this participant, else ''.
+// Pages use it to join again without asking for the invite link a second time.
+window.reusableHamiToken = function (token, room, subject) {
+  const claims = window.inspectHamiToken(token);
+  return claims && claims.room === room && claims.sub === subject &&
+    claims.exp > Math.floor(Date.now() / 1000) ? token : '';
+};
+
 window.checkHamiServer = async function (serverURI, signal) {
   try {
     const response = await fetch(new URL('/health', serverURI), {

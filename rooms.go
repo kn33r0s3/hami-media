@@ -251,6 +251,9 @@ func (r *room) runtimeRelease() func() {
 func (r *room) beginClose() {
 	r.lifecycleMu.Lock()
 	r.closing = true
+	if r.runtime != nil && r.runtime.beginClosing != nil {
+		r.runtime.beginClosing()
+	}
 	if r.activeOps == 0 {
 		r.drainOnce.Do(func() { close(r.drained) })
 	}

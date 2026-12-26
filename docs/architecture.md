@@ -39,6 +39,12 @@ address space on a local socket, and public NAT/TURN delivery remains
 unverified. The architecture snapshot above remains pinned to its recorded
 source revision.
 
+On 25 December 2026 `serve` gained an opt-in private network mode
+(`HAMI_SFU_ICE_PRIVATE_NETWORK`). It changes only which address clients receive
+and which local addresses carry media. The listen address, tokens, roles and room
+checks are unchanged. Media has been tested through a private address on one
+machine, not between two devices.
+
 ## What hami-media is
 
 A WebRTC forwarding server that can host multiple isolated rooms in one
@@ -105,11 +111,22 @@ per viewer; NACKs use that viewer's bounded recovery queue and source
 sequence routes. REMB can request a rendition change; the worker switches
 only at a suitable keyframe and maintains downstream RTP continuity.
 
-Adaptive switching currently uses REMB only; TWCC-based estimation is not
-wired into this path. Its switching and continuity tests use synthetic RTP
-packets and deterministic writers. They do not establish browser negotiation,
-decoded-frame continuity, behavior under physical packet loss, or a capacity
-advantage. Those experiments remain gated by the host admission rule.
+Adaptive switching compares each viewer's REMB with the rates the layers really
+have (`noteBandwidth`); TWCC-based estimation is not wired into this path. A viewer
+leaves its layer when the report falls far below that rate, or when packets get lost
+while the round trip grows. Loss alone is not a reason below 25 %. If the link is
+overloaded, the server stops sending the old layer and its repairs at once, and
+continues at the lower layer's next keyframe. If packets are being lost, it asks for
+that keyframe 150 ms later (`queueRoomTime`), so that the full queue on the way has room
+for it: a keyframe that loses packets can cost three seconds. A low report alone does
+not stop the old layer while that layer sends much less than usual and the round trip
+stays short: then the publisher's upload is slow. Without trouble, the viewer tries the next
+higher layer after 5 seconds, and after a failed try later and later. A layer that
+sends nothing while others send is left as well (`leaveSilentLayer`): a browser with a
+weak upload stops its higher layers. The switching
+and continuity tests use synthetic RTP packets and deterministic writers. They do not
+establish browser negotiation, decoded-frame continuity, behavior under physical
+packet loss, or a capacity advantage. Those experiments remain gated by the host admission rule.
 
 ## Run modes
 

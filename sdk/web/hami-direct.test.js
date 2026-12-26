@@ -200,3 +200,60 @@ test('relay-capable participant can create a direct peer offer', async () => {
   assert.equal(client.signals[0].kind, 'offer');
   direct.closeAll();
 });
+
+test('waitForSignalingReady works with the stream that HamiClient opens later', async () => {
+  const HamiClient = require('./hami.js');
+  const claims = { room: 'r', sub: 'p', roles: ['publish', 'subscribe'], exp: Math.floor(Date.now() / 1000) + 3600 };
+  const sources = [];
+  const client = new HamiClient({
+    serverUrl: 'http://127.0.0.1:1', room: 'r', publisherID: 'p', viewerID: 'p',
+    token: Buffer.from(JSON.stringify(claims)).toString('base64url') + '.signature',
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ members: [] }) }),
+    eventSourceFactory() {
+      const source = { readyState: 0, addEventListener() {}, close() {} };
+      sources.push(source);
+      return source;
+    }
+  });
+  const direct = new HamiDirectPeer(client);
+  setTimeout(() => { sources[0].readyState = 1; }, 10);
+  await direct.waitForSignalingReady(1000);
+  sources[0].readyState = 0;
+  await assert.rejects(direct.waitForSignalingReady(60), /timed out/);
+  await client.leave();
+});
+
+test('a TURN server that never answers does not block a direct offer', async () => {
+  const client = fakeClient();
+  const createPeer = client._pcFactory;
+  client._pcFactory = configuration => {
+    const peer = createPeer(configuration);
+    peer.iceGatheringState = 'gathering';
+    peer.setLocalDescription = async description => {
+      peer.localDescription = { type: description.type, sdp: 'a=candidate:1 1 udp 1 127.0.0.1 40000 typ host' };
+    };
+    return peer;
+  };
+  const direct = new HamiDirectPeer(client, { iceGatheringTimeoutMs: 10 });
+  await direct.offer('viewer-1', { getTracks: () => [] });
+  assert.equal(client.signals.length, 1);
+  direct.closeAll();
+});
+
+test('a direct session closed during ICE gathering sends no offer', async () => {
+  const client = fakeClient();
+  const createPeer = client._pcFactory;
+  client._pcFactory = configuration => {
+    const peer = createPeer(configuration);
+    peer.iceGatheringState = 'gathering';
+    peer.setLocalDescription = async description => {
+      peer.localDescription = { type: description.type, sdp: 'a=candidate:1 1 udp 1 127.0.0.1 40000 typ host' };
+    };
+    return peer;
+  };
+  const direct = new HamiDirectPeer(client, { iceGatheringTimeoutMs: 20 });
+  const offering = direct.offer('viewer-1', { getTracks: () => [] });
+  setTimeout(() => direct.closeAll(), 5);
+  await assert.rejects(offering, /closed/);
+  assert.equal(client.signals.length, 0);
+});

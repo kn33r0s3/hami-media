@@ -14,6 +14,24 @@ someone who did not write it) is still owed.
 - As a container: see `docs/archive/docker-image-17.1.md` (proof runs only;
   no image build has been done yet — no Docker daemon in the VM).
 
+### Go version
+
+Build releases with a patched Go. Go 1.27.0 to 1.27.4 has four standard-library
+vulnerabilities that this program can reach; 1.27.5 fixes them. On the 1.26
+line use 1.26.12 or newer. Check with `sh scripts/vuln-scan.sh`, which needs
+`govulncheck`.
+
+### Stopping and rolling back `serve`
+
+- The first SIGINT or SIGTERM closes the rooms and gives requests in progress
+  up to 5 seconds to finish. A second signal ends the process at once.
+- `serve` keeps rooms, participants and chat in memory only. A restart or a
+  rollback disconnects everyone, and rooms made through the admin API must be
+  created again.
+- To roll back, keep the previous binary and its environment file, stop the
+  current process, and start the previous one. There is no data to migrate.
+  Tokens stay valid if the HMAC key is unchanged.
+
 ## Before every run
 
 Run the uniform preflight: `scripts/host-preflight.sh -- <command>`
@@ -57,6 +75,9 @@ recommends past a measurement. See `docs/capacity.md`.
   registered dependencies; it remains a loopback/proof surface.
 - Browser `serve` mode exposes `GET /metrics` on its serve listener; require
   `Authorization: Bearer <HAMI_ADMIN_KEY>` and keep that key server-side.
+  It has gauges for rooms, publishers, subscribers and tracks, and counters for
+  packets received, forwarded and dropped, which `observability/alerts.yaml` and
+  `observability/dashboard.json` use. Detailed per-room numbers are in `/stats`.
 - The separate proof/harness listener enabled by
   `-metrics-listen 127.0.0.1:9464` is loopback-only and exposes Prometheus
   `hami_sfu_rtp_*` metrics.

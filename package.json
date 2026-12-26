@@ -3,14 +3,25 @@
   "version": "0.5.0",
   "description": "Browser WebRTC SDK and direct-peer/state helpers for self-hosted Hami-media",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kn33r0s3/hami-media.git"
+  },
+  "homepage": "https://github.com/kn33r0s3/hami-media#readme",
+  "bugs": "https://github.com/kn33r0s3/hami-media/issues",
   "main": "./sdk/web/index.cjs",
   "module": "./sdk/web/index.mjs",
   "types": "./sdk/web/index.d.ts",
   "exports": {
     ".": {
-      "types": "./sdk/web/index.d.ts",
-      "import": "./sdk/web/index.mjs",
-      "require": "./sdk/web/index.cjs"
+      "import": {
+        "types": "./sdk/web/index.d.mts",
+        "default": "./sdk/web/index.mjs"
+      },
+      "require": {
+        "types": "./sdk/web/index.d.ts",
+        "default": "./sdk/web/index.cjs"
+      }
     }
   },
   "files": [
@@ -23,6 +34,7 @@
     "sdk/web/index.cjs",
     "sdk/web/index.mjs",
     "sdk/web/index.d.ts",
+    "sdk/web/index.d.mts",
     "sdk/web/README.md",
     "examples/feed.html",
     "docs/developer-integration.md",
@@ -34,7 +46,7 @@
     "deploy/README.md"
   ],
   "scripts": {
-    "test:types": "tsc --noEmit --strict --target ES2020 --module ESNext --moduleResolution Bundler --lib DOM,ES2020 sdk/web/index.types.test.ts"
+    "test:types": "tsc --noEmit --strict --target ES2020 --module ESNext --moduleResolution Bundler --lib DOM,ES2020 sdk/web/index.types.test.ts && tsc --noEmit --strict --target ES2020 --module nodenext --lib DOM,ES2020 sdk/web/index.types.test.ts sdk/web/index.types.test.mts"
   },
   "devDependencies": {
     "typescript": "7.0.2"

@@ -33,7 +33,7 @@ and [docs/stop-rules.md](docs/stop-rules.md).
 |---|---|
 | Root Go files | The current Hami SFU executable, browser-serving handlers, shared package code, and the Go tests for that same root package. They are co-located because they currently build as one Go package; moving them is a package/API refactor, not a folder-only cleanup. |
 | `sdk/web/` | The importable JavaScript/TypeScript client package (`hami-media-client`), its public ESM/CommonJS/type entrypoints, and SDK tests. It connects to a separately deployed Hami SFU. |
-| `examples/` and `sample-apps/` | Browser demos and small consuming applications. `examples/android/hami-live/` is an Android WebView client that imports the SDK; it does not contain another SFU or WebRTC implementation. |
+| `examples/` and `sample-apps/` | Browser demos and small consuming applications. `examples/android/hami-live/` is Hami Live, a complete live-broadcast app for the web and Android on top of the SDK; it contains no other SFU or WebRTC implementation. |
 | `internal/hamicore/` and `internal/livestate/` | Adjacent internal packages. Hami Core is an experimental observer/operator tool; neither package is a replacement for the default SFU forwarding path. |
 | `cmd/` and `outputs/` | Separate command entrypoints and optional media-output/packaging code. |
 | `deploy/` and `observability/` | Operator-facing service, proxy, dashboard, and alert configuration. |
@@ -194,9 +194,11 @@ const viewer = new HamiClient({
 
 const { members } = await viewer.getMembers();
 const publisher = members.find(member => member.id === publisherID);
-const videoTrack = publisher?.tracks.find(track => track.kind === 'video');
-if (!videoTrack) throw new Error('No video track is available');
-await viewer.subscribe(publisher.id, videoTrack.id);
+if (!publisher?.tracks.length) throw new Error('The publisher is not live yet');
+// Camera and microphone are separate tracks: subscribe to both, or there is no sound.
+await viewer.subscribeTracks(publisher.tracks.map(track => (
+  { publisherID: publisher.id, trackID: track.id, kind: track.kind }
+)));
 
 // Always release the server-side subscription when leaving the feed item.
 await viewer.leave();

@@ -232,6 +232,43 @@ func TestServeChatBoundsReplayMetadataFields(t *testing.T) {
 	})
 }
 
+func TestServeChatRateLimitsEachAccountSeparately(t *testing.T) {
+	server, verifier, _ := newBrowserServeTestServer(t, strings.Repeat("k", 32))
+	state := newServeState()
+	send := func(subject string) int {
+		t.Helper()
+		token, err := mintBrowserSFUTokenForRoom(
+			verifier, verifier.room, subject, sfuTokenRoleSubscribe, time.Minute,
+		)
+		if err != nil {
+			t.Fatalf("mint chat token: %v", err)
+		}
+		body, err := json.Marshal(map[string]string{
+			"token": token, "text": "hello", "from": "Alice",
+		})
+		if err != nil {
+			t.Fatalf("marshal chat request: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/rooms/"+verifier.room+"/chat", bytes.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:12345"
+		rec := httptest.NewRecorder()
+		serveHandleChat(rec, req, server, state, verifier.room)
+		return rec.Code
+	}
+	for i := 0; i < 120; i++ {
+		if code := send("flooder"); code != http.StatusOK {
+			t.Fatalf("message %d status = %d, want %d", i+1, code, http.StatusOK)
+		}
+	}
+	if code := send("flooder"); code != http.StatusTooManyRequests {
+		t.Fatalf("over-limit account status = %d, want %d", code, http.StatusTooManyRequests)
+	}
+	// Another viewer behind the same NAT address must keep chatting.
+	if code := send("neighbour"); code != http.StatusOK {
+		t.Fatalf("other account on the same IP status = %d, want %d", code, http.StatusOK)
+	}
+}
+
 func TestDecodeM7HJSONRejectsTrailingValues(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

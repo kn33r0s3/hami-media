@@ -1,18 +1,24 @@
 {
-  "name": "hami-live-android-webview",
-  "version": "1.0.0",
+  "name": "hami-live",
+  "version": "1.0.0-rc.1",
   "private": true,
-  "description": "Independent Hami Live application example using the Hami Media browser SDK package.",
+  "description": "Hami Live: live broadcasts with chat, for the web and Android, built on hami-media-client.",
   "scripts": {
-    "check": "node scripts/check-frontend.mjs && node --check app/src/main/js/hami-live-entry.js && node --check demo-server/server.mjs && npm run test:server",
-    "test:server": "node --test demo-server/server.test.mjs",
-    "start:demo": "node demo-server/server.mjs",
-    "build": "esbuild app/src/main/js/hami-live-entry.js --bundle --format=iife --platform=browser --target=es2020 --outfile=app/build/generated/hamiSdkAssets/hami-live-sdk.js"
+    "build": "esbuild app=web/js/main.js app=web/app.css app=web/app.webmanifest index=web/index.html icon=web/icon.svg --bundle --minify --target=es2020,chrome92 --loader:.html=copy --loader:.svg=copy --loader:.webmanifest=copy --outdir=app/build/generated/hamiLiveAssets",
+    "dev": "node scripts/dev.mjs",
+    "check": "node scripts/check-frontend.mjs && npm test",
+    "test": "node --test demo-server/*.test.mjs web/test/*.test.mjs",
+    "test:e2e": "node --test test/e2e.test.mjs",
+    "start": "node demo-server/server.mjs",
+    "start:demo": "node demo-server/server.mjs"
   },
   "dependencies": {
     "hami-media-client": "file:../../.."
   },
   "devDependencies": {
     "esbuild": "0.28.2"
+  },
+  "engines": {
+    "node": ">=22.13"
   }
 }

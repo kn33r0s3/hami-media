@@ -292,7 +292,19 @@ func loadSFUAuthKey() ([]byte, error) {
 	if len(key) < sfuTokenMinKeyBytes {
 		return nil, fmt.Errorf("HMAC key is %d bytes, want at least %d", len(key), sfuTokenMinKeyBytes)
 	}
+	if err := rejectPlaceholderSecret("the HMAC key", string(key)); err != nil {
+		return nil, err
+	}
 	return key, nil
+}
+
+// rejectPlaceholderSecret refuses the example values in deploy/. They are long
+// enough to pass the length checks, but they are public.
+func rejectPlaceholderSecret(name, value string) error {
+	if strings.Contains(strings.ToUpper(value), "REPLACE_WITH") {
+		return fmt.Errorf("%s is still the published placeholder; generate one with: openssl rand -hex 32", name)
+	}
+	return nil
 }
 
 // sfuAuthRoom returns the room this SFU process serves: HAMI_SFU_ROOM, or

@@ -10,6 +10,8 @@ flowchart TD
   FT --> SNAP[sourceSnapshot / track membership snapshot]
   SNAP --> ENQ[enqueueRTPFromSourceWithCopy]
   ENQ --> QWORK[nackWorker + RTP queue worker]
+  REM --> START[startFromHistory, new serve viewers only]
+  START --> W
   QWORK --> FQ[forwardQueuedRTP]
   FQ --> W[subscription.writeRTP]
   W --> PION[TrackLocalStaticRTP / TrackLocalWriter]
@@ -25,6 +27,28 @@ flowchart TD
 ```
 
 **Interpretation:** registration mutates state and subscription snapshots; ingress packet reads feed the recurring forward path; cache inserts and fan-out occur on ingress; each viewer worker independently consumes its queue; feedback can independently enqueue recovery/retransmission/keyframe/layer operations. A reader, NACK worker, viewer writer and room-close goroutine can overlap, so lifecycle state and lock ownership are first-class parts of the architecture.
+
+### Which media features `serve` reaches
+
+Checked in the source on 25 December 2026. "Other modes" means `m7h-sfu`, proof modes
+or tests only; do not describe such code as a feature of the server.
+
+| Feature | Reached by `serve` | Where |
+|---|---|---|
+| Forwarding, one shared payload, one bounded queue per viewer | Yes | `forwardTrack`, `enqueueRTPFromSourceWithCopy`, `nackWorker` |
+| Retransmission from the shared history | Yes | `processQueuedNACK`, `handleNACK` |
+| Viewer start from history, merged keyframe requests | Yes; `joinFromHistory` is set in `setServeAPIs` | `startFromHistory`, `requestWantedKeyframe` |
+| Telling a publisher which video nobody needs | Only for a publisher that asks (`demand=1`) | `neededVideo`, `demandGate`, `demandFeed` |
+| Fewer frames for a slow viewer, then disconnect | Yes | `enqueueRTPFromSourceWithCopy`, `recordQueueFullDrop` |
+| Layer choice from REMB and loss | Only for a publisher with `simulcast: true` | `observeREMB`, `layerRates`, `observeReceiverReport`, `leavesLayer`, `leaveSilentLayer`, `adaptation.go` |
+| Rate change for a viewer with one rendition | No | REMB and receiver reports are read and not used |
+| Round-trip time from sender reports | No | `recordSenderReport` is called by tests only |
+| Send-side bandwidth estimation | No | Not implemented |
+| Egress shards | Only with `HAMI_SFU_EGRESS_SHARDS`; 0 is the default | `sfuEgressShard` |
+| Cells, send limiter | No | Cells are `m7h-sfu` flags; the limiter is not in the repository |
+| Cascade between servers | No | In-process prototype |
+| `/metrics` forwarding counters, `/health` | Yes | `browserMetricsHandler` |
+| Keyframe recovery time metrics | No | `m7h-sfu` only |
 
 ## 22. Current file/function index
 
@@ -45,7 +69,7 @@ This is a symbol index of the non-`_test.go` Go source files at the pinned commi
 | `room_runtime.go` | `sfuProcessAdmission`, `endpointOperationLock`, `sfuForwardingMetrics`, `sfuRoomStats`, `sfuServerStats` | `lockEndpoint`, `reservePublisher`, `releasePublisher`, `reserveSubscriber`, `releaseSubscriber`, `counts`, `rootServer`, `createRoomRuntime`, `initializeRooms`, `acquireRoom`, `acquireRoomForToken`, `acquireRoomForBrowserToken`, `verifyBrowserToken`, `closeRoom`, `cleanupRoomState`, `closeRooms`, `metricsHandler`, `add`, `finish`, `forwardingStats`, `statsSnapshot`, `roomAdminHandler`, `writeRoomScopeError` |
 | `rooms.go` | `room`, `roomManager` | `newRoomManager`, `newRoomManagerWithRuntime`, `createRoom`, `getRoom`, `listRooms`, `deleteRoom`, `closeAll`, `acquireRuntime`, `acquireExistingRuntime`, `runtimeRelease`, `beginClose`, `shutdown` | Lazy room runtime creation and lifecycle; participant/track/metadata state and fake resume/message models are test-only in `room_state_helpers_test.go`. |
 | `room_state_helpers_test.go` | Test-only participant, track, metadata, resume and message-bus models | `authorizeLayerSwitch`, `join`, `leave`, `setParticipantMuted`, `setParticipantPermissions`, `publishTrack`, `subscribe`, `subscriberCount`, `participantCount`, `setMetadata`, `subscribersOf`, `newResumeStore`, `drop`, `resume`, `newMessageBus`, `register`, `send`, `inbox` |
-| `serve.go` | `sseEvent`, `sseBroker`, `serveState`, `serveMemberKey`, `servePeerPresence`, `servePeerSummary`, `serveMember`, `serveMediaTrack`, `serveChatMessage`, `serveICEConfig`, `managedSubscriberControlRequest`, `serveViewerLeaveRequest` | `newSSEBroker`, `subscribe`, `unsubscribe`, `close`, `publish`, `publishTo`, `publisherMediaTracks`, `newServeState`, `remoteClientIP`, `broker`, `subscribeRoom`, `openRoom`, `closeRoom`, `addPeerPresence`, `removePeerPresence`, `hasPeerPresence`, `listPeerPresence`, `deliverPeerSignal`, `addMember`, `removeMember`, `listMembers`, `addChat`, `recentChat`, `validateServeICEConfig`, `loadServeICEConfig`, `serveICEPeerNetworkType`, `serveICEPeerSettings`, `runServeMode`, `newBrowserServeMux`, `isLoopbackListenAddress`, `handleManagedSubscriberControl`, `isLoopbackListener`, `browserTokenMintHandler`, `browserTokenMintHandlerForServer`, `isLoopbackRemoteAddr`, `isLoopbackSameOriginRequest`, `browserStatsHandler`, `browserMetricsHandler`, `corsMiddleware`, `acquireRateLimitedBrowserRoom`, `serveHandlePublisher`, `serveHandlePublisherLeave`, `serveHandleViewer`, `serveHandleViewerLeave`, `watchServePeerLifecycle`, `cleanupServePublisherPeer`, `cleanupServeViewerPeer`, `serveSSE`, `serveHandleChat` |
+| `serve.go` | `sseEvent`, `sseBroker`, `serveState`, `serveMemberKey`, `servePeerPresence`, `servePeerSummary`, `serveMember`, `serveMediaTrack`, `demandFeed`, `serveDemandEvent`, `servePausedLayer`, `serveChatMessage`, `serveICEConfig`, `managedSubscriberControlRequest`, `serveViewerLeaveRequest` | `newSSEBroker`, `subscribe`, `unsubscribe`, `close`, `publish`, `publishTo`, `publisherMediaTracks`, `newServeState`, `remoteClientIP`, `broker`, `subscribeRoom`, `openRoom`, `closeRoom`, `addDemandFeed`, `noteDemand`, `next`, `addPeerPresence`, `removePeerPresence`, `hasPeerPresence`, `listPeerPresence`, `deliverPeerSignal`, `addMember`, `removeMember`, `listMembers`, `addChat`, `recentChat`, `validateServeICEConfig`, `loadServeICEConfig`, `serveBoolEnv`, `privateICEInterfaceFilter`, `isIPv4SubnetEdge`, `serveICEPeerNetworkType`, `serveICEPeerSettings`, `runServeMode`, `newBrowserServeMux`, `isLoopbackListenAddress`, `handleManagedSubscriberControl`, `isLoopbackListener`, `browserTokenMintHandler`, `browserTokenMintHandlerForServer`, `isLoopbackRemoteAddr`, `isLoopbackSameOriginRequest`, `browserStatsHandler`, `browserMetricsHandler`, `corsMiddleware`, `acquireRateLimitedBrowserRoom`, `serveHandlePublisher`, `serveHandlePublisherLeave`, `serveHandleViewer`, `serveHandleViewerLeave`, `watchServePeerLifecycle`, `cleanupServePublisherPeer`, `cleanupServeViewerPeer`, `serveSSE`, `serveHandleChat` |
 | `sfu_mux.go` | `m7hSFURouteOverrides` | `newM7HSFUMux` |
 | `signaling.go` | `signalingMessage` | `parseSignalingMessage`, `signalingError` |
 | `security.go` | — | `readOwnerOnlySecretFile`, `requireSecret`, `signalingTLSConfig`, `startSignalingTLSListener`, `serveSignalingOverTLS`, `srtpProtectUnprotectRoundTrip` |
@@ -54,7 +78,7 @@ This is a symbol index of the non-`_test.go` Go source files at the pinned commi
 
 | File | Declared types / key state | Functions and methods |
 |---|---|---|
-| `adaptation.go` | `simulcastLayerState`, `simulcastTracker`, `bandwidthEstimator`, `adaptiveRenditionController`, `dynacastGate`, `keyframeRequestTracker` | `keyframeDue`, `h264NALType`, `ensureParameterSets`, `frameHasParameterSets`, `newSimulcastTracker`, `registerLayer`, `recordPacket`, `layerCount`, `state`, `newBandwidthEstimator`, `update`, `estimate`, `newAdaptiveRenditionController`, `observeREMB`, `selectAvailableLayerForBandwidth`, `targetReady`, `applyAtKeyframe`, `forceTarget`, `current`, `estimateKbps`, `clearDesiredLocked`, `newDynacastGate`, `subscribe`, `unsubscribe`, `send`, `counts`, `request`, `keyframe`, `stats` |
+| `adaptation.go` | `simulcastLayerState`, `simulcastTracker`, `bandwidthEstimator`, `adaptiveRenditionController`, `demandGate`, `keyframeRequestTracker` | `keyframeDue`, `h264NALType`, `ensureParameterSets`, `frameHasParameterSets`, `newSimulcastTracker`, `registerLayer`, `recordPacket`, `layerCount`, `state`, `newBandwidthEstimator`, `update`, `estimate`, `newAdaptiveRenditionController`, `observeREMB`, `selectAvailableLayerForBandwidth`, `targetReady`, `applyAtKeyframe`, `noteBandwidth`, `noteLoss`, `overloadLocked`, `overloadedLocked`, `restartLoss`, `restartHold`, `escapeLayer`, `forceTarget`, `current`, `estimateKbps`, `clearDesiredLocked`, `isForced`, `wants`, `newDemandGate`, `noteNeed`, `pausedKeys`, `request`, `keyframe`, `stats` |
 | `codecs.go` | — | `codecForRoom`, `isSupportedCodec` |
 | `profiles.go` | `simulcastProfile`, `profileConfig`, `layerSwitch`, `bitrateController` | `defaultProfileConfig`, `loadProfileConfig`, `validate`, `byName`, `profile`, `sortedByBitrate`, `negotiateProfileLevelID`, `parseProfileLevelID`, `selectLayerForBandwidth`, `requestLayerSwitch`, `applyAtKeyframe`, `switchGapOK`, `newBitrateController`, `allow`, `sent`, `onCongestion`, `onCleanInterval`, `targetKbps` |
 | `stallgate.go` | — | `evaluateStallGate`, `stallGateP99Median`, `sfuProofP99Median` |
@@ -65,7 +89,7 @@ This is a symbol index of the non-`_test.go` Go source files at the pinned commi
 | File | Declared types / key state | Functions and methods |
 |---|---|---|
 | `ice.go` | `iceRestartState`, `iceRestartTracker`, `lateCandidateBuffer` | `stunICEConfiguration`, `classifyICECandidateType`, `isServerReflexive`, `stunBindingRequest`, `startSFUTURNTCPServer`, `startSFUTURNTLSServer`, `startSFUTURNServerOnListener`, `mintTURNTimeLimitedUsername`, `turnCredentialExpired`, `newICERestartTracker`, `networkChanged`, `recovered`, `recoveryDuration`, `newLateCandidateBuffer`, `add`, `applyAll`, `pending`, `appliedCount` |
-| `turn.go` | `sfuTURNConfig`, `sfuTURNServer` | `loadSFUTURNRESTSecret`, `generateSFUTURNRESTCredentials`, `loadSFUTURNPassword`, `sfuTURNConfigFromEnv`, `sfuTURNICEConfiguration`, `startSFUTURNServer`, `startSFUTURNRESTServer`, `sfuTURNAllocationEventHandler`, `startSFUTURNServerWithAuth`, `URL`, `Addr`, `Close`, `runTURNServer`, `sfuRelayPairTypes` |
+| `turn.go` | `sfuTURNConfig`, `sfuTURNServer` | `loadSFUTURNRESTSecret`, `generateSFUTURNRESTCredentials`, `loadSFUTURNPassword`, `sfuTURNConfigFromEnv`, `sfuTURNICEConfiguration`, `startSFUTURNServer`, `startSFUTURNRESTServer`, `sfuTURNAllocationEventHandler`, `startSFUTURNServerWithAuth`, `startSFUTURNServerWithListeners`, `sfuTURNPeerFilter`, `sfuOnlyRelayGenerator`, `sfuTURNQuota`, `sfuTURNRESTAuthHandler`, `URL`, `Addr`, `Close`, `runTURNServer`, `sfuRelayPairTypes` |
 | `platform_darwin.go` (root) | — | `readDeviceProfilePlatform`, `parseSysctlUint64`, `readSFUHostSnapshot`, `readSFUHostSnapshotLive`, `readAudioSwapMiB`, `readProcessRSSBytes`, `readMeminfoKiB` |
 | `platform_linux.go` (root) | — | `readAudioSwapMiB`, `readDeviceProfilePlatform`, `linuxCPUModel`, `readProcSysUint64`, `readSFUHostSnapshot`, `readSFUHostSnapshotLive`, `readMeminfoKiB`, `readVMStatCounter`, `readProcessRSSBytes` |
 | `platform_unix.go` | — | `readSocketReceiveBuffer`, `m7hProcessCPUSeconds` |

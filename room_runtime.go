@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -90,6 +91,15 @@ func (a *sfuProcessAdmission) reserveSubscriber() bool {
 	return true
 }
 
+func (a *sfuProcessAdmission) subscribersFull() bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.maxSubscribers > 0 && a.subscribers >= a.maxSubscribers
+}
+
 func (a *sfuProcessAdmission) releaseSubscriber() {
 	if a == nil {
 		return
@@ -136,6 +146,13 @@ func (server *m7hRemoteSFUServer) createRoomRuntime(roomID string) (*m7hRemoteSF
 		return nil, err
 	}
 	router.m7hPublisherReceiveStats = make(map[string]*m7hPublisherReceiveStats)
+	router.redundantNACKRepair = root.redundantNACKRepair
+	router.joinFromHistory = root.joinFromHistory
+	router.demandChanged = func(key sfuTrackKey) {
+		if root.demandChanged != nil {
+			root.demandChanged(roomID, key)
+		}
+	}
 	maxRoomPublishers := root.maxRoomPublishers
 	if maxRoomPublishers == 0 {
 		maxRoomPublishers = root.maxPublishers
@@ -145,9 +162,13 @@ func (server *m7hRemoteSFUServer) createRoomRuntime(roomID string) (*m7hRemoteSF
 		maxRoomSubscribers = root.maxSubscribers
 	}
 
+	closing, beginClosing := context.WithCancel(context.Background())
 	return &m7hRemoteSFUServer{
+		closing:                     closing,
+		beginClosing:                beginClosing,
 		router:                      router,
 		apis:                        root.apis,
+		viewerAPI:                   root.viewerAPI,
 		muxByShard:                  root.muxByShard,
 		settingsByShard:             root.settingsByShard,
 		auth:                        auth,
@@ -171,6 +192,9 @@ func (server *m7hRemoteSFUServer) initializeRooms(defaultRoom string, maxRooms i
 	adminKey := []byte(strings.TrimSpace(os.Getenv("HAMI_ADMIN_KEY")))
 	if len(adminKey) != 0 && len(adminKey) < 32 {
 		return errors.New("HAMI_ADMIN_KEY must contain at least 32 bytes")
+	}
+	if err := rejectPlaceholderSecret("HAMI_ADMIN_KEY", string(adminKey)); err != nil {
+		return err
 	}
 	root := server.rootServer()
 	if root.rooms != nil {
@@ -312,6 +336,10 @@ func (server *m7hRemoteSFUServer) closeRoom() error {
 	var err error
 	if server.router != nil {
 		err = server.router.close()
+		root := server.rootServer()
+		root.mu.Lock()
+		root.closedRooms.add(server.router.forwardingStats())
+		root.mu.Unlock()
 	}
 	return err
 }
@@ -398,7 +426,18 @@ func (server *m7hRemoteSFUServer) metricsHandler() http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		root.mu.RLock()
+		totals := root.closedRooms // read first, so that no room is counted twice
+		root.mu.RUnlock()
 		stats := root.statsSnapshot()
+		totals.add(stats.sfuForwardingMetrics)
+		counters := [4]uint64{totals.RTPIngressPackets, totals.RTPForwardedPackets, totals.RTPForwardedPayloadBytes, totals.RTPQueueDrops}
+		root.mu.Lock()
+		for i := range counters { // a room that is closing is in neither total
+			counters[i] = max(counters[i], root.servedTotals[i])
+		}
+		root.servedTotals = counters
+		root.mu.Unlock()
 		var memory runtime.MemStats
 		runtime.ReadMemStats(&memory)
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
@@ -406,6 +445,14 @@ func (server *m7hRemoteSFUServer) metricsHandler() http.Handler {
 			"hami_sfu_rooms %d\nhami_sfu_publishers %d\nhami_sfu_subscribers %d\nhami_sfu_participants %d\nhami_sfu_tracks %d\nhami_sfu_subscriptions %d\ngo_memstats_heap_alloc_bytes %d\ngo_goroutines %d\n",
 			stats.RoomCount, stats.Publishers, stats.Subscribers, stats.Publishers+stats.Subscribers,
 			stats.Tracks, stats.Subscriptions, memory.HeapAlloc, runtime.NumGoroutine())
+		for i, name := range []string{
+			"hami_sfu_rtp_ingress_packets_total",
+			"hami_sfu_rtp_forwarded_packets_total",
+			"hami_sfu_rtp_forwarded_payload_bytes_total",
+			"hami_sfu_rtp_queue_dropped_total",
+		} {
+			_, _ = fmt.Fprintf(w, "# TYPE %s counter\n%s %d\n", name, name, counters[i])
+		}
 	})
 }
 
@@ -415,17 +462,17 @@ const sfuReceiverFeedbackFreshnessWindow = 30 * time.Second
 // snapshots. The raw samples are private to the stats snapshot and are never
 // serialized or persisted.
 type sfuReceiverFeedbackMetrics struct {
-	EligibleSubscriptions              int      `json:"eligible_subscriptions"`
-	ReceiverReportFreshSubscriptions   int      `json:"receiver_report_fresh_subscriptions"`
-	ReceiverRTTFreshSubscriptions      int      `json:"receiver_rtt_fresh_subscriptions"`
-	ReceiverFeedbackFreshnessWindowMS  int      `json:"receiver_feedback_freshness_window_ms"`
-	ReceiverRTTP50MS                   *float64 `json:"receiver_rtt_p50_ms,omitempty"`
-	ReceiverRTTP95MS                   *float64 `json:"receiver_rtt_p95_ms,omitempty"`
-	ReceiverLossP50Fraction            *float64 `json:"receiver_loss_p50_fraction,omitempty"`
-	ReceiverLossP95Fraction            *float64 `json:"receiver_loss_p95_fraction,omitempty"`
-	ReceiverLossMaxFraction            *float64 `json:"receiver_loss_max_fraction,omitempty"`
-	rttSamplesMS                       []float64 `json:"-"`
-	lossSamples                        []float64 `json:"-"`
+	EligibleSubscriptions             int       `json:"eligible_subscriptions"`
+	ReceiverReportFreshSubscriptions  int       `json:"receiver_report_fresh_subscriptions"`
+	ReceiverRTTFreshSubscriptions     int       `json:"receiver_rtt_fresh_subscriptions"`
+	ReceiverFeedbackFreshnessWindowMS int       `json:"receiver_feedback_freshness_window_ms"`
+	ReceiverRTTP50MS                  *float64  `json:"receiver_rtt_p50_ms,omitempty"`
+	ReceiverRTTP95MS                  *float64  `json:"receiver_rtt_p95_ms,omitempty"`
+	ReceiverLossP50Fraction           *float64  `json:"receiver_loss_p50_fraction,omitempty"`
+	ReceiverLossP95Fraction           *float64  `json:"receiver_loss_p95_fraction,omitempty"`
+	ReceiverLossMaxFraction           *float64  `json:"receiver_loss_max_fraction,omitempty"`
+	rttSamplesMS                      []float64 `json:"-"`
+	lossSamples                       []float64 `json:"-"`
 }
 
 func (metrics *sfuReceiverFeedbackMetrics) add(other sfuReceiverFeedbackMetrics) {
@@ -472,8 +519,8 @@ func nearestRankPercentile(samples []float64, percentile int) *float64 {
 func (router *sfuRouter) receiverFeedbackStats(now time.Time) sfuReceiverFeedbackMetrics {
 	metrics := sfuReceiverFeedbackMetrics{
 		ReceiverFeedbackFreshnessWindowMS: int(sfuReceiverFeedbackFreshnessWindow / time.Millisecond),
-		rttSamplesMS: []float64{},
-		lossSamples:  []float64{},
+		rttSamplesMS:                      []float64{},
+		lossSamples:                       []float64{},
 	}
 	if router == nil {
 		return metrics
@@ -607,11 +654,11 @@ type sfuServerStats struct {
 	Subscriptions int            `json:"subscriptions"`
 	Rooms         []sfuRoomStats `json:"rooms"`
 	sfuForwardingMetrics
-	ReceiverFeedback *sfuReceiverFeedbackMetrics `json:"receiver_feedback,omitempty"`
-	ProcessCPUSeconds float64 `json:"process_cpu_seconds"`
-	ProcessCPUError   string  `json:"process_cpu_error,omitempty"`
-	ProcessHeapAlloc  uint64  `json:"process_heap_alloc_bytes"`
-	ProcessGoroutines int     `json:"process_goroutines"`
+	ReceiverFeedback  *sfuReceiverFeedbackMetrics `json:"receiver_feedback,omitempty"`
+	ProcessCPUSeconds float64                     `json:"process_cpu_seconds"`
+	ProcessCPUError   string                      `json:"process_cpu_error,omitempty"`
+	ProcessHeapAlloc  uint64                      `json:"process_heap_alloc_bytes"`
+	ProcessGoroutines int                         `json:"process_goroutines"`
 }
 
 func (server *m7hRemoteSFUServer) statsSnapshot() sfuServerStats {

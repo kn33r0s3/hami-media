@@ -5,8 +5,11 @@ identifiers or secret patterns, never rewrites anything.
 Usage: python3 scripts/leak-scan.py [root]
 Exit 0: no leaks. Exit 1: leaks found (listed with file:line).
 
-Scanned: .go, .md, .mod, .sum, .yml, .yaml, .sh, .py files under
-the repo root, except:
+Scanned for keys, whatever their type: all files that Git has or would
+take. A file with settings, a signing key or a database is a leak by itself.
+
+Scanned for all patterns: .go, .md, .mod, .sum, .yml, .yaml, .sh, .py files
+under the repo root, except:
 - scripts/leak-scan.py itself (it lists the patterns),
 - docs/archive/joblist/**/*.log (raw test evidence; it contains
   sandbox paths from stack traces by design and is not shipped
@@ -19,6 +22,7 @@ this tree) plus generic secret shapes. Test-only fixture keys in
 are not flagged; a real secret must never be added to a test.
 """
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -70,8 +74,48 @@ TEST_FIXTURE_MARKERS = (
 )
 
 
-def main() -> int:
+# Files that must never be committed, by name.
+PRIVATE_FILE = re.compile(r"(^|/)(\.env(?!\.example$)[^/]*|[^/]+\.(jks|keystore|sqlite|sqlite-wal|sqlite-shm))$")
+# A Hami key with a value, as in a settings file.
+FILLED_KEY = re.compile(
+    r"\bHAMI_(?:ADMIN_KEY|SFU_HMAC_KEY|SFU_TURN_REST_SECRET|SFU_TURN_PASSWORD|LIVE_KEYSTORE_PASSWORD)"
+    r"[ \t]*[=:][ \t]*[\"']?([A-Za-z0-9+/=_-]{16,})"
+)
+NOT_A_KEY = TEST_FIXTURE_MARKERS + ("replace", "your_")
+
+
+def git_files() -> list[str]:
+    """What Git has or would take with "git add"; nothing outside a repository."""
+    result = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        capture_output=True, text=True, check=False,
+    )
+    return [name for name in result.stdout.split("\0") if name] if result.returncode == 0 else []
+
+
+def scan_keys() -> int:
     bad = 0
+    for name in git_files():
+        path = ROOT / name
+        if PRIVATE_FILE.search(name):
+            print(f"LEAK {name}: a settings, key or database file")
+            bad += 1
+            continue
+        try:
+            text = path.read_text(errors="strict")
+        except (UnicodeDecodeError, OSError):
+            continue
+        for match in FILLED_KEY.finditer(text):
+            if any(marker in match.group(0).lower() for marker in NOT_A_KEY):
+                continue
+            line = text[: match.start()].count("\n") + 1
+            print(f"LEAK {name}:{line}: a Hami key with its value")
+            bad += 1
+    return bad
+
+
+def main() -> int:
+    bad = scan_keys()
     scanned = 0
     for path in sorted(ROOT.rglob("*")):
         if not path.is_file():

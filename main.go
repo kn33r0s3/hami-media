@@ -28,6 +28,7 @@ import (
 	"runtime/debug"
 	runtimemetrics "runtime/metrics"
 	"runtime/pprof"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +40,7 @@ import (
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/nack"
+	"github.com/pion/interceptor/pkg/report"
 	"github.com/pion/logging"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -56,6 +58,7 @@ const (
 	audioSampleRate                = 8000
 	audioSamplesFrame              = audioSampleRate / 50
 	sfuNACKHistoryPackets          = 512
+	sfuPacketCachePackets          = 1024
 	sfuScaleMaxViewersPerPublisher = 500
 	sfuScaleMaxViewers             = 10000
 	// M9-H is an exact logical-event topology contract. It deliberately
@@ -97,10 +100,11 @@ const (
 	// value (sfuRetransmitWindow, default 500 ms, set by
 	// -nack-max-queue-age) drives all three retransmit horizons: the
 	// queue age before stale RTP is dropped (forwardQueuedRTP), the
-	// NACK aggregation/dedup window (selectNACKSequences,
-	// claimUpstreamForwardable), and the per-track packet-cache
-	// horizon (rememberPacket evicts packets older than the window).
-	// The 512-packet ring stays as a hard cap, not a horizon: at 5 fps
+	// upstream NACK dedup window (claimUpstreamForwardable; the viewer
+	// resend interval is a tenth of it, see nackResendInterval), and
+	// the minimum per-track packet-cache horizon (packetHorizon;
+	// registered tracks keep sfuPacketHistoryWindow).
+	// The sfuPacketCachePackets ring stays as a hard cap, not a horizon: at 5 fps
 	// it would otherwise hold ~34 s of packets. The window is safe
 	// with nackGapMaxAttempts = 1 (no NACK retries): detection is ~one
 	// frame interval (~200 ms at 5 fps), inside the window; a retry at
@@ -111,9 +115,10 @@ const (
 	// again drowns the router (16.7M retransmits for 306k NACKs in
 	// attempt 7) and starves the subscription's ReadRTCP loop, so
 	// PLI/FIR never get read. Remember each retransmitted sequence for
-	// one window and skip duplicates inside it; serve at most
+	// nackResendInterval and skip duplicates inside it; serve at most
 	// maxSequencesPerNACK sequences from one NACK and let the viewer
-	// re-NACK the rest.
+	// re-NACK the rest. A sequence NACKed again after nackResendInterval
+	// is a lost retransmission, not a duplicate, and is resent.
 	// FIX 31: mid-run NACK recovery. The viewer light API has no Pion
 	// NACK generator (it was the NACK-storm source), so the viewer
 	// ReadRTP loop detects sequence gaps itself (nackGapTracker) and
@@ -148,7 +153,41 @@ const (
 	maxNACKPairsPerRTCPPacket = math.MaxUint8 - 2
 	nackQueueSize             = 64
 	defaultRetransmitWindow   = 500 * time.Millisecond
-	sfuProcessNACKBudget      = 2048
+	// sfuPacketHistoryWindow is how long a registered track's shared
+	// packetCache serves viewer NACKs. It outlasts sfuRetransmitWindow so
+	// viewers with long round trips are still repaired. The cost is per
+	// track, not per viewer, and sfuPacketCachePackets caps it.
+	sfuPacketHistoryWindow = 2 * time.Second
+	// A new viewer starts from a keyframe of at most startKeyframeMaxAge, so
+	// that what it loses while it catches up is still in the history. A join
+	// asks for a new keyframe when the newest is older than
+	// startKeyframeRefreshAge: the viewer still has to connect.
+	startKeyframeMaxAge     = 1500 * time.Millisecond
+	startKeyframeRefreshAge = time.Second
+	// startKeyframeWait is how long a new viewer waits for a keyframe before
+	// it gets live packets. Some encoders never send one.
+	startKeyframeWait = 2 * time.Second
+	// startPollInterval is how often it looks for its connection and a keyframe.
+	startPollInterval = 10 * time.Millisecond
+	// A viewer that starts from the history is behind the live video. Many
+	// connections have no room to send it faster: their queue overflows, and the
+	// repairs keep it full. So the viewer stays behind until the next keyframe
+	// and continues live from there. After startLagLimit it asks for one. It
+	// catches up faster than real time, leaving out startCatchUp percent of the
+	// time, only if it is behind by less than startShortLag or no keyframe comes.
+	// startIsLive is used instead when nothing is left to send.
+	startLagLimit = time.Second
+	startShortLag = 150 * time.Millisecond
+	startCatchUp  = 20
+	startIsLive   = 90
+	// silentLayerTime is how long a viewer's layer may send nothing while other
+	// layers send, and beginLayerTime how long it may take after the viewer came.
+	silentLayerTime = 500 * time.Millisecond
+	beginLayerTime  = time.Second
+	// viewerKeyframeGap is the least time between two keyframe requests that
+	// viewers cause on one track. Every keyframe costs every viewer bandwidth.
+	viewerKeyframeGap    = 500 * time.Millisecond
+	sfuProcessNACKBudget = 2048
 	// Job 4.5: NACK feedback-age profiles. A queued NACK (or PLI/FIR)
 	// is stale when it has waited longer than the profile's age —
 	// the interactive profile drops stale feedback fastest (a
@@ -255,6 +294,12 @@ var clientSocketReadBufferSize = "0"
 var routerSocketReadBufferSize = "8388608"
 
 var rtpMonotonicStart = time.Now()
+
+// monotonicNanos is the time since start, which a change of the system clock
+// does not affect.
+func monotonicNanos(at time.Time) int64 {
+	return at.Sub(rtpMonotonicStart).Nanoseconds()
+}
 
 var rtpForwardLatencyBuckets = [...]time.Duration{
 	time.Millisecond,
@@ -1189,7 +1234,7 @@ func main() {
 	)
 	// Part 4: standalone serve flags for -mode=serve.
 	serveListen := flag.String("serve-listen", "127.0.0.1:8080", "listen address for -mode=serve")
-	servePublicIP := flag.String("serve-public-ip", "", "explicit public ICE candidate IP (IPv4 or IPv6) for -mode=serve; also configure firewall UDP range")
+	servePublicIP := flag.String("serve-public-ip", "", "explicit public ICE candidate IP (IPv4 or IPv6) for -mode=serve; also configure firewall UDP range; a private LAN address also needs HAMI_SFU_ICE_PRIVATE_NETWORK=true")
 	// FIX 25: cell-sharded capacity run (see runLocalSFUCellShardedProof).
 	// N worker subprocesses, each a complete single-process room for
 	// publishers/N tracks. 1 = the historical single-process run.
@@ -5812,6 +5857,23 @@ type upstreamFeedback struct {
 }
 
 type sfuPublishedTrack struct {
+	// recoveryKeyframeAt is when Hami last requested a recovery keyframe from
+	// this track (Unix nanoseconds).
+	recoveryKeyframeAt atomic.Int64
+	// keyframeWanted is a viewer whose keyframe request came too soon after
+	// the last one. forwardTrack sends it later, unless a keyframe comes first.
+	keyframeWanted atomic.Pointer[sfuSubscription]
+	// lastPacketAt is when the last packet with media came, in monotonicNanos.
+	lastPacketAt atomic.Int64
+	// thirdFrameAt is when the frame before the last two came. packetMu guards
+	// frameAt, the times of those two.
+	thirdFrameAt atomic.Int64
+	frameAt      [2]int64
+	// See sentKbps. packetMu guards rateSince and rateBytes.
+	averageKbps, currentKbps atomic.Int64
+	rateSince                time.Time
+	rateBytes                int
+
 	key           sfuTrackKey
 	remote        *webrtc.TrackRemote
 	kind          string
@@ -5846,18 +5908,21 @@ type sfuPublishedTrack struct {
 
 	packetMu    sync.Mutex
 	packetCache map[uint16]*rtp.Packet
-	packetOrder [sfuNACKHistoryPackets]uint16
+	packetOrder [sfuPacketCachePackets]uint16
 	packetStart int
 	packetCount int
 	// Job 4.3: packetReceivedAt records when each cached packet was
 	// received, for the time-based cache horizon: rememberPacket
-	// evicts packets older than sfuRetransmitWindow (the ring stays
+	// evicts packets older than packetHorizon (the ring stays
 	// as a hard cap). packetClock is the clock for receipt times —
 	// nil means time.Now; tests inject a fake clock to control time
 	// exactly. Both are guarded by packetMu.
-	packetReceivedAt        map[uint16]time.Time
+	packetReceivedAt map[uint16]time.Time
+	// packetHistory is the cache horizon; zero means sfuRetransmitWindow.
+	packetHistory           time.Duration
 	packetClock             func() time.Time
 	lastSequence            uint16
+	lastKeyframe            *rtp.Packet // the newest packet that starts an H.264 IDR
 	packetCachePackets      atomic.Int64
 	packetCachePayloadBytes atomic.Int64
 	// upstreamNACKClaims deduplicates shared upstream loss while
@@ -5877,6 +5942,15 @@ type sfuViewer struct {
 	peer          *webrtc.PeerConnection
 	allowed       map[sfuTrackKey]struct{}
 	subscriptions map[sfuTrackKey]*sfuSubscription
+}
+
+const startClockRate = 90000 // of H.264, always
+
+// startSpan is a part of a viewer's start. Units are those of timestamps.
+type startSpan struct {
+	from    uint32 // timestamp of its first frame
+	lag     uint32 // how much later than live the viewer got that frame
+	catchUp uint32 // how fast the lag ends, in percent of the time; 0: it stays
 }
 
 type sfuSubscription struct {
@@ -5899,11 +5973,17 @@ type sfuSubscription struct {
 	hasOutputSequence   bool
 	lastOutputTimestamp uint32
 	hasOutputTimestamp  bool
-	nackRoutes          map[uint16]sfuNACKRoute
-	nackRouteOrder      [sfuNACKHistoryPackets]sfuNACKRouteOrder
-	nackRouteStart      int
-	nackRouteCount      int
-	nextNACKRouteID     uint64
+	// switchSequence is where the active layer starts. Older packets of that
+	// layer have no free output number and are dropped while switchGuard is on.
+	switchSequence uint16
+	switchGuard    bool
+	nackRoutes     map[uint16]sfuNACKRoute
+	// nackRouteOrder is a ring of sfuPacketCachePackets entries, allocated on
+	// the first rewritten packet: only adaptive viewers need routes.
+	nackRouteOrder  []sfuNACKRouteOrder
+	nackRouteStart  int
+	nackRouteCount  int
+	nextNACKRouteID uint64
 	// Job 4.6: deterministic fault injection for this viewer. When
 	// set, writeRTP drops selected packets before the downtrack, so
 	// a test can lose a packet (or a frame) and watch the NACK /
@@ -5926,14 +6006,31 @@ type sfuSubscription struct {
 	layerStepDowns   atomic.Uint64
 	layerFiltered    atomic.Uint64
 	slowViewerDrops  atomic.Uint64
+	// restoreLayers uses these to end a step-down (monotonicNanos).
+	lastQueueDropAt  atomic.Int64
+	layersRestoredAt atomic.Int64
+	layerRestoreHold atomic.Int64
 	router           *sfuRouter
 	h264Video        bool
 	viewerPeer       *webrtc.PeerConnection
 	downTrack        *webrtc.TrackLocalStaticRTP
 	sender           *webrtc.RTPSender
 
-	mu                        sync.RWMutex
-	active                    bool
+	mu     sync.RWMutex
+	active bool
+	// starting holds live packets back until startFromHistory has sent the
+	// viewer everything up to them. Guarded by mu; only nackWorker clears it.
+	starting bool
+	// The start already sent startSource's packets up to startSequence.
+	startSource   *sfuPublishedTrack
+	startSequence uint16
+	// nackWorker owns the rest. See startTimestamp.
+	startedAt   time.Time
+	startedFrom *sfuPublishedTrack
+	startSpans  []startSpan
+	// sequenceSkip is what a viewer without layers has to subtract from the
+	// publisher's sequence numbers. See skipTo.
+	sequenceSkip              uint16
 	statsMu                   sync.Mutex
 	feedback                  sfuFeedbackCounts
 	lastPLIAt                 time.Time
@@ -5948,29 +6045,37 @@ type sfuSubscription struct {
 	// attempt 8). Owned by the nackWorker goroutine only — handleNACK's
 	// sole caller since attempt 10 — so no lock guards it.
 	retransmittedAt map[uint16]time.Time
-	nackQueue       chan queuedNACK
-	rtpQueueClosed  bool
+	// noteRecoveryPacket owns these, on the same goroutine.
+	recoveryFrameOpen      bool
+	recoveryFrameTimestamp uint32
+	recoveryFrameStart     uint16
+	repairFloor            uint16
+	repairFloorAt          time.Time
+	withheldAt             time.Time    // see leavesLayer; zero while video is sent
+	othersSendSince        atomic.Int64 // when the first frame of another layer came, in monotonicNanos
+	nackQueue              chan queuedNACK
+	rtpQueueClosed         bool
 	// nackQueueClosed records that nackQueue was closed; guarded by mu.
-	nackQueueClosed       bool
-	nackInFlight          atomic.Uint64
-	writeRTPOverride      func(*rtp.Packet) error
-	rembReceived          atomic.Uint64
-	bandwidthEstimateKbps atomic.Int64
+	nackQueueClosed            bool
+	nackInFlight               atomic.Uint64
+	writeRTPOverride           func(*rtp.Packet) error
+	rembReceived               atomic.Uint64
+	bandwidthEstimateKbps      atomic.Int64
 	rttKnown                   atomic.Bool
 	rttMs                      atomic.Int64
 	rttObservedAtUnixNano      atomic.Int64
 	receiverReportFractionLost atomic.Uint32
 	receiverReportAtUnixNano   atomic.Int64
 	srSentAtByLSR              map[uint32]time.Time
-	ridSwitches           atomic.Uint64
-	rtpQueueEnqueued      atomic.Uint64
-	rtpQueueDequeued      atomic.Uint64
-	rtpQueueDropped       atomic.Uint64
-	rtpIntentionalShed    atomic.Uint64
-	rtpWriteSucceeded     atomic.Uint64
-	rtpWriteFailed        atomic.Uint64
-	rtpQueueLimit         atomic.Int64
-	forwardingSample      func(time.Duration)
+	ridSwitches                atomic.Uint64
+	rtpQueueEnqueued           atomic.Uint64
+	rtpQueueDequeued           atomic.Uint64
+	rtpQueueDropped            atomic.Uint64
+	rtpIntentionalShed         atomic.Uint64
+	rtpWriteSucceeded          atomic.Uint64
+	rtpWriteFailed             atomic.Uint64
+	rtpQueueLimit              atomic.Int64
+	forwardingSample           func(time.Duration)
 }
 
 type sfuRouter struct {
@@ -5992,32 +6097,44 @@ type sfuRouter struct {
 	// Job 4.5: the router's NACK feedback-age profile (from
 	// HAMI_SFU_NACK_PROFILE, default broadcast). subscribe() copies
 	// it onto each subscription.
-	nackProfile                    sfuNACKProfile
-	egressShardCount               int
-	feedbackSenderSSRC             uint32
-	closed                         bool
-	m7hPublisherReceiveStats       map[string]*m7hPublisherReceiveStats
-	lastKeyframeRequestByPublisher map[string]time.Time
-	forwardingErrors               []string
-	rtpForwarded                   atomic.Uint64
-	rtpIngressPackets              atomic.Uint64
-	rtpIngressPayloadBytes         atomic.Uint64
-	rtpForwardPayloadBytes         atomic.Uint64
-	rtpQueueDropped                atomic.Uint64
-	rtpIntentionalShed             atomic.Uint64
-	rtpQueueDropShed               atomic.Uint64
-	rtpDropped                     atomic.Uint64
-	rtpRecoveryNanos               atomic.Uint64
-	rtpRecoverySamples             atomic.Uint64
-	rtpRecoveryMaxNanos            atomic.Uint64
-	rtpForwardNanos                atomic.Uint64
-	rtpForwardSamples              atomic.Uint64
-	rtpForwardBuckets              [rtpForwardLatencyBucketCount]atomic.Uint64
-	rtpQueueWaitNanos              atomic.Uint64
-	rtpQueueWaitSamples            atomic.Uint64
-	rtpQueueWaitBuckets            [rtpForwardLatencyBucketCount]atomic.Uint64
-	nackPending                    atomic.Uint64
-	nackProcessDropped             atomic.Uint64
+	nackProfile sfuNACKProfile
+	// redundantNACKRepair sends the first retransmission of a packet twice, so
+	// one more loss does not cost the viewer another NACK round trip. H.264
+	// parameter sets, a small packet per keyframe, go out twice at once. Serve
+	// mode sets it.
+	redundantNACKRepair bool
+	// joinFromHistory gives a new H.264 viewer its first picture from the
+	// track's shared packet history and merges viewers' keyframe requests, so
+	// that a mass join costs one keyframe or none.
+	// Serve mode sets it.
+	joinFromHistory bool
+	// demandChanged runs when a viewer needs a video layer that may be paused.
+	// Serve mode sets it.
+	demandChanged            func(sfuTrackKey)
+	egressShardCount         int
+	feedbackSenderSSRC       uint32
+	closed                   bool
+	m7hPublisherReceiveStats map[string]*m7hPublisherReceiveStats
+	forwardingErrors         []string
+	rtpForwarded             atomic.Uint64
+	rtpIngressPackets        atomic.Uint64
+	rtpIngressPayloadBytes   atomic.Uint64
+	rtpForwardPayloadBytes   atomic.Uint64
+	rtpQueueDropped          atomic.Uint64
+	rtpIntentionalShed       atomic.Uint64
+	rtpQueueDropShed         atomic.Uint64
+	rtpDropped               atomic.Uint64
+	rtpRecoveryNanos         atomic.Uint64
+	rtpRecoverySamples       atomic.Uint64
+	rtpRecoveryMaxNanos      atomic.Uint64
+	rtpForwardNanos          atomic.Uint64
+	rtpForwardSamples        atomic.Uint64
+	rtpForwardBuckets        [rtpForwardLatencyBucketCount]atomic.Uint64
+	rtpQueueWaitNanos        atomic.Uint64
+	rtpQueueWaitSamples      atomic.Uint64
+	rtpQueueWaitBuckets      [rtpForwardLatencyBucketCount]atomic.Uint64
+	nackPending              atomic.Uint64
+	nackProcessDropped       atomic.Uint64
 }
 
 func queueCapacityOrDefault(capacity, defaultCapacity int) int {
@@ -6113,7 +6230,8 @@ func (shard *sfuEgressShard) recordQueueDrop() {
 
 	recorded := false
 	for _, subscription := range subscriptions {
-		if !subscription.isActive() {
+		// A viewer that is starting reads the packet from the history.
+		if !subscription.isActive() || subscription.isStarting() {
 			continue
 		}
 		recorded = true
@@ -6587,17 +6705,16 @@ func newSFURouter(api *webrtc.API) (*sfuRouter, error) {
 		return nil, err
 	}
 	router := &sfuRouter{
-		publishers:                     make(map[string]*webrtc.PeerConnection),
-		tracks:                         make(map[sfuTrackKey]*sfuPublishedTrack),
-		viewers:                        make(map[string]*sfuViewer),
-		expectedRIDs:                   make(map[string][]string),
-		faultInjectors:                 make(map[string]*faultInjector),
-		nackProfile:                    nackProfile,
-		egressShardCount:               egressShardCount,
-		rtpQueueCapacity:               sfuRTPQueueSize,
-		egressQueueCapacity:            sfuEgressShardQueueSize,
-		feedbackSenderSSRC:             senderSSRC,
-		lastKeyframeRequestByPublisher: make(map[string]time.Time),
+		publishers:          make(map[string]*webrtc.PeerConnection),
+		tracks:              make(map[sfuTrackKey]*sfuPublishedTrack),
+		viewers:             make(map[string]*sfuViewer),
+		expectedRIDs:        make(map[string][]string),
+		faultInjectors:      make(map[string]*faultInjector),
+		nackProfile:         nackProfile,
+		egressShardCount:    egressShardCount,
+		rtpQueueCapacity:    sfuRTPQueueSize,
+		egressQueueCapacity: sfuEgressShardQueueSize,
+		feedbackSenderSSRC:  senderSSRC,
 	}
 	fmt.Fprintf(os.Stderr, "hami SFU egress shards: count=%d\n", egressShardCount)
 	return router, nil
@@ -6935,6 +7052,7 @@ func (r *sfuRouter) registerTrack(publisherID string, remote *webrtc.TrackRemote
 		firstFrameReady: make(chan struct{}),
 		upstreamQueue:   make(chan upstreamFeedback, 1024),
 		packetCache:     make(map[uint16]*rtp.Packet, sfuNACKHistoryPackets),
+		packetHistory:   sfuPacketHistoryWindow,
 	}
 	// Initialize the immutable shard slice before publishing the track in
 	// r.tracks; stats and forwarding readers may inspect it immediately.
@@ -7135,6 +7253,7 @@ func (r *sfuRouter) subscribe(viewerID string, key sfuTrackKey) error {
 		rtpQueue:         make(chan queuedRTP, queueCapacityOrDefault(r.rtpQueueCapacity, sfuRTPQueueSize)),
 		nackQueue:        make(chan queuedNACK, nackQueueSize),
 	}
+	subscription.starting = r.joinFromHistory && subscription.h264Video
 	if len(candidateSources) > 1 {
 		subscription.adaptiveSourceMode.Store(true)
 		subscription.activeSource.Store(source)
@@ -7169,11 +7288,43 @@ func (r *sfuRouter) subscribe(viewerID string, key sfuTrackKey) error {
 	// Job 4.7: a new viewer starts at the top layer.
 	subscription.setMaxLayer(layerDelta)
 	viewer.subscriptions[key] = subscription
+	needsKeyframe := subscription.starting && !source.hasKeyframe(startKeyframeRefreshAge)
 	r.mu.Unlock()
 
+	r.noteDemand(source.key)
+	if needsKeyframe {
+		r.requestRecoveryKeyframe(subscription)
+	}
 	go r.forwardFeedback(subscription)
 	go r.nackWorker(subscription)
 	return nil
+}
+
+func (r *sfuRouter) noteDemand(key sfuTrackKey) {
+	if r != nil && r.demandChanged != nil {
+		r.demandChanged(key)
+	}
+}
+
+// neededVideo lists the video layers of a publisher and whether a viewer needs
+// each of them.
+func (r *sfuRouter) neededVideo(publisherID string) map[*sfuPublishedTrack]bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	needed := make(map[*sfuPublishedTrack]bool)
+	for key, track := range r.tracks {
+		if key.PublisherID != publisherID || track.kind != "video" {
+			continue
+		}
+		needed[track] = false
+		for _, subscription := range track.subscribers {
+			if subscription.needsSource(track) {
+				needed[track] = true
+				break
+			}
+		}
+	}
+	return needed
 }
 
 func (r *sfuRouter) unsubscribe(viewerID string, key sfuTrackKey) error {
@@ -8919,6 +9070,7 @@ type m7hRemotePublisherState struct {
 type m7hRemoteSFUServer struct {
 	router          *sfuRouter
 	apis            []*webrtc.API
+	viewerAPI       *webrtc.API // for viewer peers; nil means apis
 	muxes           []ice.UDPMux
 	muxByShard      []ice.UDPMux
 	settingsByShard []webrtc.SettingEngine
@@ -8955,7 +9107,17 @@ type m7hRemoteSFUServer struct {
 	maxRoomSubscribers          int
 	allowTestFaultInjection     bool
 	allowManagedRuntimeControls bool
+	redundantNACKRepair         bool
+	demandChanged               func(room string, key sfuTrackKey) // set before the server answers requests
+	joinFromHistory             bool
+	closedRooms                 sfuForwardingMetrics // totals of closed rooms, on the root server; guarded by mu
+	servedTotals                [4]uint64            // highest counters served by /metrics; guarded by mu
 	httpServer                  *http.Server
+
+	// closing ends when this room starts to close, so that requests waiting for
+	// a track do not hold up the drain. Both are nil outside a room manager.
+	closing      context.Context
+	beginClosing context.CancelFunc
 }
 
 func runM7HSFUServer(
@@ -9139,7 +9301,11 @@ func (server *m7hRemoteSFUServer) handleHealth(token string) http.HandlerFunc {
 }
 
 func decodeM7HJSON(w http.ResponseWriter, r *http.Request, target any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+	return decodeLimitedJSON(w, r, target, 4<<20)
+}
+
+func decodeLimitedJSON(w http.ResponseWriter, r *http.Request, target any, limit int64) error {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	decoder := json.NewDecoder(r.Body)
 	if err := decoder.Decode(target); err != nil {
 		return fmt.Errorf("decode local M7-H request: %w", err)
@@ -9322,7 +9488,21 @@ func answerM7HRemoteOffer(
 	if local == nil {
 		return "", errors.New("local M7-H answer is missing after ICE gathering")
 	}
+	if !strings.Contains(local.SDP, "a=candidate:") {
+		return "", errNoMediaPort
+	}
 	return local.SDP, nil
+}
+
+// errNoMediaPort means that the answer has no address for the client to use.
+var errNoMediaPort = errors.New("the server has no free media port: widen its UDP port range or lower its limits")
+
+// answerErrorStatus is the HTTP status for a failed answerM7HRemoteOffer.
+func answerErrorStatus(err error) int {
+	if errors.Is(err, errNoMediaPort) {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusBadRequest
 }
 
 func (server *m7hRemoteSFUServer) handlePublisherReady(token string) http.HandlerFunc {
@@ -10011,6 +10191,10 @@ func (r *sfuRouter) errorsSnapshot() []string {
 	return append([]string(nil), r.forwardingErrors...)
 }
 
+// maxForwardingErrors bounds what a router keeps. The first errors usually
+// explain the later ones, and the log has them all.
+const maxForwardingErrors = 1000
+
 func (r *sfuRouter) recordError(err error) {
 	if err == nil {
 		return
@@ -10018,7 +10202,7 @@ func (r *sfuRouter) recordError(err error) {
 	log.Printf("sfuRouter error: %v", err)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.closed {
+	if !r.closed && len(r.forwardingErrors) < maxForwardingErrors {
 		r.forwardingErrors = append(r.forwardingErrors, err.Error())
 	}
 }
@@ -10453,7 +10637,14 @@ func (r *sfuRouter) enqueueRTPFromSourceWithCopy(
 	enqueuedAt time.Time,
 	forceCopy bool,
 ) {
-	if subscription == nil || subscription.filterLayer(layer) {
+	if subscription == nil {
+		return
+	}
+	if subscription.filterLayer(layer) {
+		// Nothing else repeats the request while a stepped-down viewer waits.
+		if subscription.restoreLayers(enqueuedAt) || subscription.keyframeNeededAt.Load() != 0 {
+			r.requestRecoveryKeyframe(subscription)
+		}
 		return
 	}
 	dropped, err := subscription.enqueueRTPFromSourceWithCopy(source, packet, layer, enqueuedAt, forceCopy)
@@ -10463,8 +10654,14 @@ func (r *sfuRouter) enqueueRTPFromSourceWithCopy(
 		r.recordRTPIntentionalShed(subscription)
 		r.requestRecoveryKeyframe(subscription)
 		subscription.recordQueueFullDrop()
-	} else {
+	} else if source == nil || source == subscription.currentSource() {
 		subscription.recordSuccessfulEnqueue()
+	}
+	if packet != nil && packet.Marker {
+		subscription.leaveSilentLayer(source, enqueuedAt)
+	}
+	if packet != nil && packet.Marker && subscription.waitsForSource(source, enqueuedAt) {
+		r.requestSourceKeyframe(source, subscription)
 	}
 	if err != nil && subscription.isActive() {
 		r.rtpDropped.Add(1)
@@ -10472,6 +10669,10 @@ func (r *sfuRouter) enqueueRTPFromSourceWithCopy(
 			subscription.key.TrackID, subscription.viewerID, err))
 	}
 }
+
+// maxUnreadableRTPPackets is how many reads in a row may fail before a track is
+// treated as closed.
+const maxUnreadableRTPPackets = 100
 
 func (r *sfuRouter) forwardTrack(source *sfuPublishedTrack) {
 	// The track codec never changes; classify every packet against it.
@@ -10481,8 +10682,15 @@ func (r *sfuRouter) forwardTrack(source *sfuPublishedTrack) {
 	// cachedVersion starts at the all-ones sentinel so the first
 	// packet always builds the snapshot (the counter starts at 0).
 	cachedVersion := ^uint64(0)
+	unreadable := 0
 	for {
 		packet, _, err := source.remote.ReadRTP()
+		// One malformed packet must not end the track. A run of failures means
+		// that the track itself is gone.
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) && unreadable < maxUnreadableRTPPackets {
+			unreadable++
+			continue
+		}
 		if err != nil {
 			r.mu.RLock()
 			active := !r.closed && r.tracks[source.key] == source
@@ -10495,6 +10703,12 @@ func (r *sfuRouter) forwardTrack(source *sfuPublishedTrack) {
 			}
 			return
 		}
+		unreadable = 0
+		// The extension IDs and values belong to the publisher's connection. A
+		// viewer negotiates its own IDs, so it would misread them.
+		packet.Header.Extension = false
+		packet.Header.ExtensionProfile = 0
+		packet.Header.Extensions = nil
 		if source.m7hReceiveStats != nil {
 			source.m7hReceiveStats.packets.Add(1)
 			source.m7hReceiveStats.lastPacketUnixNanos.Store(time.Now().UnixNano())
@@ -10528,6 +10742,13 @@ func (r *sfuRouter) forwardTrack(source *sfuPublishedTrack) {
 		r.rtpIngressPayloadBytes.Add(uint64(len(packet.Payload)))
 		l := layerClassifier.classify(codec, packet)
 		source.rememberPacket(packet, l)
+		if source.keyframeWanted.Load() != nil {
+			if l == layerKey {
+				source.keyframeWanted.Store(nil)
+			} else {
+				r.requestWantedKeyframe(source)
+			}
+		}
 		if packet.Marker {
 			source.firstFrameOnce.Do(func() { close(source.firstFrameReady) })
 		}
@@ -10591,6 +10812,17 @@ func (t *sfuPublishedTrack) rememberPacket(packet *rtp.Packet, l packetLayer) {
 	// frames after it. The layer argument is retained for the caller's
 	// classification; it no longer gates caching.
 	t.lastSequence = sequence
+	if len(packet.Payload) > 0 { // browsers measure their upload with empty packets
+		t.lastPacketAt.Store(monotonicNanos(now))
+		t.countRate(len(packet.Payload), now)
+		if packet.Marker {
+			t.thirdFrameAt.Store(t.frameAt[0])
+			t.frameAt = [2]int64{t.frameAt[1], monotonicNanos(now)}
+		}
+	}
+	if l == layerKey && isH264IDRStart(packet.Payload) {
+		t.lastKeyframe = packet
+	}
 	// TrackRemote.ReadRTP returns an owned packet; forwarding and retransmission
 	// paths clone before writing, so retain it directly instead of duplicating its payload.
 	if _, exists := t.packetCache[sequence]; exists {
@@ -10628,6 +10860,33 @@ func (t *sfuPublishedTrack) rememberPacket(packet *rtp.Packet, l packetLayer) {
 	t.packetCachePayloadBytes.Add(int64(len(packet.Payload)))
 }
 
+// sentKbps returns what the track sends on average, and what it sends now if that
+// is less. Both are 0 for a track that has just begun.
+func (t *sfuPublishedTrack) sentKbps() (average, current int) {
+	average = int(t.averageKbps.Load())
+	return average, min(average, int(t.currentKbps.Load()))
+}
+
+// countRate counts a packet for sentKbps. The caller holds packetMu.
+func (t *sfuPublishedTrack) countRate(bytes int, now time.Time) {
+	if t.rateSince.IsZero() {
+		t.rateSince = now
+		return
+	}
+	t.rateBytes += bytes
+	span := now.Sub(t.rateSince).Milliseconds()
+	if span < 250 {
+		return
+	}
+	kbps := int64(t.rateBytes) * 8 / span
+	t.currentKbps.Store(kbps)
+	if average := t.averageKbps.Load(); average != 0 {
+		kbps = average + (kbps-average)/8 // about two seconds
+	}
+	t.averageKbps.Store(kbps)
+	t.rateSince, t.rateBytes = now, 0
+}
+
 // movePacketToReceiptTail keeps packetOrder aligned with packetReceivedAt
 // when a sequence is refreshed. Callers must hold packetMu.
 func (t *sfuPublishedTrack) movePacketToReceiptTail(sequence uint16) {
@@ -10656,11 +10915,17 @@ func (t *sfuPublishedTrack) packetClockNow() time.Time {
 	return time.Now()
 }
 
-// evictExpiredPackets drops cached packets older than the single
-// retransmit window (Job 4.3). Callers must hold packetMu. The ring
+// packetHorizon is how long packets stay available for retransmission: never
+// less than the retransmit window, longer for tracks with packetHistory set.
+func (t *sfuPublishedTrack) packetHorizon() time.Duration {
+	return max(t.packetHistory, sfuRetransmitWindow)
+}
+
+// evictExpiredPackets drops cached packets older than packetHorizon
+// (Job 4.3). Callers must hold packetMu. The ring
 // is in receipt order, so the head is always the oldest: evict from
-// the head while it is expired. The 512-packet ring stays as a hard
-// cap (rememberPacket still evicts the head when full); the window is
+// the head while it is expired. The sfuPacketCachePackets ring stays as
+// a hard cap (rememberPacket still evicts the head when full); time is
 // the horizon, the ring is the bound. A sequence with no receipt time
 // must not happen (every cached sequence records one); refuse to
 // guess and stop instead of evicting on missing evidence.
@@ -10668,7 +10933,7 @@ func (t *sfuPublishedTrack) evictExpiredPackets(now time.Time) {
 	for t.packetCount > 0 {
 		oldest := t.packetOrder[t.packetStart]
 		receivedAt, ok := t.packetReceivedAt[oldest]
-		if !ok || now.Sub(receivedAt) <= sfuRetransmitWindow {
+		if !ok || now.Sub(receivedAt) <= t.packetHorizon() {
 			return
 		}
 		t.packetCachePayloadBytes.Add(-int64(len(t.packetCache[oldest].Payload)))
@@ -10681,7 +10946,7 @@ func (t *sfuPublishedTrack) evictExpiredPackets(now time.Time) {
 }
 
 func (t *sfuPublishedTrack) cachedPackets(sequences []uint16) ([]*rtp.Packet, []uint16) {
-	packets, missing, _ := t.cachedPacketsForDeadline(sequences, sfuRetransmitWindow)
+	packets, missing, _ := t.cachedPacketsForDeadline(sequences, t.packetHorizon())
 	return packets, missing
 }
 
@@ -10890,6 +11155,72 @@ func releaseQueuedRTP(queued queuedRTP) {
 	}
 }
 
+// recentKeyframe returns the newest cached IDR start, or nil if it is older
+// than maxAge. Callers must hold packetMu.
+func (t *sfuPublishedTrack) recentKeyframe(maxAge time.Duration) *rtp.Packet {
+	packet := t.lastKeyframe
+	if packet == nil || t.packetCache[packet.SequenceNumber] != packet ||
+		t.packetClockNow().Sub(t.packetReceivedAt[packet.SequenceNumber]) > maxAge {
+		return nil
+	}
+	return packet
+}
+
+func (t *sfuPublishedTrack) hasKeyframe(maxAge time.Duration) bool {
+	t.packetMu.Lock()
+	defer t.packetMu.Unlock()
+	return t.recentKeyframe(maxAge) != nil
+}
+
+// keyframeCursor returns the sequence before the newest keyframe, including
+// the parameter sets that a browser sends in packets of their own before it. It
+// finds nothing while the first packets of that keyframe may be missing: a
+// viewer cannot decode the rest, and does not ask for what came before its
+// first packet.
+func (t *sfuPublishedTrack) keyframeCursor() (uint16, bool) {
+	t.packetMu.Lock()
+	defer t.packetMu.Unlock()
+	keyframe := t.recentKeyframe(startKeyframeMaxAge)
+	if keyframe == nil {
+		return 0, false
+	}
+	cursor := keyframe.SequenceNumber - 1
+	for previous := t.packetCache[cursor]; previous != nil && previous.Timestamp == keyframe.Timestamp; previous = t.packetCache[cursor] {
+		cursor--
+	}
+	first := cursor + 1
+	streamStart := t.packetOrder[t.packetStart] == first && t.packetCount < len(t.packetOrder)
+	if t.packetCache[cursor] == nil && !streamStart && !startsWithSPS(t.packetCache[first].Payload) {
+		return 0, false
+	}
+	return cursor, true
+}
+
+// startsWithSPS reports whether an H.264 packet begins with a sequence
+// parameter set, on its own or in an aggregation packet (STAP-A).
+func startsWithSPS(payload []byte) bool {
+	if len(payload) > 3 && payload[0]&0x1f == 24 {
+		payload = payload[3:]
+	}
+	return len(payload) > 0 && payload[0]&0x1f == 7
+}
+
+// packetAfter returns the next cached packet after cursor and when it arrived.
+// It looks past missing packets: the viewer's NACK repairs those.
+func (t *sfuPublishedTrack) packetAfter(cursor uint16) (*rtp.Packet, time.Time) {
+	t.packetMu.Lock()
+	defer t.packetMu.Unlock()
+	for offset := uint16(1); offset <= sfuPacketCachePackets; offset++ {
+		if packet := t.packetCache[cursor+offset]; packet != nil {
+			return packet, t.packetReceivedAt[packet.SequenceNumber]
+		}
+		if cursor == t.lastSequence {
+			break // level with the publisher: the reader needs packetMu too
+		}
+	}
+	return nil, time.Time{}
+}
+
 func (t *sfuPublishedTrack) latestSequence() uint16 {
 	t.packetMu.Lock()
 	defer t.packetMu.Unlock()
@@ -10939,6 +11270,22 @@ func (s *sfuSubscription) currentSource() *sfuPublishedTrack {
 	return s.source
 }
 
+// needsSource reports whether this viewer needs a layer: the one it gets, the
+// one it is about to switch to, or the lowest one, for when its connection
+// becomes bad.
+func (s *sfuSubscription) needsSource(source *sfuPublishedTrack) bool {
+	if !s.adaptiveSourceMode.Load() {
+		return true
+	}
+	if active := s.activeSource.Load(); active == nil || active == source {
+		return true
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.candidateSources) > 0 && s.candidateSources[0] == source ||
+		s.adaptation != nil && s.adaptation.wants(source.key.Layer)
+}
+
 func (s *sfuSubscription) addAdaptiveSource(source *sfuPublishedTrack) bool {
 	if source == nil {
 		return false
@@ -10977,7 +11324,8 @@ func (s *sfuSubscription) addAdaptiveSource(source *sfuPublishedTrack) bool {
 		right, _ := sfuRenditionRank(s.candidateSources[j].key.Layer)
 		return left < right
 	})
-	if !s.adaptiveSourceMode.Load() {
+	becomesAdaptive := !s.adaptiveSourceMode.Load()
+	if becomesAdaptive {
 		s.activeSource.Store(active)
 		s.adaptation = newAdaptiveRenditionController(active.key.Layer)
 	} else if s.activeSource.Load() == nil {
@@ -10997,6 +11345,9 @@ func (s *sfuSubscription) addAdaptiveSource(source *sfuPublishedTrack) bool {
 	}
 	if s.hasInputSequence == nil {
 		s.hasInputSequence = make(map[sfuTrackKey]bool, len(s.candidateSources))
+	}
+	if becomesAdaptive {
+		s.rtpSequenceOffsets[active.key] -= s.sequenceSkip // continue where prepareAdaptivePacket was
 	}
 	s.adaptiveSourceMode.Store(true)
 	return true
@@ -11057,6 +11408,7 @@ func (s *sfuSubscription) removeCandidateSource(source *sfuPublishedTrack, now t
 	}
 	if fallback != nil && s.adaptation != nil {
 		s.adaptation.forceTarget(fallback.key.Layer, now)
+		s.noteTarget(fallback.key.Layer)
 	}
 	return len(s.candidateSources)
 }
@@ -11068,7 +11420,7 @@ func (s *sfuSubscription) acceptSourcePacket(source *sfuPublishedTrack, packet *
 	if source == s.activeSource.Load() {
 		return true
 	}
-	if packet == nil || !isH264IDRStart(packet.Payload) || s.adaptation == nil {
+	if packet == nil || !startsH264Keyframe(packet.Payload) || s.adaptation == nil {
 		return false
 	}
 	s.mu.Lock()
@@ -11101,10 +11453,27 @@ func (s *sfuSubscription) acceptSourcePacket(source *sfuPublishedTrack, packet *
 	if s.hasOutputSequence {
 		s.rtpSequenceOffsets[source.key] = s.lastOutputSequence + 1 - packet.SequenceNumber
 	}
+	step := sourceFrameDurationTicks(source)
+	if s.hasOutputSequence {
+		s.adaptation.restartLoss(s.lastOutputSequence + 1)
+		stopped := s.withheldAt // when the viewer stopped getting video
+		if needed := s.keyframeNeededAt.Load(); needed != 0 {
+			if since := rtpMonotonicStart.Add(time.Duration(needed)); stopped.IsZero() || since.Before(stopped) {
+				stopped = since
+			}
+		}
+		if !stopped.IsZero() {
+			step += uint32(max(0, now.Sub(stopped).Seconds()) * startClockRate)
+			s.repairFloor, s.repairFloorAt = s.lastOutputSequence+1, now
+			s.withheldAt = time.Time{}
+		}
+	}
 	if s.hasOutputTimestamp {
-		s.rtpTimestampOffsets[source.key] = s.lastOutputTimestamp + sourceFrameDurationTicks(source) - packet.Timestamp
+		// forwardQueuedRTP adds the offset to the timestamp of the viewer's start.
+		s.rtpTimestampOffsets[source.key] = s.lastOutputTimestamp + step - s.startTimestamp(source, packet.Timestamp)
 	}
 	delete(s.hasInputSequence, source.key)
+	s.switchSequence, s.switchGuard = packet.SequenceNumber, s.hasOutputSequence
 	s.activeSource.Store(source)
 	if len(source.egressShards) > 0 {
 		s.egressShard = source.egressShards[egressShardIndex(s.viewerID, len(source.egressShards))]
@@ -11112,7 +11481,122 @@ func (s *sfuSubscription) acceptSourcePacket(source *sfuPublishedTrack, packet *
 	s.pendingRTPSource = nil
 	s.pendingRTPFrame = false
 	s.ridSwitches.Add(1)
+	if !isH264IDRStart(packet.Payload) {
+		s.markNeedsKeyframe() // parameter sets came first; hold deltas until the IDR
+	}
 	return true
+}
+
+// leavesLayer reports whether the viewer's link is overloaded and a lower layer
+// is next. Its queue is full then: more packets of the old layer would delay the
+// keyframe of the new one, or push it out. Only the nackWorker goroutine calls it.
+func (r *sfuRouter) leavesLayer(s *sfuSubscription, now time.Time) bool {
+	if !s.adaptiveSourceMode.Load() || s.adaptation == nil {
+		return false
+	}
+	layer, room := s.adaptation.escapeLayer(now)
+	if layer == "" {
+		return false
+	}
+	if s.isStarting() { // the start takes no packets of other layers and goes on
+		s.adaptation.restartHold()
+		return false
+	}
+	for _, source := range s.sourceSnapshot() {
+		if source.key.Layer == layer && source.remote != nil && source.publisherPeer != nil {
+			if room {
+				source.keyframeWanted.Store(s)
+				r.requestWantedKeyframe(source)
+			}
+			if s.withheldAt.IsZero() {
+				s.withheldAt = now
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// leaveSilentLayer chooses another layer when source sends a frame, but the layer
+// that the viewer has, or waits for after its layer has ended, sends nothing. A
+// browser with a weak upload stops its higher layers and keeps their tracks.
+func (s *sfuSubscription) leaveSilentLayer(source *sfuPublishedTrack, now time.Time) {
+	if source == nil || !s.adaptiveSourceMode.Load() || s.adaptation == nil {
+		return
+	}
+	active, at := s.activeSource.Load(), monotonicNanos(now)
+	if active == source {
+		return
+	}
+	if s.othersSendSince.Load() == 0 {
+		s.othersSendSince.CompareAndSwap(0, at)
+	}
+	if active != nil && at-active.lastPacketAt.Load() <= int64(silentLayerTime) ||
+		at-s.othersSendSince.Load() <= int64(beginLayerTime) {
+		return
+	}
+	s.mu.Lock() // a switch holds it too
+	defer s.mu.Unlock()
+	if active != s.activeSource.Load() {
+		return
+	}
+	for _, candidate := range s.candidateSources {
+		// The next layer may be chosen already, and send.
+		if s.adaptation.wants(candidate.key.Layer) && !candidate.isSilent(source, at) {
+			if active != nil && active.isSilent(source, at) {
+				s.adaptation.forceTarget(candidate.key.Layer, now) // a step up would wait longer
+			}
+			return
+		}
+	}
+	if active == nil {
+		s.adaptation.forceTarget(source.key.Layer, now)
+		s.noteTarget(source.key.Layer)
+		return
+	}
+	if !active.isSilent(source, at) {
+		return
+	}
+	limit, _ := sfuRenditionRank(active.key.Layer)
+	best, bestRank := "", -1 // the highest lower layer that sends, or else the lowest one
+	for _, candidate := range s.candidateSources {
+		rank, ok := sfuRenditionRank(candidate.key.Layer)
+		if !ok || candidate == active || candidate.isSilent(source, at) { // active may send again right now
+			continue
+		}
+		if best == "" || rank < limit && rank > bestRank || bestRank > limit && rank < bestRank {
+			best, bestRank = candidate.key.Layer, rank
+		}
+	}
+	if best != "" {
+		s.adaptation.forceTarget(best, now)
+		s.noteTarget(best)
+	}
+}
+
+// leavesSource reports whether leaveSilentLayer has chosen another layer.
+func (s *sfuSubscription) leavesSource() bool {
+	return s.adaptiveSourceMode.Load() && s.adaptation != nil && s.adaptation.isForced()
+}
+
+// isSilent reports whether t has sent nothing for silentLayerTime, but other has sent
+// at least three frames since. The layers of one video send a frame at about the same
+// time, however long the next one takes.
+func (t *sfuPublishedTrack) isSilent(other *sfuPublishedTrack, at int64) bool {
+	last := t.lastPacketAt.Load()
+	return at-last > int64(silentLayerTime) && other.thirdFrameAt.Load() > last
+}
+
+// waitsForSource reports whether a layer switch is waiting for a keyframe from
+// source. The switch must request it; encoders send few keyframes unasked. While
+// the queue on the way is full, leavesLayer asks for it later.
+func (s *sfuSubscription) waitsForSource(source *sfuPublishedTrack, now time.Time) bool {
+	if source == nil || !s.adaptiveSourceMode.Load() || s.adaptation == nil ||
+		source == s.activeSource.Load() || !s.adaptation.targetReady(source.key.Layer, now) {
+		return false
+	}
+	layer, room := s.adaptation.escapeLayer(now)
+	return layer == "" || room
 }
 
 func (s *sfuSubscription) prepareAdaptivePacket(
@@ -11122,12 +11606,22 @@ func (s *sfuSubscription) prepareAdaptivePacket(
 	now time.Time,
 ) bool {
 	if !s.adaptiveSourceMode.Load() {
+		if s.sequenceSkip != 0 {
+			packet.SequenceNumber -= s.sequenceSkip
+		}
 		return true
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if source == nil || packet == nil || s.activeSource.Load() != source {
 		return false
+	}
+	if s.switchGuard {
+		position := int16(inputSequence - s.switchSequence)
+		if position < 0 && position >= -sfuPacketCachePackets {
+			return false
+		}
+		s.switchGuard = position >= 0 && position <= sfuPacketCachePackets
 	}
 	if s.rtpSequenceOffsets == nil {
 		s.rtpSequenceOffsets = make(map[sfuTrackKey]uint16)
@@ -11145,7 +11639,7 @@ func (s *sfuSubscription) prepareAdaptivePacket(
 	timestampOffset := s.rtpTimestampOffsets[source.key]
 	if previous, exists := s.lastInputSequence[source.key]; exists && s.hasInputSequence[source.key] {
 		gap := int16(inputSequence - previous)
-		if gap > 1 && gap <= int16(len(s.nackRouteOrder)) {
+		if gap > 1 && gap <= sfuPacketCachePackets {
 			for missing := previous + 1; missing != inputSequence; missing++ {
 				s.rememberNACKRouteLocked(missing+sequenceOffset, source, missing, timestampOffset, now)
 			}
@@ -11176,9 +11670,15 @@ func (s *sfuSubscription) recordAdaptiveOutput(
 		s.lastInputSequence[source.key] = inputSequence
 		s.hasInputSequence[source.key] = true
 	}
-	s.lastOutputSequence = packet.SequenceNumber
+	// A late repair must not move the end of the stream back, or the next layer
+	// switch would reuse sequence numbers that were already sent. A packet that
+	// is further back than the cache follows a long gap instead.
+	position := int16(packet.SequenceNumber - s.lastOutputSequence)
+	if !s.hasOutputSequence || position > 0 || position < -sfuPacketCachePackets {
+		s.lastOutputSequence = packet.SequenceNumber
+		s.lastOutputTimestamp = packet.Timestamp
+	}
 	s.hasOutputSequence = true
-	s.lastOutputTimestamp = packet.Timestamp
 	s.hasOutputTimestamp = true
 	s.mu.Unlock()
 }
@@ -11195,11 +11695,13 @@ func sourceFrameDurationTicks(source *sfuPublishedTrack) uint32 {
 	return clockRate / uint32(fps)
 }
 
+// pruneNACKRoutesLocked drops routes whose source packet has left the shared
+// packet cache. A route that expired sooner would hide a repairable packet.
 func (s *sfuSubscription) pruneNACKRoutesLocked(now time.Time) {
 	for s.nackRouteCount > 0 {
 		entry := s.nackRouteOrder[s.nackRouteStart]
 		route, exists := s.nackRoutes[entry.sequence]
-		if exists && route.id == entry.id && now.Sub(route.receivedAt) <= sfuRetransmitWindow {
+		if exists && route.id == entry.id && now.Sub(route.receivedAt) <= route.source.packetHorizon() {
 			return
 		}
 		if exists && route.id == entry.id {
@@ -11219,7 +11721,10 @@ func (s *sfuSubscription) rememberNACKRouteLocked(
 ) {
 	s.pruneNACKRoutesLocked(now)
 	if s.nackRoutes == nil {
-		s.nackRoutes = make(map[uint16]sfuNACKRoute, len(s.nackRouteOrder))
+		s.nackRoutes = make(map[uint16]sfuNACKRoute)
+	}
+	if s.nackRouteOrder == nil {
+		s.nackRouteOrder = make([]sfuNACKRouteOrder, sfuPacketCachePackets)
 	}
 	if s.nackRouteCount == len(s.nackRouteOrder) {
 		oldest := s.nackRouteOrder[s.nackRouteStart]
@@ -11253,7 +11758,7 @@ func (s *sfuSubscription) routeNACKSequence(sequence uint16, latest uint16, now 
 		if s.source == nil {
 			return sfuNACKRoute{}, false
 		}
-		return sfuNACKRoute{source: s.source, inputSequence: sequence}, true
+		return sfuNACKRoute{source: s.source, inputSequence: sequence + s.sequenceSkip}, true
 	}
 	s.pruneNACKRoutesLocked(now)
 	if route, exists := s.nackRoutes[sequence]; exists {
@@ -11276,7 +11781,7 @@ func (s *sfuSubscription) routeNACKSequence(sequence uint16, latest uint16, now 
 func (s *sfuSubscription) latestOutputSequence() uint16 {
 	if !s.adaptiveSourceMode.Load() {
 		if source := s.currentSource(); source != nil {
-			return source.latestSequence()
+			return source.latestSequence() - s.sequenceSkip
 		}
 		return 0
 	}
@@ -11316,6 +11821,15 @@ func (s *sfuSubscription) enqueueRTPFromSourceWithCopy(
 	if source == nil {
 		source = s.currentSource()
 	}
+	if s.starting {
+		return false, nil
+	}
+	if s.startSource != nil && source == s.startSource {
+		if position := int16(packet.SequenceNumber - s.startSequence); position <= 0 && position > -sfuPacketCachePackets {
+			return false, nil
+		}
+		s.startSource = nil
+	}
 	adaptive := s.adaptiveSourceMode.Load()
 	if adaptive {
 		if source == nil {
@@ -11327,7 +11841,7 @@ func (s *sfuSubscription) enqueueRTPFromSourceWithCopy(
 				if packet.Marker {
 					s.pendingRTPFrame = false
 				}
-			case isH264IDRStart(packet.Payload) &&
+			case startsH264Keyframe(packet.Payload) &&
 				s.adaptation != nil &&
 				s.adaptation.targetReady(source.key.Layer, enqueuedAt):
 				s.pendingRTPSource = source
@@ -11500,6 +12014,11 @@ func (s *sfuSubscription) stop() {
 // its strike count and stays at its current layer.
 const slowViewerStepDownStrikes = 8
 
+const (
+	slowViewerRestoreHold    = 2 * time.Second
+	slowViewerRestoreHoldMax = time.Minute
+)
+
 // maxLayerValue is the highest packet layer still forwarded to this
 // viewer. The zero value (unset) means all layers.
 func (s *sfuSubscription) maxLayerValue() packetLayer {
@@ -11541,6 +12060,8 @@ func (s *sfuSubscription) setOnSlowViewerDrop(fn func()) {
 // already at the lowest layer is dropped (stopped, counted). Called
 // with no locks held — it stops the viewer, which takes s.mu.
 func (s *sfuSubscription) recordQueueFullDrop() {
+	now := monotonicNanos(time.Now())
+	s.lastQueueDropAt.Store(now)
 	strikes := s.queueFullStrikes.Add(1)
 	if strikes < slowViewerStepDownStrikes {
 		return
@@ -11558,12 +12079,62 @@ func (s *sfuSubscription) recordQueueFullDrop() {
 		}
 		return
 	}
+	// A viewer that fails again soon after it was restored waits longer.
+	hold := int64(slowViewerRestoreHold)
+	if previous := s.layerRestoreHold.Load(); now-s.layersRestoredAt.Load() < 2*previous {
+		hold = min(2*previous, int64(slowViewerRestoreHoldMax))
+	}
+	s.layerRestoreHold.Store(hold)
 	s.setMaxLayer(current - 1)
 	s.layerStepDowns.Add(1)
 }
 
+// restoreLayers ends a slow-viewer step-down after a period without queue
+// drops. Without it, one short stall would leave the viewer with keyframes only
+// for the rest of the session. It is called only for a packet that the policy
+// withholds, so a healthy viewer pays nothing for it.
+func (s *sfuSubscription) restoreLayers(now time.Time) bool {
+	hold := s.layerRestoreHold.Load()
+	if hold == 0 || monotonicNanos(now)-s.lastQueueDropAt.Load() < hold {
+		return false
+	}
+	s.layersRestoredAt.Store(monotonicNanos(now))
+	s.setMaxLayer(layerDelta)
+	s.markNeedsKeyframe()
+	return true
+}
+
+// noteRecoveryPacket records where the keyframe that ended a recovery starts,
+// including the parameter sets sent just before it. Packets before that point
+// were withheld on purpose. Only the nackWorker goroutine uses these fields.
+func (s *sfuSubscription) noteRecoveryPacket(packet *rtp.Packet, recovering, complete bool, now time.Time) {
+	if recovering && (!s.recoveryFrameOpen || s.recoveryFrameTimestamp != packet.Timestamp) {
+		s.recoveryFrameOpen = true
+		s.recoveryFrameTimestamp = packet.Timestamp
+		s.recoveryFrameStart = packet.SequenceNumber
+	} else if s.recoveryFrameTimestamp == packet.Timestamp && int16(packet.SequenceNumber-s.recoveryFrameStart) < 0 {
+		s.recoveryFrameStart = packet.SequenceNumber // arrived after a later packet of the frame
+		if !s.recoveryFrameOpen {
+			s.repairFloor = packet.SequenceNumber
+		}
+	}
+	if complete {
+		s.recoveryFrameOpen = false
+		s.repairFloor = s.recoveryFrameStart
+		s.repairFloorAt = now
+	}
+}
+
+// beforeRepairFloor reports whether a requested packet precedes the last
+// recovery keyframe. Sending the withheld packets then would overload the
+// viewer again, for video that it no longer needs.
+func (s *sfuSubscription) beforeRepairFloor(sequence uint16, now time.Time) bool {
+	return !s.repairFloorAt.IsZero() && now.Sub(s.repairFloorAt) <= sfuPacketHistoryWindow &&
+		int16(sequence-s.repairFloor) < 0
+}
+
 // recordSuccessfulEnqueue resets the strike count after a packet was
-// queued for this viewer. A viewer that recovers stays at its layer.
+// queued for this viewer.
 func (s *sfuSubscription) recordSuccessfulEnqueue() {
 	if s.queueFullStrikes.Load() > 0 {
 		s.queueFullStrikes.Store(0)
@@ -12042,7 +12613,10 @@ func (r *sfuRouter) handleViewerRTCPPacket(subscription *sfuSubscription, packet
 	}
 	subscription.mu.RUnlock()
 	source := subscription.currentSource()
-	if source != nil {
+	if source != nil && r.joinFromHistory {
+		source.keyframeWanted.Store(subscription)
+		r.requestWantedKeyframe(source)
+	} else if source != nil {
 		r.enqueueUpstreamFeedback(source, translated, kind, subscription)
 	}
 	return true
@@ -12070,6 +12644,29 @@ func (s *sfuSubscription) adaptationInputs() (uint32, *adaptiveRenditionControll
 	return uint32(params.Encodings[0].SSRC), adaptation, availableRIDs, true
 }
 
+// noteTarget makes sure that the layer of the next switch is on air.
+func (s *sfuSubscription) noteTarget(layer string) {
+	if layer != "" && s.router != nil {
+		s.router.noteDemand(sfuTrackKey{PublisherID: s.key.PublisherID, TrackID: s.key.TrackID, Layer: layer})
+	}
+}
+
+// layerRates returns what the viewer's layer sends now and what each layer sends on
+// average, in kbps. A layer that is silent while another one sends has the rate 0.
+func (s *sfuSubscription) layerRates(now time.Time) (int, map[string]int) {
+	sources, sending, rates := s.sourceSnapshot(), 0, make(map[string]int)
+	for _, source := range sources {
+		average, current := source.sentKbps()
+		if slices.ContainsFunc(sources, func(other *sfuPublishedTrack) bool { return source.isSilent(other, monotonicNanos(now)) }) {
+			average, current = 0, 0
+		}
+		if rates[source.key.Layer] = average; source == s.activeSource.Load() {
+			sending = current
+		}
+	}
+	return sending, rates
+}
+
 func (s *sfuSubscription) observeREMB(remb *rtcp.ReceiverEstimatedMaximumBitrate) {
 	if remb == nil {
 		return
@@ -12090,10 +12687,14 @@ func (s *sfuSubscription) observeREMB(remb *rtcp.ReceiverEstimatedMaximumBitrate
 			return
 		}
 	}
-	estimate, _, accepted := adaptation.observeREMB(remb.Bitrate, time.Now(), availableRIDs)
+	now := time.Now()
+	sending, rates := s.layerRates(now)
+	adaptation.noteBandwidth(int(min(remb.Bitrate, 100_000_000)/1000), sending, rates, now)
+	estimate, target, accepted := adaptation.observeREMB(remb.Bitrate, now, availableRIDs)
 	if !accepted {
 		return
 	}
+	s.noteTarget(target)
 	s.rembReceived.Add(1)
 	s.bandwidthEstimateKbps.Store(int64(estimate))
 }
@@ -12119,19 +12720,36 @@ func (s *sfuSubscription) recordSenderReport(lsr uint32, sentAt time.Time) {
 
 const sfuRetransmitDecodeMargin = 20 * time.Millisecond
 
-func (s *sfuSubscription) retransmitDeadlineWindow() time.Duration {
+// retransmitDeadlineWithin is the oldest age at which a resend can still be
+// decoded, for a track that keeps packets for horizon. Without a measured
+// round trip there is no playout deadline and the horizon is the bound.
+func (s *sfuSubscription) retransmitDeadlineWithin(horizon time.Duration) time.Duration {
 	if !s.rttKnown.Load() {
-		return sfuRetransmitWindow
+		return horizon
 	}
 	rttMs := s.rttMs.Load()
 	if rttMs < 0 {
 		rttMs = 0
 	}
 	margin := (time.Duration(rttMs)*time.Millisecond)/2 + sfuRetransmitDecodeMargin
-	if sfuRetransmitWindow <= margin {
+	if horizon <= margin {
 		return 0
 	}
-	return sfuRetransmitWindow - margin
+	return horizon - margin
+}
+
+// nackResendInterval is how long a retransmitted sequence stays a duplicate.
+// A NACK repeated after it means the retransmission was lost as well, so the
+// shared cache resends while the packet is still inside sfuRetransmitWindow.
+// It is a tenth of that window (50 ms by default), or the viewer's round trip
+// when that is known and longer. Each packet therefore has a bounded number of
+// resends per viewer.
+func (s *sfuSubscription) nackResendInterval() time.Duration {
+	interval := sfuRetransmitWindow / 10
+	if s.rttKnown.Load() {
+		interval = max(interval, time.Duration(s.rttMs.Load())*time.Millisecond)
+	}
+	return min(interval, sfuRetransmitWindow)
 }
 
 func (s *sfuSubscription) lookupSenderReport(lsr uint32) (sentAt time.Time, tracked bool, found bool) {
@@ -12175,9 +12793,11 @@ func (s *sfuSubscription) observeReceiverReport(rr *rtcp.ReceiverReport) {
 				}
 			}
 		}
+		adaptation.noteLoss(report.LastSequenceNumber, report.TotalLost, now)
 		lossFraction := float64(report.FractionLost) / 255.0
-		estimate, _, accepted := adaptation.observeLossReportWithRTT(lossFraction, rttValueMs, rttValid, now, availableRIDs)
+		estimate, target, accepted := adaptation.observeLossReportWithRTT(lossFraction, rttValueMs, rttValid, now, availableRIDs)
 		if accepted {
+			s.noteTarget(target)
 			s.bandwidthEstimateKbps.Store(int64(estimate))
 		}
 		return
@@ -12188,6 +12808,9 @@ func (r *sfuRouter) nackWorker(subscription *sfuSubscription) {
 	rtpQueue := subscription.rtpQueue
 	nackQueue := subscription.nackQueue
 	rtpBurst := 0
+	if subscription.isStarting() && r.waitForConnection(subscription) {
+		r.startFromHistory(subscription)
+	}
 	for rtpQueue != nil || nackQueue != nil {
 		if rtpQueue != nil && nackQueue != nil && rtpBurst >= sfuNACKRTPBurstLimit {
 			select {
@@ -12223,6 +12846,225 @@ func (r *sfuRouter) nackWorker(subscription *sfuSubscription) {
 			}
 			r.processQueuedNACK(subscription, entry)
 			rtpBurst = 0
+		}
+	}
+}
+
+// startFromHistory sends a new viewer the newest keyframe in the track's shared
+// history and what followed. A viewer that starts far behind jumps to the next
+// keyframe, because its connection may have no room for more than real time; the
+// others catch up. The viewer sees a picture at once, without a new keyframe.
+func (r *sfuRouter) startFromHistory(subscription *sfuSubscription) {
+	source := subscription.currentSource()
+	var cursor uint16
+	for giveUp := time.Now().Add(startKeyframeWait); source != nil; source = subscription.currentSource() {
+		var found bool
+		if cursor, found = source.keyframeCursor(); found {
+			break
+		}
+		if time.Now().After(giveUp) {
+			cursor = source.latestSequence()
+			break
+		}
+		if subscription.leavesSource() {
+			break
+		}
+		r.requestRecoveryKeyframe(subscription)
+		if !r.answerNACKsUntil(subscription, time.Now().Add(startPollInterval)) {
+			return
+		}
+	}
+	var classifier packetLayerClassifier
+	var frame uint32
+	var spanDue, spanReceivedAt time.Time // of the first packet since the last change of speed
+	var behind bool                       // waits for a keyframe to continue live
+	for subscription.isActive() {
+		silent := subscription.leavesSource()
+		if source == nil || source != subscription.currentSource() || silent {
+			// The layer has ended or is silent. Live packets choose another one.
+			if silent {
+				subscription.markNeedsKeyframe()
+			}
+			subscription.mu.Lock()
+			subscription.starting = false
+			subscription.mu.Unlock()
+			return
+		}
+		packet, receivedAt := source.packetAfter(cursor)
+		if packet == nil {
+			if subscription.finishStart(source, cursor) {
+				if behind { // the next frame is live
+					lag := subscription.startTimestamp(source, frame) - frame
+					subscription.startSpans = append(subscription.startSpans, startSpan{frame, lag, startIsLive})
+				}
+				return
+			}
+			continue
+		}
+		if began := subscription.startedFrom != nil; !began || packet.Timestamp != frame {
+			previous := subscription.startTimestamp(source, frame)
+			newest, found := source.keyframeCursor()
+			skip := began && found && int16(newest-cursor) > 0
+			if skip {
+				subscription.skipTo(source, cursor, newest)
+				cursor = newest
+				if packet, receivedAt = source.packetAfter(cursor); packet == nil {
+					continue
+				}
+			}
+			frame = packet.Timestamp
+			now, wasBehind := time.Now(), behind
+			lag := uint32(now.Sub(receivedAt).Seconds() * startClockRate)
+			switch {
+			case !began:
+				subscription.startedFrom, subscription.startedAt = source, now
+				behind = lag > uint32(startShortLag.Seconds()*startClockRate)
+			case skip:
+				behind = false
+				lag = leastLag(previous, frame, lag) // a big keyframe arrives later than other frames
+			case behind && now.Sub(subscription.startedAt) > startLagLimit:
+				r.requestRecoveryKeyframe(subscription)
+				behind = now.Sub(subscription.startedAt) < startLagLimit+startKeyframeWait
+			}
+			catchUp := uint32(startCatchUp)
+			if behind {
+				catchUp = 0
+			}
+			if !began || skip {
+				spanDue, spanReceivedAt = now, receivedAt
+				subscription.startSpans = append(subscription.startSpans, startSpan{frame, lag, catchUp})
+			} else if behind != wasBehind {
+				spanDue, spanReceivedAt = subscription.startDue(spanDue, receivedAt.Sub(spanReceivedAt)), receivedAt
+				lag = subscription.startTimestamp(source, frame) - frame
+				subscription.startSpans = append(subscription.startSpans, startSpan{frame, lag, catchUp})
+			}
+		}
+		due := subscription.startDue(spanDue, receivedAt.Sub(spanReceivedAt))
+		if time.Since(due) > sfuRetransmitWindow {
+			// Slower than the stream: skip to the live packets and leave the
+			// viewer to the slow-viewer policy.
+			cursor = packet.SequenceNumber
+			subscription.markNeedsKeyframe()
+			r.requestRecoveryKeyframe(subscription)
+			continue
+		}
+		if !r.answerNACKsUntil(subscription, due) {
+			return
+		}
+		cursor = packet.SequenceNumber
+		subscription.rtpQueueEnqueued.Add(1)
+		queued := queuedRTP{
+			packet: copyRTPPacketWithSharedPayload(packet), ownsPacketCopy: true, source: source,
+			layer: classifier.classify(webrtc.MimeTypeH264, packet), enqueuedAt: time.Now(),
+		}
+		r.forwardQueuedRTP(subscription, queued)
+		releaseQueuedRTP(queued)
+	}
+}
+
+// skipTo leaves out the packets between cursor and newest. The viewer gets
+// continuous sequence numbers: it would take a gap for lost packets, ask for
+// them, and report a bad connection.
+func (s *sfuSubscription) skipTo(source *sfuPublishedTrack, cursor, newest uint16) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var offset uint16
+	if s.adaptiveSourceMode.Load() {
+		s.rtpSequenceOffsets[source.key] -= newest - cursor
+		s.lastInputSequence[source.key] = newest
+		offset = s.rtpSequenceOffsets[source.key]
+	} else {
+		s.sequenceSkip += newest - cursor
+		offset = -s.sequenceSkip
+	}
+	s.repairFloor, s.repairFloorAt = newest+1+offset, time.Now()
+}
+
+// leastLag returns lag, or more if the timestamps would not go forward.
+func leastLag(previous, timestamp, lag uint32) uint32 {
+	if int32(timestamp+lag-previous) <= 0 {
+		return previous + 1 - timestamp
+	}
+	return lag
+}
+
+// startDue is when to send a packet that the server got elapsed after the
+// first packet of the current span, which was due at spanDue.
+func (s *sfuSubscription) startDue(spanDue time.Time, elapsed time.Duration) time.Time {
+	catchUp := s.startSpans[len(s.startSpans)-1].catchUp
+	return spanDue.Add(elapsed - elapsed*time.Duration(catchUp)/100)
+}
+
+// waitForConnection returns false if the viewer leaves first. Pion drops the
+// packets that it is given before the viewer has connected. It looks less often
+// the longer it waits: the start is at most 5 % later, and viewers that cannot
+// connect cost little.
+func (r *sfuRouter) waitForConnection(subscription *sfuSubscription) bool {
+	began := time.Now()
+	for subscription.sender.Transport().State() != webrtc.DTLSTransportStateConnected {
+		if !r.answerNACKsUntil(subscription, time.Now().Add(startPollInterval+time.Since(began)/20)) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *sfuSubscription) isStarting() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.starting
+}
+
+// finishStart switches the viewer to live packets, unless source has received
+// a packet after cursor.
+func (s *sfuSubscription) finishStart(source *sfuPublishedTrack, cursor uint16) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if packet, _ := source.packetAfter(cursor); packet != nil {
+		return false
+	}
+	s.starting = false
+	// The publisher's reader may still hold a packet that was just sent.
+	s.startSource, s.startSequence = source, cursor
+	return true
+}
+
+// startTimestamp gives a packet of the catch-up the time at which the viewer
+// gets it. With the old timestamps a browser would treat the stream as late and
+// drop its buffer against jitter, and sender reports would be wrong until the
+// viewer is level. It depends only on the timestamp, so that repairs match.
+func (s *sfuSubscription) startTimestamp(source *sfuPublishedTrack, timestamp uint32) uint32 {
+	if source == nil || source != s.startedFrom {
+		return timestamp
+	}
+	for i := len(s.startSpans) - 1; i >= 0; i-- {
+		span := s.startSpans[i]
+		elapsed := timestamp - span.from
+		if int32(elapsed) < 0 {
+			continue
+		}
+		if caughtUp := uint32(uint64(elapsed) * uint64(span.catchUp) / 100); caughtUp < span.lag {
+			return timestamp + span.lag - caughtUp
+		}
+		break
+	}
+	return timestamp
+}
+
+// answerNACKsUntil repairs what the viewer lost until due. It returns false if
+// the viewer has left.
+func (r *sfuRouter) answerNACKsUntil(subscription *sfuSubscription, due time.Time) bool {
+	timer := time.NewTimer(time.Until(due))
+	defer timer.Stop()
+	for {
+		select {
+		case entry, ok := <-subscription.nackQueue:
+			if !ok {
+				return false
+			}
+			r.processQueuedNACK(subscription, entry)
+		case <-timer.C:
+			return true
 		}
 	}
 }
@@ -12281,7 +13123,13 @@ func (r *sfuRouter) forwardQueuedRTP(subscription *sfuSubscription, queued queue
 		r.requestRecoveryKeyframe(subscription)
 		return
 	}
-	if queued.source != nil && !subscription.acceptSourcePacket(queued.source, packet, time.Now()) {
+	now := time.Now() // once for all decisions about this packet; reading the clock is a large part of the cost
+	if queued.source != nil && !subscription.acceptSourcePacket(queued.source, packet, now) {
+		r.recordRTPIntentionalShed(subscription)
+		return
+	}
+	if r.leavesLayer(subscription, now) {
+		subscription.markNeedsKeyframe() // if the old layer goes on after all
 		r.recordRTPIntentionalShed(subscription)
 		return
 	}
@@ -12289,10 +13137,26 @@ func (r *sfuRouter) forwardQueuedRTP(subscription *sfuSubscription, queued queue
 	allowPacket, keyframeComplete := subscription.allowRTPDuringKeyframeRecovery(packet, queued.layer)
 	if !allowPacket {
 		r.recordRTPIntentionalShed(subscription)
+		// Ask again while video is withheld: an earlier request may have been
+		// suppressed or lost, and nothing else would restart this viewer.
+		r.requestRecoveryKeyframe(subscription)
 		return
 	}
+	if subscription.startedFrom != nil {
+		if timestamp := subscription.startTimestamp(queued.source, packet.Timestamp); timestamp != packet.Timestamp {
+			packet = copyRTPPacketWithSharedPayload(packet)
+			defer releaseRTPPacketCopy(packet)
+			packet.Timestamp = timestamp
+		} else if time.Since(subscription.startedAt) > time.Minute {
+			subscription.startedFrom, subscription.startSpans = nil, nil // before the timestamps wrap around
+		}
+	}
 	inputSequence := packet.SequenceNumber
-	if !subscription.prepareAdaptivePacket(queued.source, packet, inputSequence, time.Now()) {
+	if subscription.sequenceSkip != 0 {
+		packet = copyRTPPacketWithSharedPayload(packet) // prepareAdaptivePacket changes its number
+		defer releaseRTPPacketCopy(packet)
+	}
+	if !subscription.prepareAdaptivePacket(queued.source, packet, inputSequence, now) {
 		r.recordRTPIntentionalShed(subscription)
 		return
 	}
@@ -12300,6 +13164,10 @@ func (r *sfuRouter) forwardQueuedRTP(subscription *sfuSubscription, queued queue
 	sent, err := subscription.writeRTP(packet)
 	if subscription.forwardingSample != nil {
 		subscription.forwardingSample(time.Since(queued.enqueuedAt))
+	}
+	if sent && !subscription.withheldAt.IsZero() { // the viewer takes the gap for lost packets
+		subscription.adaptation.restartLoss(packet.SequenceNumber)
+		subscription.withheldAt = time.Time{}
 	}
 	if sent {
 		elapsed := time.Since(started)
@@ -12316,6 +13184,15 @@ func (r *sfuRouter) forwardQueuedRTP(subscription *sfuSubscription, queued queue
 			}
 		}
 		r.rtpForwardBuckets[bucket].Add(1)
+	}
+	if sent && r.redundantNACKRepair && subscription.h264Video && queued.layer == layerBase {
+		// Chrome does not wait for lost parameter sets. It decodes the rest of
+		// the keyframe, fails, and stands still until the next one. The packet
+		// has been sent, so it does not matter if the copy fails.
+		_, _ = subscription.writeRTP(packet)
+	}
+	if sent {
+		subscription.noteRecoveryPacket(packet, needsKeyframe, keyframeComplete, started)
 	}
 	if sent && needsKeyframe && keyframeComplete {
 		if recoveryDuration, recovered := subscription.completeKeyframeRecovery(); recovered {
@@ -12352,6 +13229,12 @@ func isH264IDRStart(payload []byte) bool {
 		return len(payload) >= 2 && payload[1]&0x80 != 0 && payload[1]&0x1f == 5
 	}
 	return false
+}
+
+// startsH264Keyframe also accepts the parameter sets that a browser sends in a
+// packet of their own before the IDR.
+func startsH264Keyframe(payload []byte) bool {
+	return isH264IDRStart(payload) || isH264RecoveryConfig(payload)
 }
 
 func isH264RecoveryConfig(payload []byte) bool {
@@ -12396,39 +13279,53 @@ func (r *sfuRouter) recordRTPIntentionalShed(subscription *sfuSubscription) {
 	r.rtpIntentionalShed.Add(1)
 }
 
-func (r *sfuRouter) allowKeyframeRequest(publisherID string, now time.Time) bool {
-	if publisherID == "" {
+// allowRecoveryKeyframe limits recovery requests to one per second for each
+// track. A limit shared by a publisher's tracks would let its camera suppress
+// the request that its screen share needs.
+func (t *sfuPublishedTrack) allowRecoveryKeyframe(now time.Time) bool {
+	return t.allowKeyframeRequest(now, time.Second)
+}
+
+func (t *sfuPublishedTrack) allowKeyframeRequest(now time.Time, gap time.Duration) bool {
+	last, current := t.recoveryKeyframeAt.Load(), monotonicNanos(now)
+	if last != 0 && current-last < int64(gap) {
 		return false
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.lastKeyframeRequestByPublisher == nil {
-		r.lastKeyframeRequestByPublisher = make(map[string]time.Time)
-	}
-	lastRequestedAt := r.lastKeyframeRequestByPublisher[publisherID]
-	if !lastRequestedAt.IsZero() && now.Sub(lastRequestedAt) < time.Second {
-		return false
-	}
-	r.lastKeyframeRequestByPublisher[publisherID] = now
-	return true
+	return t.recoveryKeyframeAt.CompareAndSwap(last, current)
 }
 
 func (r *sfuRouter) requestRecoveryKeyframe(subscription *sfuSubscription) {
 	if subscription == nil || !subscription.h264Video {
 		return
 	}
-	source := subscription.currentSource()
+	r.requestSourceKeyframe(subscription.currentSource(), subscription)
+}
+
+func (r *sfuRouter) requestSourceKeyframe(source *sfuPublishedTrack, subscription *sfuSubscription) {
 	if source == nil || source.remote == nil || source.publisherPeer == nil {
 		return
 	}
-	if !r.allowKeyframeRequest(source.key.PublisherID, time.Now()) {
-		return
+	if source.allowRecoveryKeyframe(time.Now()) {
+		r.sendKeyframeRequest(source, subscription, "recovery_pli")
 	}
+}
+
+// requestWantedKeyframe sends the request that viewers are waiting for, unless
+// the last one was less than viewerKeyframeGap ago.
+func (r *sfuRouter) requestWantedKeyframe(source *sfuPublishedTrack) {
+	subscription := source.keyframeWanted.Load()
+	if subscription != nil && source.allowKeyframeRequest(time.Now(), viewerKeyframeGap) {
+		source.keyframeWanted.Store(nil)
+		r.sendKeyframeRequest(source, subscription, "pli")
+	}
+}
+
+func (r *sfuRouter) sendKeyframeRequest(source *sfuPublishedTrack, subscription *sfuSubscription, kind string) {
 	request := &rtcp.PictureLossIndication{
 		SenderSSRC: r.feedbackSenderSSRC,
 		MediaSSRC:  uint32(source.remote.SSRC()),
 	}
-	if err := r.tryEnqueueUpstreamFeedback(source, request, "recovery_pli", subscription); err != nil {
+	if err := r.tryEnqueueUpstreamFeedback(source, request, kind, subscription); err != nil {
 		r.recordError(fmt.Errorf("queue recovery keyframe request for publisher %s track %s: %w",
 			source.key.PublisherID, source.key.TrackID, err))
 	}
@@ -12452,6 +13349,7 @@ func selectNACKSequences(
 	pairs []rtcp.NackPair,
 	lastSequence uint16,
 	retransmittedAt map[uint16]time.Time,
+	resendInterval time.Duration,
 	now time.Time,
 ) ([]uint16, uint64, uint64) {
 	sequences := make([]uint16, 0)
@@ -12479,7 +13377,7 @@ func selectNACKSequences(
 	var capped uint64
 	for _, sequence := range sequences {
 		if retransmitted, exists := retransmittedAt[sequence]; exists &&
-			now.Sub(retransmitted) <= sfuRetransmitWindow {
+			now.Sub(retransmitted) <= resendInterval {
 			duplicates++
 			continue
 		}
@@ -12519,17 +13417,24 @@ func (r *sfuRouter) handleNACK(subscription *sfuSubscription, feedback *rtcp.Tra
 		return errors.New("NACK contains no lost-packet entries")
 	}
 	now := time.Now()
+	if r.leavesLayer(subscription, now) {
+		return nil
+	}
 	latest := subscription.latestOutputSequence()
 	fresh, duplicates, capped := selectNACKSequences(
 		feedback.Nacks,
 		latest,
 		subscription.retransmittedAt,
+		subscription.nackResendInterval(),
 		now,
 	)
 	routes := make([]sfuRoutedNACK, 0, len(fresh))
 	routesBySource := make(map[*sfuPublishedTrack][]sfuRoutedNACK)
 	sourceOrder := make([]*sfuPublishedTrack, 0)
 	for _, sequence := range fresh {
+		if subscription.beforeRepairFloor(sequence, now) {
+			continue
+		}
 		route, exists := subscription.routeNACKSequence(sequence, latest, now)
 		if !exists || route.source == nil {
 			continue
@@ -12547,7 +13452,6 @@ func (r *sfuRouter) handleNACK(subscription *sfuSubscription, feedback *rtcp.Tra
 		lost   []uint16
 	}
 	upstreamBySource := make(map[*sfuPublishedTrack]*upstreamNACKBatch)
-	deadlineWindow := subscription.retransmitDeadlineWindow()
 	totalDeadlineExpired := 0
 	for _, source := range sourceOrder {
 		sourceRoutes := routesBySource[source]
@@ -12555,7 +13459,8 @@ func (r *sfuRouter) handleNACK(subscription *sfuSubscription, feedback *rtcp.Tra
 		for _, routed := range sourceRoutes {
 			inputSequences = append(inputSequences, routed.route.inputSequence)
 		}
-		packets, missing, deadlineExpired := source.cachedPacketsForDeadline(inputSequences, deadlineWindow)
+		sourceWindow := subscription.retransmitDeadlineWithin(source.packetHorizon())
+		packets, missing, deadlineExpired := source.cachedPacketsForDeadline(inputSequences, sourceWindow)
 		totalDeadlineExpired += deadlineExpired
 		packetsBySequence := make(map[uint16]*rtp.Packet, len(packets))
 		for _, packet := range packets {
@@ -12579,7 +13484,7 @@ func (r *sfuRouter) handleNACK(subscription *sfuSubscription, feedback *rtcp.Tra
 					}
 				}
 				packet.SequenceNumber = routed.outputSequence
-				packet.Timestamp += routed.route.timestampOffset
+				packet.Timestamp = subscription.startTimestamp(source, packet.Timestamp) + routed.route.timestampOffset
 				cached = append(cached, packet)
 				delete(packetsBySequence, inputSequence)
 				continue
@@ -12611,6 +13516,12 @@ func (r *sfuRouter) handleNACK(subscription *sfuSubscription, feedback *rtcp.Tra
 		sent, err := subscription.writeRTP(packet)
 		if err != nil {
 			return fmt.Errorf("retransmit cached RTP packet: %w", err)
+		}
+		_, repeated := subscription.retransmittedAt[packet.SequenceNumber]
+		if sent && r.redundantNACKRepair && !repeated {
+			if _, err := subscription.writeRTP(packet); err != nil {
+				return fmt.Errorf("retransmit redundant RTP packet: %w", err)
+			}
 		}
 		if sent {
 			retransmitted++
@@ -14643,6 +15554,66 @@ func newLocalSFUPublisherPeerAPI(settings webrtc.SettingEngine) (*webrtc.API, er
 		return nil, fmt.Errorf("configure stats interceptor: %w", err)
 	}
 
+	return webrtc.NewAPI(
+		webrtc.WithMediaEngine(mediaEngine),
+		webrtc.WithInterceptorRegistry(registry),
+		webrtc.WithSettingEngine(settings),
+	), nil
+}
+
+// newServeSFUAPI builds the serve-mode PeerConnection API: Pion's default
+// codecs, feedback, and interceptors, minus the NACK responder. The responder
+// keeps a private copy of the last 1,024 packets for every video sender (about
+// 1.8 MB per viewer), while handleNACK already repairs viewers from the
+// publisher track's shared packetCache. Running both also sent each repair
+// twice, which serve mode keeps on purpose (see redundantNACKRepair).
+func newServeSFUAPI(settings webrtc.SettingEngine) (*webrtc.API, error) {
+	return newServeAPI(settings, true)
+}
+
+// newServeAPI negotiates the same media with and without receives. A viewer's
+// peer only sends, so it can do without the NACK generator, the receiver
+// reports and the TWCC feedback: a goroutine each, and eleven timer wakeups per
+// second for every viewer.
+func newServeAPI(settings webrtc.SettingEngine, receives bool) (*webrtc.API, error) {
+	mediaEngine := &webrtc.MediaEngine{}
+	if err := mediaEngine.RegisterDefaultCodecs(); err != nil {
+		return nil, fmt.Errorf("register serve codecs: %w", err)
+	}
+	registry := &interceptor.Registry{}
+	received := registry
+	if !receives {
+		received = &interceptor.Registry{} // not used: only the media engine is configured
+	}
+	generator, err := nack.NewGeneratorInterceptor()
+	if err != nil {
+		return nil, fmt.Errorf("create serve NACK generator: %w", err)
+	}
+	mediaEngine.RegisterFeedback(webrtc.RTCPFeedback{Type: "nack"}, webrtc.RTPCodecTypeVideo)
+	mediaEngine.RegisterFeedback(
+		webrtc.RTCPFeedback{Type: "nack", Parameter: "pli"},
+		webrtc.RTPCodecTypeVideo,
+	)
+	received.Add(generator)
+	receiverReports, err := report.NewReceiverInterceptor()
+	if err != nil {
+		return nil, fmt.Errorf("create serve receiver reports: %w", err)
+	}
+	received.Add(receiverReports)
+	senderReports, err := report.NewSenderInterceptor()
+	if err != nil {
+		return nil, fmt.Errorf("create serve sender reports: %w", err)
+	}
+	registry.Add(senderReports)
+	if err := webrtc.ConfigureSimulcastExtensionHeaders(mediaEngine); err != nil {
+		return nil, fmt.Errorf("configure serve simulcast headers: %w", err)
+	}
+	if err := webrtc.ConfigureStatsInterceptor(registry); err != nil {
+		return nil, fmt.Errorf("configure serve stats interceptor: %w", err)
+	}
+	if err := webrtc.ConfigureTWCCSender(mediaEngine, received); err != nil {
+		return nil, fmt.Errorf("configure serve TWCC sender: %w", err)
+	}
 	return webrtc.NewAPI(
 		webrtc.WithMediaEngine(mediaEngine),
 		webrtc.WithInterceptorRegistry(registry),

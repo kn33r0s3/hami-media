@@ -138,7 +138,9 @@ before retrying, to outlast the server's 15-second cleanup grace, and
 immediately retries terminal `failed` or `closed` peers with bounded
 exponential backoff and jitter. Publisher and viewer identities, token, local
 stream, and selected viewer tracks are reused; reconnected event streams
-rehydrate room membership.
+rehydrate room membership. Viewer recovery reads the member list first, so it
+follows new track IDs and drops hosts that have left. Open `connectEvents()` so
+that hosts are joined again whenever they return.
 An authentication failure is reported through `onError`. Supply an explicit
 `tokenProvider` when the application backend can mint a fresh scoped token;
 the client refreshes before an expired request and once after a 401, validates
@@ -189,8 +191,7 @@ const directory = new HamiClient({
 });
 const { members } = await directory.getMembers();
 const member = members.find(item => item.id === publisherID);
-const videoTrack = member?.tracks.find(item => item.kind === 'video');
-if (!member || !videoTrack) throw new Error('publisher video is not ready');
+if (!member?.tracks.length) throw new Error('the publisher is not live yet');
 
 const viewer = new HamiClient({
   serverUrl: 'https://media.example.com',
@@ -201,9 +202,14 @@ const viewer = new HamiClient({
   onTrack: (track, streams) => {
     video.srcObject = streams[0] ?? new MediaStream([track]);
     video.play().catch(() => showPlayButton());
-  }
+  },
+  // For example CONNECTION_FAILED, when a firewall blocks the server's UDP ports.
+  onError: error => showMessage(error.code, error.message)
 });
-await viewer.subscribe(member.id, videoTrack.id);
+// Camera and microphone are separate tracks: without both there is no sound.
+await viewer.subscribeTracks(member.tracks.map(track => (
+  { publisherID: member.id, trackID: track.id, kind: track.kind }
+)));
 
 // Call on feed switch, unmount, disconnect, or when access is removed.
 await viewer.leave();
@@ -214,7 +220,7 @@ the old subscription before subscribing to the next visible publisher. For
 multi-view layouts, use a distinct subscriberID per active subscription
 and enforce your own product-level concurrent-view policy in the backend.
 When one layout needs several audio/video tracks, use `subscribeTracks()` to
-request up to 16 selected tracks over one PeerConnection; `switchLayer()`
+request up to 20 selected tracks over one PeerConnection; `switchLayer()`
 preserves that set and changes video renditions without dropping audio.
 
 ## 7. Events, chat and direct peers
@@ -224,7 +230,9 @@ preserves that set and changes video renditions without dropping audio.
   event stream and their relay capability. It is not a complete application
   membership directory.
 - GET /rooms/{room}/events provides SSE publisher, chat and private
-  recipient-only peer-signaling events.
+  recipient-only peer-signaling events. With `demand=1` and a publish token it
+  also tells that publisher which of its video nobody needs (SDK option
+  `pauseUnwatched`).
 - POST /rooms/{room}/chat is an optional simple chat endpoint. Keep using
   the application's existing messaging service if it already owns product chat.
 

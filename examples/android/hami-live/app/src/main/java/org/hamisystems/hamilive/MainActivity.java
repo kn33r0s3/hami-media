@@ -2,343 +2,385 @@ package org.hamisystems.hamilive;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
-import android.util.Base64;
+import android.provider.Settings;
 import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.widget.Toast;
 
-import org.json.JSONObject;
-
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
 
+/**
+ * Shows Hami Live's page. The page is part of the app; only its requests to the
+ * server and the video use the network. The page runs under the server's own
+ * address, so that sign-in and camera work as in a browser.
+ */
 public final class MainActivity extends Activity {
-    private static final int MEDIA_PERMISSIONS = 4102;
-    private static final int BG = Color.rgb(8, 14, 27);
-    private static final int PANEL = Color.rgb(18, 29, 50);
+    private static final int BACKGROUND = Color.rgb(7, 11, 20);
+    private static final int DEVICES = 1;
+    private static final int OLDEST_WEBVIEW = 92;
+    private static final Pattern SCREEN = Pattern.compile("/(?:(?:r|studio)/[A-Za-z0-9_-]{1,64}/?|(?:studio|you|admin)/?)?");
+    private static final Map<String, String> FILES = Map.of(
+        "/app.js", "text/javascript", "/app.css", "text/css", "/icon.svg", "image/svg+xml", "/app.webmanifest", "application/manifest+json");
+    // The same rules as the server gives to browsers.
+    private static final String CONTENT_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; "
+        + "media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
+    private FrameLayout root;
     private WebView web;
-    private String trustedOrigin;
-    private PermissionRequest pendingMediaPermission;
+    private Uri origin;
+    private PermissionRequest waitingForPermission;
+    private String address = "/";
 
-    @Override public void onCreate(Bundle state) {
+    @Override
+    protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().setStatusBarColor(BG);
-        getWindow().setNavigationBarColor(BG);
-        WebView.setWebContentsDebuggingEnabled(false);
-        trustedOrigin = configuredOrigin();
-        if (trustedOrigin == null) {
-            showBuildConfigurationRequired();
+        root = new FrameLayout(this);
+        root.setBackgroundColor(BACKGROUND);
+        setContentView(root);
+        avoidSystemBars();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, this::goBack);
+        }
+
+        origin = Uri.parse(BuildConfig.HAMI_LIVE_API_ORIGIN);
+        if (origin.getHost() == null) {
+            showNotice("This build of Hami Live has no server",
+                "Developers set it when they build the app: -PhamiLiveApiOrigin=https://live.example.com", null, null);
             return;
         }
-        launchHamiLive();
+        String link = roomLink(getIntent());
+        if (link != null) address = link;
+        showPage();
     }
 
-    private String configuredOrigin() {
-        String value = BuildConfig.HAMI_LIVE_API_ORIGIN;
-        if (value == null || value.trim().isEmpty()) return null;
-        Uri uri = Uri.parse(value.trim());
-        if (!isTrustedHTTPSOrigin(uri) && !isDebugLoopbackOrigin(uri)) return null;
-        String path = uri.getPath();
-        if (path != null && !path.isEmpty() && !"/".equals(path)) return null;
-        if (uri.getQuery() != null || uri.getFragment() != null) return null;
-        return uri.getScheme().toLowerCase() + "://" + uri.getAuthority();
+    // Links to rooms open the running app instead of a second one.
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        String link = roomLink(intent);
+        if (link == null || web == null) return;
+        address = link;
+        web.evaluateJavascript("window.HamiLiveOpen && HamiLiveOpen(" + quote(link) + ")", null);
     }
 
-    // Debug builds may point at a developer machine (emulator host
-    // loopback 10.0.2.2 or localhost) over plain HTTP. Release builds
-    // remain HTTPS-only.
-    private boolean isDebugLoopbackOrigin(Uri uri) {
-        if (!BuildConfig.DEBUG || uri == null || !"http".equalsIgnoreCase(uri.getScheme())) return false;
-        String host = uri.getHost();
-        return "10.0.2.2".equalsIgnoreCase(host) || "localhost".equalsIgnoreCase(host) || "127.0.0.1".equalsIgnoreCase(host);
+    private String roomLink(Intent intent) {
+        Uri link = intent == null ? null : intent.getData();
+        if (link == null || !isOwn(link) || link.getPath() == null || !link.getPath().startsWith("/r/") || !SCREEN.matcher(link.getPath()).matches()) return null;
+        return link.getPath() + (link.getEncodedFragment() == null ? "" : "#" + link.getEncodedFragment());
     }
 
-    private boolean isTrustedHTTPSOrigin(Uri uri) {
-        if (uri == null || !"https".equalsIgnoreCase(uri.getScheme()) ||
-            uri.getHost() == null || uri.getUserInfo() != null) return false;
-        int port = uri.getPort();
-        return port == -1 || (port >= 1 && port <= 65535);
+    private static String quote(String text) {
+        return org.json.JSONObject.quote(text);
     }
 
-    private void showBuildConfigurationRequired() {
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setGravity(Gravity.CENTER_VERTICAL);
-        page.setPadding(dp(28), dp(36), dp(28), dp(36));
-        page.setBackgroundColor(BG);
+    // --- the page ---------------------------------------------------------------
 
-        TextView brand = label("HAMI SYSTEMS  ·  HAMI LIVE", 12, 0xff91a6cf);
-        brand.setGravity(Gravity.CENTER);
-        page.addView(brand, margin(0, 0, 0, dp(20)));
-
-        TextView title = label("Your live space.", 30, Color.WHITE);
-        title.setGravity(Gravity.CENTER);
-        title.setTypeface(null, android.graphics.Typeface.BOLD);
-        page.addView(title, margin(0, 0, 0, dp(10)));
-
-        TextView message = label(
-            "This Hami Live build has not been connected to its app service. The app operator configures this once when building the app. Customers never enter server addresses or media tokens.",
-            14, 0xffb5c2da);
-        message.setGravity(Gravity.CENTER);
-        message.setLineSpacing(dp(4), 1.0f);
-        page.addView(message, margin(0, 0, 0, dp(18)));
-
-        TextView instruction = label(
-            "Developer build setting: hamiLiveApiOrigin (HTTPS app backend origin).",
-            11, 0xff8fa4c8);
-        instruction.setGravity(Gravity.CENTER);
-        page.addView(instruction);
-        setContentView(page);
-    }
-
-    private void launchHamiLive() {
-        try {
-            String html = readAsset("index.html");
-            String sdk = readAsset("hami-live-sdk.js");
-
-            JSONObject config = new JSONObject();
-            config.put("apiBaseUrl", trustedOrigin);
-            config.put("mediaBasePath", "/media");
-            String encoded = Base64.encodeToString(
-                config.toString().getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
-
-            String bootstrap = "<script>window.__HAMI_LIVE_CONFIG__=JSON.parse(atob('" +
-                encoded + "'));</script>";
-            String safeSdk = sdk.replace("</script", "<\\/script");
-            html = html.replace("<!-- HAMI_LIVE_BOOTSTRAP -->", bootstrap);
-            html = html.replace("<!-- HAMI_LIVE_SDK -->", "<script>" + safeSdk + "</script>");
-            showWeb(html);
-        } catch (Exception error) {
-            showBuildConfigurationRequired();
-            toast("Could not prepare Hami Live: " + safeMessage(error));
+    private void showPage() {
+        PackageInfo engine = WebView.getCurrentWebViewPackage();
+        if (engine == null || major(engine.versionName) < OLDEST_WEBVIEW) {
+            String name = engine == null ? "com.google.android.webview" : engine.packageName;
+            showNotice("Please update “Android System WebView”", "Hami Live needs a newer version to show live video.", "Update", view -> openStore(name));
+            return;
         }
-    }
-
-    private void showWeb(String html) {
-        LinearLayout shell = new LinearLayout(this);
-        shell.setOrientation(LinearLayout.VERTICAL);
-        shell.setBackgroundColor(BG);
-
-        TextView bar = label("HAMI LIVE", 13, Color.WHITE);
-        bar.setTypeface(null, android.graphics.Typeface.BOLD);
-        bar.setPadding(dp(18), dp(13), dp(18), dp(13));
-        bar.setBackgroundColor(0xff0e192b);
-        shell.addView(bar, new LinearLayout.LayoutParams(-1, dp(48)));
-
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
         web = new WebView(this);
+        web.setBackgroundColor(BACKGROUND);
+        web.setOverScrollMode(View.OVER_SCROLL_NEVER);
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
-        settings.setDatabaseEnabled(false);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setJavaScriptCanOpenWindowsAutomatically(false);
-        settings.setSafeBrowsingEnabled(true);
-        web.addJavascriptInterface(new NativeBridge(), "HamiNative");
-        web.setWebViewClient(new WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return !sameOrigin(request.getUrl());
-            }
-
-            @Override public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                return !sameOrigin(Uri.parse(url));
-            }
-        });
+        settings.setGeolocationEnabled(false);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
+        web.addJavascriptInterface(new Bridge(), "HamiNative");
+        web.setWebViewClient(new Pages());
         web.setWebChromeClient(new WebChromeClient() {
-            @Override public void onPermissionRequest(PermissionRequest request) {
-                requestMediaPermission(request);
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                runOnUiThread(() -> allowDevices(request));
             }
 
-            @Override public void onPermissionRequestCanceled(PermissionRequest request) {
-                if (pendingMediaPermission == request) pendingMediaPermission = null;
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (waitingForPermission == request) waitingForPermission = null;
             }
         });
-
-        shell.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
-        setContentView(shell);
-        web.loadDataWithBaseURL(trustedOrigin + "/", html, "text/html", "UTF-8", null);
+        root.removeAllViews();
+        root.addView(web, new FrameLayout.LayoutParams(-1, -1));
+        web.loadUrl(origin + address);
     }
 
-    private void requestMediaPermission(PermissionRequest request) {
-        runOnUiThread(() -> {
-            if (request == null || !sameOrigin(Uri.parse(request.getOrigin().toString()))) {
-                if (request != null) request.deny();
-                return;
+    private static int major(String version) {
+        try {
+            return Integer.parseInt(version.split("\\.")[0]);
+        } catch (RuntimeException error) {
+            return 0;
+        }
+    }
+
+    private boolean isOwn(Uri uri) {
+        return origin.getScheme() != null && origin.getScheme().equalsIgnoreCase(uri.getScheme())
+            && origin.getHost().equalsIgnoreCase(uri.getHost()) && origin.getPort() == uri.getPort();
+    }
+
+    private final class Pages extends WebViewClient {
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            Uri uri = request.getUrl();
+            if (isOwn(uri)) return false;
+            // Links of the service, for example its privacy notice, open outside.
+            if (request.hasGesture() && ("https".equals(uri.getScheme()) || "mailto".equals(uri.getScheme()))) open(new Intent(Intent.ACTION_VIEW, uri));
+            return true;
+        }
+
+        // The page and its files come from the app, everything else of this
+        // address from the server.
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            Uri uri = request.getUrl();
+            if (!isOwn(uri)) return new WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", Map.of(), null);
+            String path = uri.getPath() == null ? "/" : uri.getPath();
+            boolean screen = SCREEN.matcher(path).matches();
+            if (!"GET".equals(request.getMethod()) || !(screen || FILES.containsKey(path))) return null;
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Cache-Control", "no-store");
+            headers.put("Content-Security-Policy", CONTENT_POLICY);
+            headers.put("X-Content-Type-Options", "nosniff");
+            headers.put("Referrer-Policy", "no-referrer");
+            try {
+                return new WebResourceResponse(screen ? "text/html" : FILES.get(path), "utf-8", 200, "OK", headers,
+                    getAssets().open(screen ? "index.html" : path.substring(1)));
+            } catch (IOException error) {
+                return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", headers, null);
             }
-            boolean needsCamera = false;
-            boolean needsMicrophone = false;
-            String[] resources = request.getResources();
-            if (resources == null || resources.length == 0) {
+        }
+
+        @Override
+        public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+            Uri uri = Uri.parse(url);
+            if (isOwn(uri) && uri.getPath() != null) address = uri.getPath();
+        }
+
+        // Android ends the page's process when memory is short. Without this,
+        // the whole app would end too.
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            if (view != web) return true;
+            closePage();
+            showPage();
+            return true;
+        }
+    }
+
+    // --- camera and microphone ----------------------------------------------------
+
+    private void allowDevices(PermissionRequest request) {
+        List<String> missing = new ArrayList<>();
+        if (!isOwn(request.getOrigin())) {
+            request.deny();
+            return;
+        }
+        for (String resource : request.getResources()) {
+            String permission = permissionFor(resource);
+            if (permission == null) {
                 request.deny();
                 return;
             }
-            for (String resource : resources) {
-                if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
-                    needsCamera = true;
-                } else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
-                    needsMicrophone = true;
-                } else {
-                    request.deny();
-                    return;
-                }
-            }
+            if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) missing.add(permission);
+        }
+        if (missing.isEmpty()) {
+            request.grant(request.getResources());
+            return;
+        }
+        if (waitingForPermission != null) waitingForPermission.deny();
+        waitingForPermission = request;
+        requestPermissions(missing.toArray(new String[0]), DEVICES);
+    }
 
-            List<String> missing = new ArrayList<>();
-            if (needsCamera && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                missing.add(Manifest.permission.CAMERA);
-            }
-            if (needsMicrophone && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                missing.add(Manifest.permission.RECORD_AUDIO);
-            }
-            if (missing.isEmpty()) {
-                request.grant(resources);
+    private static String permissionFor(String resource) {
+        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) return Manifest.permission.CAMERA;
+        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) return Manifest.permission.RECORD_AUDIO;
+        return null;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        PermissionRequest request = waitingForPermission;
+        waitingForPermission = null;
+        if (code != DEVICES || request == null) return;
+        for (String resource : request.getResources()) {
+            if (checkSelfPermission(permissionFor(resource)) != PackageManager.PERMISSION_GRANTED) {
+                request.deny(); // the page then opens the device that is allowed
                 return;
             }
-            if (pendingMediaPermission != null) {
-                try { pendingMediaPermission.deny(); } catch (IllegalStateException ignored) { }
-            }
-            pendingMediaPermission = request;
-            requestPermissions(missing.toArray(new String[0]), MEDIA_PERMISSIONS);
+        }
+        request.grant(request.getResources());
+    }
+
+    // --- what the page can ask for ----------------------------------------------------
+
+    private final class Bridge {
+        @JavascriptInterface
+        public void keepAwake(boolean on) {
+            runOnUiThread(() -> {
+                if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            });
+        }
+
+        @JavascriptInterface
+        public boolean allowed(String device) {
+            String permission = "camera".equals(device) ? Manifest.permission.CAMERA : Manifest.permission.RECORD_AUDIO;
+            return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+        }
+
+        @JavascriptInterface
+        public void share(String title, String link) {
+            Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, title).putExtra(Intent.EXTRA_TEXT, link);
+            startActivity(Intent.createChooser(send, null));
+        }
+
+        @JavascriptInterface
+        public void openSettings() {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null)));
+        }
+    }
+
+    // --- window, back and the end -------------------------------------------------------
+
+    // The page stays between the status bar and the navigation bar, and above the keyboard.
+    private void avoidSystemBars() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return; // the system does it by itself
+        getWindow().setDecorFitsSystemWindows(false);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            return WindowInsets.CONSUMED;
+        });
+        WindowInsetsController controller = root.getWindowInsetsController();
+        if (controller != null) {
+            controller.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation") // Android 12 and older
+    public void onBackPressed() {
+        goBack();
+    }
+
+    private void goBack() {
+        if (web == null) {
+            finish();
+            return;
+        }
+        web.evaluateJavascript("Boolean(window.HamiLiveBack && HamiLiveBack())", used -> {
+            if (!"true".equals(used)) moveTaskToBack(true);
         });
     }
 
-    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
-        super.onRequestPermissionsResult(code, permissions, results);
-        if (code != MEDIA_PERMISSIONS) return;
-        PermissionRequest request = pendingMediaPermission;
-        pendingMediaPermission = null;
-        if (request == null) return;
-        boolean granted = true;
-        for (int i = 0; i < permissions.length; i++) {
-            if (i >= results.length || results[i] != PackageManager.PERMISSION_GRANTED) {
-                granted = false;
-                break;
-            }
-        }
-        if (granted) {
-            try { request.grant(request.getResources()); }
-            catch (IllegalStateException error) { request.deny(); }
-        } else {
-            request.deny();
-            toast("Camera and microphone access was not granted.");
-        }
-    }
-
-    private boolean sameOrigin(Uri uri) {
-        if (uri == null || trustedOrigin == null) return false;
-        Uri base = Uri.parse(trustedOrigin);
-        String scheme = uri.getScheme();
-        if (scheme == null || !scheme.equalsIgnoreCase(base.getScheme())) return false;
-        if (!"https".equalsIgnoreCase(scheme) && !isDebugLoopbackOrigin(uri)) return false;
-        return base.getHost() != null && base.getHost().equalsIgnoreCase(uri.getHost()) &&
-            effectivePort(base) == effectivePort(uri);
-    }
-
-    private int effectivePort(Uri uri) {
-        if (uri.getPort() != -1) return uri.getPort();
-        return "http".equalsIgnoreCase(uri.getScheme()) ? 80 : 443;
-    }
-
-    private String readAsset(String name) throws Exception {
-        try (InputStream input = getAssets().open(name);
-             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[8192];
-            int count;
-            while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
-            return output.toString(StandardCharsets.UTF_8.name());
-        }
-    }
-
-    private String safeMessage(Exception error) {
-        String value = error.getMessage();
-        return value == null ? "unknown error" : value.replaceAll("[\\r\\n\\t]", " ");
-    }
-
-    private final class NativeBridge {
-        @JavascriptInterface public void onLeave() {
-            runOnUiThread(() -> toast("Hami media session closed."));
-        }
-    }
-
-    private void closeWeb() {
-        if (pendingMediaPermission != null) {
-            try { pendingMediaPermission.deny(); } catch (IllegalStateException ignored) { }
-            pendingMediaPermission = null;
-        }
-        if (web != null) {
-            WebView current = web;
-            web = null;
-            current.stopLoading();
-            current.removeJavascriptInterface("HamiNative");
-            current.loadUrl("about:blank");
-            current.removeAllViews();
-            current.destroy();
-        }
-    }
-
-    @Override protected void onPause() {
-        if (web != null) web.onPause();
-        super.onPause();
-    }
-
-    @Override protected void onResume() {
-        super.onResume();
+    @Override
+    protected void onStart() {
+        super.onStart();
         if (web != null) web.onResume();
     }
 
-    @Override protected void onDestroy() {
-        closeWeb();
+    @Override
+    protected void onStop() {
+        CookieManager.getInstance().flush();
+        if (web != null) web.onPause();
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        closePage();
         super.onDestroy();
     }
 
-    @Override public void onBackPressed() {
-        if (web != null) {
-            web.evaluateJavascript(
-                "(async function(){if(window.HamiLiveLeave){await window.HamiLiveLeave();}})();",
-                null
-            );
-        } else {
-            super.onBackPressed();
-        }
+    private void closePage() {
+        if (web == null) return;
+        root.removeView(web);
+        web.destroy();
+        web = null;
+        waitingForPermission = null;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
-    private TextView label(String value, int size, int color) {
+    // --- without a page ---------------------------------------------------------------------
+
+    private void showNotice(String title, String text, String action, View.OnClickListener onAction) {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setGravity(Gravity.CENTER);
+        int space = Math.round(28 * getResources().getDisplayMetrics().density);
+        page.setPadding(space, space, space, space);
+        page.addView(line(title, 22, Color.WHITE));
+        page.addView(line(text, 16, Color.rgb(169, 182, 208)));
+        if (action != null) {
+            Button button = new Button(this);
+            button.setText(action);
+            button.setOnClickListener(onAction);
+            page.addView(button, new LinearLayout.LayoutParams(-2, -2));
+        }
+        root.removeAllViews();
+        root.addView(page, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private TextView line(String text, int size, int color) {
         TextView view = new TextView(this);
-        view.setText(value);
+        view.setText(text);
         view.setTextSize(size);
         view.setTextColor(color);
+        view.setGravity(Gravity.CENTER);
+        view.setPadding(0, 0, 0, Math.round(16 * getResources().getDisplayMetrics().density));
         return view;
     }
 
-    private LinearLayout.LayoutParams margin(int left, int top, int right, int bottom) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.setMargins(left, top, right, bottom);
-        return params;
+    private void openStore(String name) {
+        if (!open(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + name)))) open(new Intent(Settings.ACTION_SETTINGS));
     }
 
-    private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
-    }
-
-    private void toast(String message) {
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+    private boolean open(Intent intent) {
+        try {
+            startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException error) {
+            return false;
+        }
     }
 }

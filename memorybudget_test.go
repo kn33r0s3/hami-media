@@ -1,11 +1,16 @@
 package main
 
 import (
+	"context"
+	"math"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
@@ -45,7 +50,7 @@ func newMemoryBudgetViewer(t *testing.T, viewerID string) (*sfuSubscription, fun
 		rtpQueue:        make(chan queuedRTP, sfuRTPQueueSize),
 		nackQueue:       make(chan queuedNACK, nackQueueSize),
 	}
-	go router.nackWorker(subscription)
+	startNACKWorker(t, router, subscription)
 	cleanup := func() {
 		close(subscription.rtpQueue)
 		close(subscription.nackQueue)
@@ -58,6 +63,7 @@ func newMemoryBudgetViewer(t *testing.T, viewerID string) (*sfuSubscription, fun
 // is the live heap, not garbage awaiting collection.
 func heapAllocAfterGC() uint64 {
 	runtime.GC()
+	runtime.GC() // a sync.Pool keeps its contents through one collection
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
 	return memory.HeapAlloc
@@ -165,5 +171,183 @@ func TestPerViewerMemoryBudgetMeasured(t *testing.T) {
 	t.Logf("in-flight: full queues add %.0f bytes/viewer (heap %d -> %d)", inFlightPerViewer, heaps[len(heaps)-1], fullHeap)
 	if inFlightPerViewer > 500_000 {
 		t.Fatalf("in-flight queue cost %.0f bytes/viewer exceeds the 500,000 B estimate", inFlightPerViewer)
+	}
+}
+
+// TestServeViewerKeepsNoPrivatePacketHistory: serve viewers are repaired from
+// the publisher track's shared packet cache, so sending media to a connected
+// viewer must not retain a private copy of the recent packets. Pion's default
+// NACK responder keeps 1,024 copies, about 1.5 MB, per video sender.
+func TestServeViewerKeepsNoPrivatePacketHistory(t *testing.T) {
+	settings, _, err := loopbackSettings(false, 0)
+	if err != nil {
+		t.Fatalf("loopbackSettings: %v", err)
+	}
+	serverAPI, err := newServeSFUAPI(settings)
+	if err != nil {
+		t.Fatalf("newServeSFUAPI: %v", err)
+	}
+	clientAPI, err := newLocalSFULightAPI(settings)
+	if err != nil {
+		t.Fatalf("newLocalSFULightAPI: %v", err)
+	}
+	server, err := serverAPI.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("create server peer: %v", err)
+	}
+	defer func() { _ = server.Close() }()
+	client, err := clientAPI.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("create client peer: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+	client.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		for {
+			if _, _, readErr := track.ReadRTP(); readErr != nil {
+				return
+			}
+		}
+	})
+	track, err := webrtc.NewTrackLocalStaticRTP(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000}, "video", "stream",
+	)
+	if err != nil {
+		t.Fatalf("create track: %v", err)
+	}
+	sender, err := server.AddTrack(track)
+	if err != nil {
+		t.Fatalf("add track: %v", err)
+	}
+	drainRTCP(sender)
+	negotiate := func(from, to *webrtc.PeerConnection, create func() (webrtc.SessionDescription, error)) {
+		t.Helper()
+		description, createErr := create()
+		if createErr != nil {
+			t.Fatalf("create description: %v", createErr)
+		}
+		gathered := webrtc.GatheringCompletePromise(from)
+		if setErr := from.SetLocalDescription(description); setErr != nil {
+			t.Fatalf("set local description: %v", setErr)
+		}
+		<-gathered
+		if setErr := to.SetRemoteDescription(*from.LocalDescription()); setErr != nil {
+			t.Fatalf("set remote description: %v", setErr)
+		}
+	}
+	negotiate(server, client, func() (webrtc.SessionDescription, error) { return server.CreateOffer(nil) })
+	negotiate(client, server, func() (webrtc.SessionDescription, error) { return client.CreateAnswer(nil) })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := waitForConnected(ctx, server, client); err != nil {
+		t.Fatal(err)
+	}
+
+	payload := make([]byte, 1200)
+	payload[0] = 0x41
+	send := func(first, count int) {
+		t.Helper()
+		for sequence := first; sequence < first+count; sequence++ {
+			if writeErr := track.WriteRTP(&rtp.Packet{
+				Header:  rtp.Header{Version: 2, SequenceNumber: uint16(sequence)},
+				Payload: payload,
+			}); writeErr != nil {
+				t.Fatalf("write RTP: %v", writeErr)
+			}
+			if sequence%64 == 0 {
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}
+	send(0, 16)
+	before := heapAllocAfterGC()
+	send(16, 1100)
+	after := heapAllocAfterGC()
+	const limit = 512 << 10
+	if after > before+limit {
+		t.Fatalf("viewer retained %d bytes after 1,100 packets, want at most %d", after-before, limit)
+	}
+}
+
+// TestSubscriptionHoldsNoUnusedNACKRoutes: only adaptive viewers rewrite
+// sequence numbers, so other viewers must not carry the route table.
+func TestSubscriptionHoldsNoUnusedNACKRoutes(t *testing.T) {
+	const limit = 2048
+	if size := unsafe.Sizeof(sfuSubscription{}); size > limit {
+		t.Fatalf("sfuSubscription is %d bytes, want at most %d", size, limit)
+	}
+}
+
+// A viewer's server-side peer only sends. It must negotiate exactly what the
+// publisher's peer does, without the three goroutines that serve received
+// media: one of them wakes ten times per second for every viewer.
+func TestServeViewerPeerDoesNoReceiverWork(t *testing.T) {
+	settings, _, err := loopbackSettings(false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &m7hRemoteSFUServer{apis: make([]*webrtc.API, 1)}
+	if err := server.setServeAPIs(settings); err != nil {
+		t.Fatal(err)
+	}
+	client, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	for _, kind := range []webrtc.RTPCodecType{webrtc.RTPCodecTypeVideo, webrtc.RTPCodecTypeAudio} {
+		if _, err := client.AddTransceiverFromKind(kind, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	offer, err := client.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const peers = 10
+	var answers [2]string
+	var goroutines [2]int
+	for i, api := range []*webrtc.API{server.apis[0], server.viewerAPI} {
+		before := runtime.NumGoroutine()
+		opened := make([]*webrtc.PeerConnection, peers)
+		for n := range opened {
+			if opened[n], err = api.NewPeerConnection(webrtc.Configuration{}); err != nil {
+				t.Fatal(err)
+			}
+			for _, mime := range []string{webrtc.MimeTypeH264, webrtc.MimeTypeOpus} {
+				track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: mime}, mime, "stream")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := opened[n].AddTrack(track); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := opened[n].SetRemoteDescription(offer); err != nil {
+				t.Fatal(err)
+			}
+		}
+		answer, err := opened[0].CreateAnswer(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(answer.SDP, "\r\n")
+		sort.Strings(lines) // Pion lists extensions in any order
+		for _, line := range lines {
+			if regexp.MustCompile("^(m=|a=(rtpmap|fmtp|rtcp-fb|extmap|sendonly|sendrecv|inactive))").MatchString(line) {
+				answers[i] += line + "\n"
+			}
+		}
+		goroutines[i] = runtime.NumGoroutine() - before
+		for _, peer := range opened {
+			_ = peer.Close()
+		}
+		waitFor(t, "the peers to close", func() bool { return runtime.NumGoroutine() <= before })
+	}
+	if answers[0] != answers[1] || !strings.Contains(answers[0], "transport-cc") {
+		t.Errorf("the viewer peer negotiates\n%s\nwant\n%s", answers[1], answers[0])
+	}
+	if saved := float64(goroutines[0]-goroutines[1]) / peers; math.Round(saved) != 3 {
+		t.Errorf("%d viewer peers have %d goroutines, and %d publisher peers have %d; want 3 fewer for each",
+			peers, goroutines[1], peers, goroutines[0])
 	}
 }

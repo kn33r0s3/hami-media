@@ -31,6 +31,8 @@ Set the password in exactly one place: file or environment, not both. The server
 
 ## How clients use it
 
+With `HAMI_SFU_TURN_REST_SECRET_FILE`, a credential is short-lived. Its expiry is the last moment to open a relay connection. A connection that is already open may run up to 24 hours longer, because a browser cannot change the credential of a running connection. `HAMI_SFU_TURN_SFU_ONLY=true` limits the relay to the SFU's address and media ports. One person may hold 40 relay connections at a time.
+
 Clients get the TURN URL as an ICE server in their WebRTC setup. The server hands out the URL from `HAMI_SFU_TURN_URL`. A client behind a strict NAT connects through the relay and receives frames. A client that can connect directly does not need it.
 
 ## Public-network requirements
