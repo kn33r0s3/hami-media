@@ -975,6 +975,7 @@
     var registered = false;
     var viewerTrackMetadata = new WeakMap();
     pc.ontrack = function (ev) {
+      if (self.pc !== pc || self._state === 'left') return;
       if (self.onTrack) {
         var selectedTrack = ev.transceiver
           ? (viewerTrackMetadata.get(ev.transceiver) || null)
@@ -1078,6 +1079,7 @@
     this.pc = pc;
     var self = this;
     pc.ontrack = function (ev) {
+      if (self.pc !== pc || self._state === 'left') return;
       if (self.onTrack) {
         self.onTrack(ev.track, ev.streams, ev.transceiver ? ev.transceiver.mid : null);
       }

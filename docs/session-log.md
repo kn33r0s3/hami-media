@@ -1,5 +1,87 @@
 # Session log
 
+## T02 working note — stale viewer track callbacks
+
+- **Track/order:** T02 (3/11), with T00 (1/11) repository integrity.
+- **Scope:** “stale-callback suppression” and “publisher/viewer recovery”.
+- **Existing owners:** `sdk/web/hami.js` viewer `ontrack` callbacks in
+  `subscribeTracks` and `join`, and `sdk/web/hami.test.js`. Peer replacement,
+  leave and state callbacks already use existing lifecycle ownership; track
+  callbacks currently do not check that their peer is still current.
+- **Classification:** browser SDK production path, locally unit-testable;
+  queued stale track delivery after replacement or leave is not yet verified.
+- **Acceptance:** add a failing regression covering old and current viewer
+  peers and explicit leave in both subscription paths; correct only the
+  existing callback owner, and retain all existing reconnect tests. This is
+  unit evidence, not remote-network or native ICE-failure evidence.
+- **Change and regression:** `ontrack` in both existing viewer paths now
+  checks the current peer and explicit-leave state. The focused fake-peer
+  test failed before the change because it delivered `stale` as well as
+  `current`, and passes after; it also checks callbacks after leave. No public
+  API or media-server route changed.
+- **Local verification:** SDK tests 148/148; TypeScript import/type checks;
+  Hami Live `npm run check` 129/129; `go vet ./...`; and focused Go race tests
+  for cross-room RTP/RTCP isolation and shutdown all passed. The full
+  `go test -count=1 ./...` passed after starting before the SDK edit, so it is
+  baseline evidence; the post-edit full race suite is recorded below. On
+  macOS arm64, Go 1.27.4 and Node 26.8.1, a same-host
+  Chromium `TestBrowserServeServerRestartRecovery` passed twice on the working
+  source: publisher and viewer rejoined; decoded video and audio packets
+  resumed. Retained second-run result:
+  `/tmp/hami-t02-current.fxOHVg/server-restart-results.json` (SHA-256
+  `049a73c5b8b1f7d81961331ad41a6772f9ba108c85937cd8240789793a334c82`),
+  telemetry SHA-256 `4cc925952e7bce55bca19411f7e64644f8ae195035d0ae528d3676508113cb00`.
+  Temporary evidence may be removed by the OS; no remote-device, native ICE
+  failed, public-network, full multi-audience, or capacity gate is closed.
+- **Native ICE diagnostic:** `TestBrowserServeInitialICEFailureReconnect`
+  exited 1 after 93.3 seconds: the loopback fault rejected 232 authenticated
+  Binding requests, but Chromium did not report native `iceConnectionState`
+  `failed` in the 90-second observation window. No ICE-failure handler,
+  replacement or recovered media was observed; cleanup passed. Telemetry
+  recorded ICE `disconnected` and aggregate `connectionState=failed`; the
+  diagnostic's required native ICE `failed` is a distinct event. Result:
+  `/tmp/hami-t02-current.fxOHVg/initial-ice-failure.json` (SHA-256
+  `daa670cdfbd7a4d4be3928d5f72f517377367735fe9ec15b37bdfbb3a2244410`),
+  telemetry SHA-256 `f5acf40f8df41cc0c75f11340ff202d5b1cfdba4cb2fc64ce4aff2d266251aa5`.
+  This is a failed diagnostic, not proof of an SDK recovery defect; T02 remains
+  open and the independent server-restart pass above is unaffected.
+- **Application boundary:** the current application authorizes room access;
+  it has no demonstrated per-publisher audience entitlement enforcement.
+  The shared stage is not proof of independently authorized audiences. A fresh
+  browser bundle was built into `/tmp` and differs from the existing ignored
+  bundle, which was left untouched. The app's `npm run test:e2e` passed 11/11
+  in a temporary fixture containing byte-matched app server and test files,
+  the fresh bundle (SHA-256
+  `359dc6d62d469ecd626f56fe51095c26b47ebb70b15f10c4dcd27bec7b7dc1eb`)
+  and the current SFU binary. This is same-host synthetic-device Chromium
+  evidence, including a two-host stage, not independent stream entitlements,
+  physical-device or remote-network proof. Atlas coverage passes with the
+  existing stale-pin warning.
+- **Other checks:** `gofmt -l .` produced no paths; deployment contract and
+  leak scan (342 files, zero findings) passed; Python script tests passed 45
+  with one skip. The one-second fuzz smoke returned success for five targets,
+  but signaling had not completed its seed corpus; a separate ten-second
+  signaling run completed all 699 seeds and passed. An `npm pack` tarball
+  installed in a clean temporary consumer passed ESM and CommonJS package
+  imports and TypeScript Bundler and NodeNext import checks. Full
+  `go test -race -count=1 ./...` passed.
+- **Security blocker:** `govulncheck ./...` exited 3 on Go 1.27.4 and
+  identified four reachable standard-library advisories: GO-2026-7052,
+  GO-2026-7051, GO-2026-7049 and GO-2026-7038. The scanner reports Go
+  1.27.5 fixes them. Two additional imported-package advisories were reported
+  without a reachable call. The local release/security gate is not green;
+  no toolchain or system package was installed or changed.
+- **Local demonstration:** the current SFU binary and fresh page bundle run in
+  a temporary fixture through the existing `scripts/dev.mjs`, with a separate
+  temporary database and keys. App `http://localhost:18191/` and
+  `/api/ready`, and media `http://127.0.0.1:18192/health`, returned HTTP 200.
+  The served `/app.js` SHA-256 matched the fresh bundle listed above.
+  Supervisor PID 66322 owns media PID 66330 and app PID 66331. Stop only this
+  demo with `kill -TERM 66322`; the supervisor stops its children. The `/tmp`
+  database and evidence are not durable. The listener is loopback-only; this
+  is not LAN, public, Android or per-stream-authorization proof. Other running
+  media processes and their data were not touched.
+
 ## 2026-12-26 UTC — T00 restore exact-main verification gates
 
 - **Track and order:** T00 (1/11), ongoing verification maintenance; T02 (3/11) remains the active feature track. Scope: “Run applicable test layers and record exactly what did and did not run. Promote status only as far as evidence supports.” Clean isolated main at `86c452b381adba376a99f2e2348c2aac09dc22da`; owner-authorized verification. The newer dirty local checkout was not merged or staged.

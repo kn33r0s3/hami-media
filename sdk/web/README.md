@@ -111,8 +111,9 @@ retries after `failed` or `closed`. Before replacement, it releases the old
 publisher or viewer endpoint through the existing leave route. Retries preserve
 the same room, participant/subscriber IDs, token, local stream, and selected
 viewer tracks. A publisher that was sharing its screen, or had replaced its
-camera track, keeps sending that video after a reconnect. A reconnected event
-stream rehydrates the current room member list; its limit of 12 attempts counts
+camera track, keeps sending that video after a reconnect. The client ignores
+track callbacks from a replaced viewer connection or after explicit `leave()`.
+A reconnected event stream rehydrates the current room member list; its limit of 12 attempts counts
 consecutive failures, so a recovered stream starts again from zero. Before each
 viewer attempt the SDK reads the member list: it follows new track IDs, and a
 host that has left does not stop the viewer from watching the others. If the

@@ -31,6 +31,7 @@ server, Linux, more than a few video viewers.
 | Change the password, sign out everywhere, delete the account | READY | Other sessions end at once, also their video | server | – |
 | Two-factor sign-in, sign-in with other services | NOT SUPPORTED | – | – | The account table and the session cookie stay the same if it is added |
 | Rules for guests, accounts, co-hosts, owners, administrators | READY | Checked on the server for every request, also for media requests; a media token works only with its owner's session. Who is connected is kept in the database, so a removal also works after a restart | server | – |
+| Separate super-administrator role and privileged-action step-up | FUTURE | The application currently has an administrator flag assigned by a server operator | – | A separate super-administrator role, step-up and MFA are not implemented |
 | Protection against guessing and floods | READY WITH LIMITATIONS | Limits per person and per address; one IPv6 network counts as one address | server | Kept in memory of one server. No protection against a large attack from many addresses |
 
 ### Finding and watching
@@ -39,6 +40,7 @@ server, Linux, more than a few video viewers.
 |---|---|---|---|---|
 | List of live broadcasts, search, categories | READY | Live means that the media server sees a publisher with a track. Nothing is invented | server, journey | At most 100 at once; search finds the rest |
 | Number of viewers | READY | Different people with an open page, without the hosts | server, journey | People, not proven eyes; somebody who vanishes is counted for up to 75 seconds |
+| Independent audiences and viewing permissions for each host in one room | FUTURE | Current access policy is scoped to the broadcast room; hosts share its stage | – | The server does not enforce a per-publisher audience or track entitlement. Room privacy and selective SDK subscriptions do not establish stream-specific authorization |
 | Picture and sound | READY | `hami-media-client`; "playing" needs new pictures in the last two seconds | page, journey, emulator | H.264 and VP8. Capacity is not measured |
 | Coming back after a break | READY WITH LIMITATIONS | Viewer, chat and studio recover independently, also after a restart of either server | page, journey | On one computer only. Change between Wi-Fi and mobile data: BLOCKED, needs a phone |
 | "Ended", "host is away", "network blocks video", "full" | READY | Each has its own text | page, journey | A blocked network is tested with a simulated failure |

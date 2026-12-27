@@ -11,6 +11,12 @@ historical evidence labels; they do not replace the per-chapter current map.
 
 This is the one whole-repository architecture atlas, divided into linked Markdown chapters for navigation. Read it with the [master track](../MASTER-TRACK.md), which is the only execution roadmap. The atlas describes the source/repository inventory at the pinned commit, including the SFU, room/control lifecycles, feedback/recovery, proof system, packaged browser SDK, direct-peer/LiveState path, Hami Core, prototypes, declarations, tests, scripts, deployment assets, documentation, and evidence. It maps actual repository contents; it does not claim every prototype is production-wired or paraphrase every source statement.
 
+**Incremental T02 working-tree note:** `HamiClient.subscribeTracks` and the
+legacy `join` path now discard `ontrack` callbacks from a replaced viewer peer
+or after explicit leave. `sdk/web/hami.test.js` exercises both paths using
+fake peers; this is not a new remote-network recovery result. The source pin
+above remains historical and has not been re-audited.
+
 **Selected ownership corrections (9 December 2026):** Chapters 1, 2, 4 and 5
 were reconciled against main commit
 `c0cb0b91160676894d4459c2f3c60a2b0f9f7bab` and the restored local work.

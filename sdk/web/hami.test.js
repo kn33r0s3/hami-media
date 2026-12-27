@@ -1054,6 +1054,33 @@ test('stale publisher and viewer callbacks are ignored after peer replacement', 
   await client.leave();
 });
 
+test('viewer track callbacks ignore replaced peers and explicit leave', async () => {
+  for (const legacy of [false, true]) {
+    const received = [];
+    const { client, peers } = newClient({
+      autoReconnect: true,
+      onTrack(track) { received.push(track.id); }
+    });
+    client._reconnectDelay = async () => {};
+    if (legacy) await client.join();
+    else await client.subscribeTracks([{ publisherID: 'host-1', trackID: 'video-1', kind: 'video' }]);
+
+    const oldPeer = client.pc;
+    oldPeer.setICEState('failed');
+    await client._viewerReconnectPromise;
+    const currentPeer = client.pc;
+    assert.notEqual(currentPeer, oldPeer);
+    assert.equal(peers.length, 2);
+    const event = (peer, id) => ({ track: { id }, streams: [], transceiver: peer.transceivers[0] });
+    oldPeer.ontrack(event(oldPeer, 'stale'));
+    currentPeer.ontrack(event(currentPeer, 'current'));
+    assert.deepEqual(received, ['current']);
+    await client.leave();
+    currentPeer.ontrack(event(currentPeer, 'after-leave'));
+    assert.deepEqual(received, ['current']);
+  }
+});
+
 test('publisher reconnect retries beyond the old bound while the server releases its grace slot', async () => {
   let reportedError;
   let publisherAttempts = 0;
