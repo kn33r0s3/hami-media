@@ -71,7 +71,11 @@ export function transport(env) {
   return {
     publicAddress: ports && family > 0 && !NOT_PUBLIC[family].check(address, 'ipv' + family),
     privateNetwork: ports && family > 0 && env.HAMI_SFU_ICE_PRIVATE_NETWORK === 'true',
-    turn: Boolean(env.HAMI_SFU_TURN_URL && (env.HAMI_SFU_TURN_REST_SECRET || env.HAMI_SFU_TURN_REST_SECRET_FILE))
+    turn: Boolean(env.HAMI_SFU_TURN_URL && (
+      env.HAMI_SFU_TURN_REST_SECRET ||
+      env.HAMI_SFU_TURN_REST_SECRET_FILE ||
+      (env.HAMI_SFU_TURN_USERNAME && (env.HAMI_SFU_TURN_PASSWORD || env.HAMI_SFU_TURN_PASSWORD_FILE))
+    ))
   };
 }
 

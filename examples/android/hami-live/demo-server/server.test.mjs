@@ -1253,6 +1253,7 @@ test('the health answer tells a public address from a private one', () => {
   assert.equal(at('8.8.8.8', { HAMI_SFU_ICE_PORT_MAX: '1' }).publicAddress, false);
   assert.equal(at('192.168.1.1', { HAMI_SFU_ICE_PRIVATE_NETWORK: 'true' }).privateNetwork, true);
   assert.equal(at('8.8.8.8', { HAMI_SFU_TURN_URL: 'turn:t', HAMI_SFU_TURN_REST_SECRET_FILE: '/f' }).turn, true);
+  assert.equal(at('8.8.8.8', { HAMI_SFU_TURN_URL: 'turn:t', HAMI_SFU_TURN_USERNAME: 'u', HAMI_SFU_TURN_PASSWORD: 'p' }).turn, true);
 });
 
 test('health says that the media server accepts the tokens of this backend', async t => {

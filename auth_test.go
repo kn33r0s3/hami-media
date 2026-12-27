@@ -132,6 +132,33 @@ func TestBrowserSFUTokenCarriesOnlyShortLivedTURNRESTCredentials(t *testing.T) {
 	}
 }
 
+func TestLoadSFUAuthVerifierSupportsStaticTURN(t *testing.T) {
+	t.Setenv("HAMI_SFU_HMAC_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	t.Setenv("HAMI_SFU_HMAC_KEY_FILE", "")
+	t.Setenv("HAMI_SFU_TURN_REST_SECRET", "")
+	t.Setenv("HAMI_SFU_TURN_REST_SECRET_FILE", "")
+	t.Setenv("HAMI_SFU_TURN_URL", "turn:relay.example.invalid:3478?transport=udp")
+	t.Setenv("HAMI_SFU_TURN_USERNAME", "static-user")
+	t.Setenv("HAMI_SFU_TURN_PASSWORD", "static-pass")
+
+	verifier, err := loadSFUAuthVerifier()
+	if err != nil {
+		t.Fatalf("loadSFUAuthVerifier: %v", err)
+	}
+	token, err := mintBrowserSFUToken(verifier, "viewer-1", sfuTokenRoleSubscribe, time.Minute)
+	if err != nil {
+		t.Fatalf("mintBrowserSFUToken: %v", err)
+	}
+	claims, err := verifyBrowserSFUToken(verifier, token, sfuTokenRoleSubscribe, "viewer-1")
+	if err != nil {
+		t.Fatalf("verifyBrowserSFUToken: %v", err)
+	}
+	if claims.TURNURL != "turn:relay.example.invalid:3478?transport=udp" ||
+		claims.TURNUsername != "static-user" || claims.TURNCredential != "static-pass" {
+		t.Fatalf("static TURN claims mismatch: %+v", claims)
+	}
+}
+
 func TestBrowserSFUTokenWithoutTURNKeepsTURNFieldsEmpty(t *testing.T) {
 	verifier := testSFUAuthVerifier(t)
 	token, err := mintBrowserSFUToken(verifier, "viewer-1", sfuTokenRoleSubscribe, time.Minute)

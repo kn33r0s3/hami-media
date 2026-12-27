@@ -120,7 +120,14 @@ access, then click **Watch Room** on the viewer page. Both pages mint
 short-lived local tokens automatically. Press Ctrl-C in the terminal to stop
 the server. Keep the streamer's filter on **None** or a built-in color look;
 **Aviators (DeepAR sample)** requires a valid DeepAR key for this origin and
-shows a filter error if none is entered. This verifies a real browser media
+shows a filter error if none is entered. All camera-publishing examples
+(`examples/streamer.html`, `examples/direct-peer.html`, `examples/relay-tree.html`
+via `examples/browser-effects.js`, plus `examples/android/hami-live`) share this
+on-demand DeepAR Web 5.6.22 + color-look setup; `examples/viewer.html` and
+`examples/feed.html` are receive-only viewers. For one-command cross-platform
+PC hosting (Hami Live or all standalone examples, with optional LAN, HTTPS
+tunnel, public ICE, or TURN credentials), use `node scripts/public-host.mjs`
+(see [Setup](docs/setup.md)). This verifies a real browser media
 path on loopback; it does not verify remote networking, NAT traversal, or
 production capacity. For the simulated Pion smoke test and more setup notes,
 see [Setup](docs/setup.md).

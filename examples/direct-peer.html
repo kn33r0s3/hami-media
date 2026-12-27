@@ -59,6 +59,14 @@
       <input id="relayOnly" type="checkbox" style="width:auto"> Relay-only privacy
     </label>
   </div>
+  <div class="row" style="margin-top:10px">
+    <label>Live filter / DeepAR
+      <select id="live-filter"></select>
+    </label>
+    <label class="grow">DeepAR Web license key (not saved)
+      <input id="deepar-license" type="password" autocomplete="off" placeholder="Required only for DeepAR effects">
+    </label>
+  </div>
   <div class="row" style="margin-top:12px">
     <button id="connect">Connect signaling</button>
     <button id="start" disabled>Start camera + direct offer</button>
@@ -87,6 +95,7 @@
 </section>
 
 <script src="/examples/browser-token.js"></script>
+<script src="/examples/browser-effects.js"></script>
 <script src="/sdk/web/hami.js"></script>
 <script src="/sdk/web/livestate.js"></script>
 <script src="/sdk/web/hami-direct.js"></script>
@@ -95,6 +104,7 @@
   'use strict';
   const $ = id => document.getElementById(id);
   if (!$('server').value) $('server').value = window.location.origin;
+  HamiBrowserEffects.populateEffectSelect($('live-filter'));
 
   let client = null;
   let direct = null;
@@ -103,6 +113,11 @@
   let statsTimer = null;
   let stateSequence = 0;
   let stateEpoch = 1;
+  let activeFilter = $('live-filter').value;
+  const effectsPipeline = HamiBrowserEffects.createVideoEffectPipeline({
+    getSourceStream: () => localStream,
+    getLicenseKey: () => $('deepar-license').value
+  });
 
   function log(message) {
     const line = new Date().toLocaleTimeString() + '  ' + message;
@@ -270,8 +285,9 @@
       const target = $('target').value.trim();
       if (!target) throw new Error('Target identity is required.');
       localStream = await navigator.mediaDevices.getUserMedia({ video:true, audio:true });
-      $('local').srcObject = localStream;
-      activeSession = await direct.offer(target, localStream);
+      const effectResult = await effectsPipeline.apply(activeFilter);
+      $('local').srcObject = effectResult.previewStream;
+      activeSession = await direct.offer(target, effectResult.stream);
       await waitForOpen(activeSession.dataChannel);
       stateSequence = 0;
       $('sendState').disabled = false;
@@ -279,8 +295,41 @@
       await refreshStats();
     } catch (error) {
       $('start').disabled = !client || !(client.hasRole('publish') || client.hasRole('relay'));
+      await effectsPipeline.stop().catch(() => {});
+      if (localStream) {
+        localStream.getTracks().forEach(track => track.stop());
+        localStream = null;
+      }
+      $('local').srcObject = null;
       log('Start failed: ' + error.message);
       setStatus('Start failed: ' + error.message);
+    }
+  });
+
+  $('live-filter').addEventListener('change', async () => {
+    const select = $('live-filter');
+    const nextFilter = select.value;
+    const previousFilter = activeFilter;
+    if (!localStream || !activeSession || !activeSession.pc) {
+      activeFilter = nextFilter;
+      log('Selected filter: ' + HamiBrowserEffects.getEffectLabel(nextFilter));
+      return;
+    }
+    select.disabled = true;
+    try {
+      const result = await effectsPipeline.apply(nextFilter);
+      const sender = activeSession.pc.getSenders().find(s => s.track && s.track.kind === 'video');
+      if (sender) await sender.replaceTrack(result.videoTrack);
+      $('local').srcObject = result.previewStream;
+      activeFilter = nextFilter;
+      log('Applied filter: ' + HamiBrowserEffects.getEffectLabel(nextFilter));
+    } catch (error) {
+      select.value = previousFilter;
+      $('local').srcObject = effectsPipeline.getActivePreviewStream();
+      log('Filter error: ' + error.message);
+      setStatus('Filter error: ' + error.message);
+    } finally {
+      select.disabled = false;
     }
   });
 
@@ -315,6 +364,7 @@
     }
     client = null;
     activeSession = null;
+    await effectsPipeline.stop().catch(() => {});
     if (localStream) localStream.getTracks().forEach(track => track.stop());
     localStream = null;
     $('local').srcObject = null;

@@ -209,6 +209,10 @@ func mintBrowserSFUTokenWithRolesForRoomAndPublishers(verifier *sfuAuthVerifier,
 			return "", fmt.Errorf("mint browser TURN REST credentials: %w", err)
 		}
 		claims.TURNUsername, claims.TURNCredential = username, credential
+	} else if verifier.turnURL != "" && verifier.turnUsername != "" && verifier.turnPassword != "" {
+		claims.TURNURL = verifier.turnURL
+		claims.TURNUsername = verifier.turnUsername
+		claims.TURNCredential = verifier.turnPassword
 	}
 	payload, err := json.Marshal(claims)
 	if err != nil {
@@ -283,10 +287,12 @@ func verifyBrowserSFUTokenForRoom(verifier *sfuAuthVerifier, token, requiredRole
 
 // sfuAuthVerifier mints and verifies SFU tokens for one room with one key.
 type sfuAuthVerifier struct {
-	key        []byte
-	room       string
-	turnURL    string
-	turnSecret string
+	key          []byte
+	room         string
+	turnURL      string
+	turnSecret   string
+	turnUsername string
+	turnPassword string
 }
 
 // validSFURole reports whether role is one the SFU grants.
@@ -370,16 +376,30 @@ func loadSFUAuthVerifier() (*sfuAuthVerifier, error) {
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_REST_SECRET_FILE")) != "" || strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_REST_SECRET")) != "" {
+	if strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_REST_SECRET_FILE")) != "" ||
+		strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_REST_SECRET")) != "" ||
+		strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_USERNAME")) != "" {
 		config, configured, err := sfuTURNConfigFromEnv()
 		if err != nil {
 			return nil, fmt.Errorf("load SFU TURN config: %w", err)
 		}
-		if !configured || config.RESTSecret == "" {
-			return nil, errors.New("TURN REST mode configuration is incomplete")
+		if config.RESTSecret != "" {
+			if !configured {
+				return nil, errors.New("TURN REST mode configuration is incomplete")
+			}
+			verifier.turnURL = config.URL
+			verifier.turnSecret = config.RESTSecret
+		} else if configured && config.Username != "" {
+			if strings.TrimSpace(os.Getenv("HAMI_SFU_TURN_URL")) == "" {
+				return nil, errors.New("HAMI_SFU_TURN_URL is required with static TURN credentials")
+			}
+			if config.Password == "" {
+				return nil, errors.New("HAMI_SFU_TURN_PASSWORD or HAMI_SFU_TURN_PASSWORD_FILE is required with HAMI_SFU_TURN_USERNAME")
+			}
+			verifier.turnURL = config.URL
+			verifier.turnUsername = config.Username
+			verifier.turnPassword = config.Password
 		}
-		verifier.turnURL = config.URL
-		verifier.turnSecret = config.RESTSecret
 	}
 	return verifier, nil
 }

@@ -141,6 +141,8 @@ func (server *m7hRemoteSFUServer) createRoomRuntime(roomID string) (*m7hRemoteSF
 	}
 	auth.turnURL = root.auth.turnURL
 	auth.turnSecret = root.auth.turnSecret
+	auth.turnUsername = root.auth.turnUsername
+	auth.turnPassword = root.auth.turnPassword
 	router, err := newSFURouter(root.apis[0])
 	if err != nil {
 		return nil, err

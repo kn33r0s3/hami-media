@@ -95,6 +95,7 @@
 
 <script src="/sdk/web/hami.js?v=0.3.1"></script>
 <script src="/examples/browser-token.js"></script>
+<script src="/examples/browser-effects.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 if (!$('server').value) {
@@ -113,47 +114,19 @@ let micMuted = false;
 let camMuted = false;
 let isScreenSharing = false;
 let activeFilter = $('live-filter').value;
-let filterSourceVideo = null;
-let filterCanvas = null;
-let filterContext = null;
-let filterCaptureStream = null;
-let filterVideoTrack = null;
-let filterTimer = null;
-let filterRenderPreset = 'natural';
-let deepARInstance = null;
-let deepARSourceVideo = null;
-let deepARCanvasStream = null;
-let deepARVideoTrack = null;
-let deepAREffectID = null;
-let deepARLoader = null;
-let originalCameraConstraints = null;
-
-const FILTER_PRESETS = {
-  none: { label: 'No filter', css: 'none' },
-  natural: { label: 'Natural glow', css: 'brightness(1.06) saturate(1.12)' },
-  warm: { label: 'Warm', css: 'sepia(0.16) saturate(1.12)' },
-  cool: { label: 'Cool', css: 'saturate(0.92) hue-rotate(12deg) contrast(1.04)' },
-  vivid: { label: 'Vivid', css: 'saturate(1.28) contrast(1.06)' },
-  soft: { label: 'Soft', css: 'brightness(1.05) contrast(0.92) saturate(1.04)' },
-  mono: { label: 'Monochrome', css: 'grayscale(1)' },
-  sepia: { label: 'Sepia', css: 'sepia(0.8)' },
-  vintage: { label: 'Vintage', css: 'sepia(0.28) contrast(1.08) saturate(0.82)' }
-};
-const DEEPAR_VERSION = '5.6.22';
-const DEEPAR_SCRIPT_URL = `https://cdn.jsdelivr.net/npm/deepar@${DEEPAR_VERSION}/js/deepar.js`;
-const DEEPAR_EFFECTS = {
-  'deepar-aviators': {
-    label: 'Aviators (DeepAR sample)',
-    url: `https://cdn.jsdelivr.net/npm/deepar@${DEEPAR_VERSION}/effects/aviators`
-  }
-};
+const effectsPipeline = HamiBrowserEffects.createVideoEffectPipeline({
+  getSourceStream: () => localStream,
+  getLicenseKey: () => $('deepar-license').value,
+  isCameraMuted: () => camMuted,
+  isScreenSharing: () => isScreenSharing
+});
 
 function isDeepAREffect(filterID) {
-  return Object.prototype.hasOwnProperty.call(DEEPAR_EFFECTS, filterID);
+  return HamiBrowserEffects.isDeepAREffect(filterID);
 }
 
 function getFilterLabel(filterID) {
-  return isDeepAREffect(filterID) ? DEEPAR_EFFECTS[filterID].label : FILTER_PRESETS[filterID].label;
+  return HamiBrowserEffects.getEffectLabel(filterID);
 }
 
 function setStatus(s) {
@@ -250,221 +223,17 @@ async function createCameraSourceVideo() {
   }
 }
 
-function stopFilterPipeline() {
-  if (filterTimer !== null) {
-    clearTimeout(filterTimer);
-    filterTimer = null;
-  }
-  if (filterCaptureStream) {
-    filterCaptureStream.getTracks().forEach(track => track.stop());
-    filterCaptureStream = null;
-  }
-  if (filterSourceVideo) {
-    filterSourceVideo.pause();
-    filterSourceVideo.srcObject = null;
-    filterSourceVideo = null;
-  }
-  filterCanvas = null;
-  filterContext = null;
-  filterVideoTrack = null;
-}
-
-function drawFilterFrame() {
-  if (!filterContext || !filterSourceVideo || !filterCanvas) return;
-  if (!camMuted && !isScreenSharing && filterSourceVideo.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
-    filterContext.filter = FILTER_PRESETS[filterRenderPreset].css;
-    filterContext.drawImage(filterSourceVideo, 0, 0, filterCanvas.width, filterCanvas.height);
-    filterContext.filter = 'none';
-  }
-  filterTimer = window.setTimeout(drawFilterFrame, 1000 / 24);
-}
-
-async function startFilterPipeline(filterID) {
-  if (!localStream || !localStream.getVideoTracks().length) {
-    throw new Error('Camera video is not available');
-  }
-  if (!HTMLCanvasElement.prototype.captureStream) {
-    throw new Error('This browser does not support live canvas video');
-  }
-
-  if (filterVideoTrack) {
-    filterRenderPreset = filterID;
-    return new MediaStream([filterVideoTrack, ...localStream.getAudioTracks()]);
-  }
-
-  const sourceVideo = await createCameraSourceVideo();
-  let captureStream = null;
-  try {
-    const scale = Math.min(1, 960 / sourceVideo.videoWidth);
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(2, Math.round(sourceVideo.videoWidth * scale));
-    canvas.height = Math.max(2, Math.round(sourceVideo.videoHeight * scale));
-    const context = canvas.getContext('2d', { alpha: false });
-    if (!context || !('filter' in context)) {
-      throw new Error('This browser does not support canvas color filters');
-    }
-    captureStream = canvas.captureStream(24);
-    const videoTrack = captureStream.getVideoTracks()[0];
-    if (!videoTrack) throw new Error('Could not create filtered video track');
-
-    filterRenderPreset = filterID;
-    filterSourceVideo = sourceVideo;
-    filterCanvas = canvas;
-    filterContext = context;
-    filterCaptureStream = captureStream;
-    filterVideoTrack = videoTrack;
-    drawFilterFrame();
-    return new MediaStream([videoTrack, ...localStream.getAudioTracks()]);
-  } catch (err) {
-    if (captureStream) captureStream.getTracks().forEach(track => track.stop());
-    sourceVideo.pause();
-    sourceVideo.srcObject = null;
-    throw err;
-  }
-}
-
-function loadDeepARSDK() {
-  if (window.deepar && typeof window.deepar.initialize === 'function') {
-    return Promise.resolve(window.deepar);
-  }
-  if (deepARLoader) return deepARLoader;
-  deepARLoader = new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = DEEPAR_SCRIPT_URL;
-    script.async = true;
-    script.onload = () => {
-      if (!window.deepar || typeof window.deepar.initialize !== 'function') {
-        deepARLoader = null;
-        reject(new Error('DeepAR SDK loaded without its initialize API'));
-        return;
-      }
-      resolve(window.deepar);
-    };
-    script.onerror = () => {
-      deepARLoader = null;
-      reject(new Error('Could not load the DeepAR Web SDK from jsDelivr'));
-    };
-    document.head.appendChild(script);
-  });
-  return deepARLoader;
-}
-
-async function startDeepARPipeline(effectID) {
-  const effect = DEEPAR_EFFECTS[effectID];
-  if (!effect) throw new Error('Unknown DeepAR effect');
-  const licenseKey = $('deepar-license').value.trim();
-  if (!licenseKey) throw new Error('Enter a DeepAR Web license key before selecting this effect');
-  if (!localStream || !localStream.getVideoTracks().length) {
-    throw new Error('Camera video is not available');
-  }
-
-  if (deepARInstance) {
-    if (deepAREffectID !== effectID) {
-      await deepARInstance.switchEffect(effect.url);
-      deepAREffectID = effectID;
-    }
-    return new MediaStream([deepARVideoTrack, ...localStream.getAudioTracks()]);
-  }
-
-  const cameraTrack = localStream.getVideoTracks()[0];
-  if (!originalCameraConstraints && cameraTrack.getConstraints) {
-    originalCameraConstraints = cameraTrack.getConstraints();
-  }
-  if (cameraTrack.applyConstraints) {
-    await cameraTrack.applyConstraints({
-      width: { ideal: 640 },
-      height: { ideal: 360 },
-      frameRate: { ideal: 24 }
-    });
-  }
-
-  let sourceVideo = null;
-  let engine = null;
-  let captureStream = null;
-  try {
-    const sdk = await loadDeepARSDK();
-    sourceVideo = await createCameraSourceVideo();
-    const canvas = document.createElement('canvas');
-    canvas.width = 1280;
-    canvas.height = 720;
-    engine = await sdk.initialize({
-      licenseKey,
-      canvas,
-      effect: effect.url,
-      additionalOptions: {
-        cameraConfig: { disableDefaultCamera: true }
-      }
-    });
-    engine.setVideoElement(sourceVideo, true);
-    const outputCanvas = engine.getCanvas();
-    if (!outputCanvas || !outputCanvas.captureStream) {
-      throw new Error('DeepAR did not provide a capturable canvas');
-    }
-    captureStream = outputCanvas.captureStream(24);
-    const videoTrack = captureStream.getVideoTracks()[0];
-    if (!videoTrack) throw new Error('DeepAR did not produce a video track');
-
-    deepARInstance = engine;
-    deepARSourceVideo = sourceVideo;
-    deepARCanvasStream = captureStream;
-    deepARVideoTrack = videoTrack;
-    deepAREffectID = effectID;
-    return new MediaStream([videoTrack, ...localStream.getAudioTracks()]);
-  } catch (err) {
-    if (captureStream) captureStream.getTracks().forEach(track => track.stop());
-    if (engine) engine.shutdown();
-    if (sourceVideo) {
-      sourceVideo.pause();
-      sourceVideo.srcObject = null;
-    }
-    await restoreDeepARCameraConstraints();
-    throw err;
-  }
-}
-
-function stopDeepARPipeline() {
-  if (deepARCanvasStream) {
-    deepARCanvasStream.getTracks().forEach(track => track.stop());
-    deepARCanvasStream = null;
-  }
-  if (deepARInstance) {
-    deepARInstance.shutdown();
-    deepARInstance = null;
-  }
-  if (deepARSourceVideo) {
-    deepARSourceVideo.pause();
-    deepARSourceVideo.srcObject = null;
-    deepARSourceVideo = null;
-  }
-  deepARVideoTrack = null;
-  deepAREffectID = null;
-}
-
-async function restoreDeepARCameraConstraints() {
-  if (!originalCameraConstraints) return;
-  const track = localStream && localStream.getVideoTracks()[0];
-  if (track && track.applyConstraints) {
-    await track.applyConstraints(originalCameraConstraints);
-  }
-  originalCameraConstraints = null;
-}
-
 async function changeLiveFilter() {
   const select = $('live-filter');
   const nextFilter = select.value;
-  if (!Object.prototype.hasOwnProperty.call(FILTER_PRESETS, nextFilter) && !isDeepAREffect(nextFilter)) {
+  if (!HamiBrowserEffects.isValidEffect(nextFilter)) {
     select.value = activeFilter;
     return;
   }
 
   const previousFilter = activeFilter;
-  const hadFilterPipeline = Boolean(filterVideoTrack);
-  const hadDeepAR = Boolean(deepARInstance);
   if (!localStream || !client || !client.publishPC) {
     activeFilter = nextFilter;
-    if (Object.prototype.hasOwnProperty.call(FILTER_PRESETS, nextFilter)) {
-      filterRenderPreset = nextFilter;
-    }
     setStatus(nextFilter === 'none'
       ? 'Filter cleared'
       : getFilterLabel(nextFilter) + ' selected; it will apply when live');
@@ -479,50 +248,16 @@ async function changeLiveFilter() {
   try {
     if (isDeepAREffect(nextFilter)) {
       setStatus('Loading DeepAR effect...');
-      await startDeepARPipeline(nextFilter);
-      await client.replaceVideoTrack(deepARVideoTrack);
-      stopFilterPipeline();
-      $('preview').srcObject = deepARCanvasStream;
-    } else if (nextFilter === 'none') {
-      await restoreDeepARCameraConstraints();
-      await client.replaceVideoTrack(localStream.getVideoTracks()[0]);
-      stopFilterPipeline();
-      stopDeepARPipeline();
-      $('preview').srcObject = localStream;
-    } else {
-      const filteredStream = await startFilterPipeline(nextFilter);
-      await restoreDeepARCameraConstraints();
-      await client.replaceVideoTrack(filterVideoTrack);
-      stopDeepARPipeline();
-      $('preview').srcObject = filteredStream;
     }
+    const result = await effectsPipeline.apply(nextFilter);
+    await client.replaceVideoTrack(result.videoTrack);
+    $('preview').srcObject = result.previewStream;
     activeFilter = nextFilter;
-    if (Object.prototype.hasOwnProperty.call(FILTER_PRESETS, nextFilter)) {
-      filterRenderPreset = nextFilter;
-    }
     setStatus('LIVE - ' + getFilterLabel(nextFilter));
   } catch (err) {
     select.value = previousFilter;
-    let message = err.message;
-    if (!hadFilterPipeline && filterVideoTrack) {
-      stopFilterPipeline();
-    }
-    if (!hadDeepAR && deepARInstance) {
-      stopDeepARPipeline();
-      try {
-        await restoreDeepARCameraConstraints();
-      } catch (restoreError) {
-        message += '; failed to restore camera settings: ' + restoreError.message;
-      }
-    }
-    if (isDeepAREffect(previousFilter)) {
-      $('preview').srcObject = deepARCanvasStream;
-    } else if (previousFilter === 'none') {
-      $('preview').srcObject = localStream;
-    } else if (filterCaptureStream) {
-      $('preview').srcObject = filterCaptureStream;
-    }
-    setStatus('Filter error: ' + message);
+    $('preview').srcObject = effectsPipeline.getActivePreviewStream();
+    setStatus('Filter error: ' + err.message);
   } finally {
     select.disabled = isScreenSharing;
   }
@@ -586,18 +321,10 @@ $('btn-live').onclick = async () => {
     });
 
     setStatus('Publishing to SFU...');
-    let publishStream = localStream;
-    if (isDeepAREffect(activeFilter)) {
-      publishStream = await startDeepARPipeline(activeFilter);
-      $('preview').srcObject = deepARCanvasStream;
-    } else if (activeFilter !== 'none') {
-      publishStream = await startFilterPipeline(activeFilter);
-      $('preview').srcObject = filterCaptureStream;
-    } else {
-      $('preview').srcObject = localStream;
-    }
+    const effectResult = await effectsPipeline.apply(activeFilter);
+    $('preview').srcObject = effectResult.previewStream;
     setStatus('Publishing to SFU; checking media network path...');
-    await client.publish(publishStream);
+    await client.publish(effectResult.stream);
     client.connectEvents($('room').value);
     sessionToken = publishToken;
     $('token').value = '';
@@ -628,10 +355,8 @@ $('btn-live').onclick = async () => {
       }
       client = null;
     }
-    stopFilterPipeline();
-    stopDeepARPipeline();
     try {
-      await restoreDeepARCameraConstraints();
+      await effectsPipeline.stop();
     } catch (restoreError) {
       message += '; camera restore failed: ' + restoreError.message;
     }
@@ -650,9 +375,7 @@ $('btn-stop-live').onclick = async () => {
   try {
     setStatus('Stopping publication (staying in room)...');
     await client.stopPublishing();
-    stopFilterPipeline();
-    stopDeepARPipeline();
-    await restoreDeepARCameraConstraints();
+    await effectsPipeline.stop();
     isScreenSharing = false;
     micMuted = false;
     camMuted = false;
@@ -688,7 +411,7 @@ $('btn-cam').onclick = () => {
   if (!client) return;
   camMuted = !camMuted;
   client.muteVideo(camMuted);
-  if (deepARInstance) deepARInstance.setPaused(camMuted);
+  effectsPipeline.setPaused(camMuted);
   $('btn-cam').textContent = camMuted ? 'Unmute Cam' : 'Mute Cam';
   $('btn-cam').classList.toggle('active', camMuted);
   setStatus(camMuted ? 'Camera muted (track.enabled = false)' : 'Camera unmuted');
@@ -700,7 +423,7 @@ $('btn-screen').onclick = async () => {
     if (!isScreenSharing) {
       await client.shareScreen();
       isScreenSharing = true;
-      if (deepARInstance) deepARInstance.setPaused(true);
+      effectsPipeline.setPaused(true);
       $('btn-screen').textContent = 'Stop Screen Share';
       $('btn-screen').classList.add('active');
       $('live-filter').disabled = true;
@@ -708,7 +431,7 @@ $('btn-screen').onclick = async () => {
     } else {
       await client.stopScreenShare();
       isScreenSharing = false;
-      if (deepARInstance) deepARInstance.setPaused(camMuted);
+      effectsPipeline.setPaused(camMuted);
       $('btn-screen').textContent = 'Share Screen';
       $('btn-screen').classList.remove('active');
       $('live-filter').disabled = false;
@@ -722,8 +445,11 @@ $('btn-screen').onclick = async () => {
 $('btn-leave').onclick = async () => {
   if (!client) return;
   await client.leave();
-  stopFilterPipeline();
-  stopDeepARPipeline();
+  try {
+    await effectsPipeline.stop();
+  } catch (err) {
+    setStatus('Camera restore error: ' + err.message);
+  }
   isScreenSharing = false;
   micMuted = false;
   camMuted = false;
@@ -733,11 +459,6 @@ $('btn-leave').onclick = async () => {
   $('btn-cam').classList.remove('active');
   $('btn-screen').textContent = 'Share Screen';
   $('btn-screen').classList.remove('active');
-  try {
-    await restoreDeepARCameraConstraints();
-  } catch (err) {
-    setStatus('Camera restore error: ' + err.message);
-  }
   if (localStream) {
     localStream.getTracks().forEach(t => t.stop());
     localStream = null;

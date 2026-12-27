@@ -60,6 +60,45 @@ from the loopback-only `/browser-token` endpoint. Stop the server with Ctrl-C.
 For a presentation without a DeepAR license, keep the streamer filter on
 **None** or a built-in color look; avoid **Aviators (DeepAR sample)**.
 
+### One-command hosting on your own PC (macOS, Linux, Windows)
+
+Use `scripts/public-host.mjs` to build/start Hami Live (`--app live`, default) or
+the standalone HTML examples (`--app examples`) from any OS:
+
+```sh
+# Public HTTPS tunnel + external TURN relay (works across NAT/CGNAT):
+node scripts/public-host.mjs --turn-url turn:relay.example:3478 --turn-username USER --turn-password PASS
+
+# Standalone HTML examples (streamer, viewer, direct-peer, relay-tree, feed) on LAN:
+node scripts/public-host.mjs --app examples --lan
+
+# Public HTTPS tunnel + direct public IP / port-forwarded UDP range:
+node scripts/public-host.mjs --public-ip auto --port-min 30000 --port-max 30100
+```
+
+Without a TURN relay or forwarded public UDP ports (`HAMI_SFU_ICE_PUBLIC_IP` +
+`HAMI_SFU_ICE_PORT_MIN`/`MAX`), an HTTPS tunnel exposes only the web UI and
+signaling—remote WebRTC media still requires reachable UDP or TURN.
+
+### DeepAR Web effects across examples
+
+All camera-publishing examples support browser-rendered color looks (`none`,
+`natural`, `warm`, `cool`, `vivid`, `soft`, `mono`, `sepia`, `vintage`) and the
+on-demand DeepAR Web SDK (`5.6.22`, **Aviators (DeepAR sample)**):
+
+- **Standalone HTML examples** (`examples/streamer.html`, `examples/direct-peer.html`,
+  and `examples/relay-tree.html`) share `examples/browser-effects.js`.
+- **Hami Live (Web + Android WebView)** (`examples/android/hami-live`) uses
+  `web/js/effects.js`, `web/js/screens/studio.js`, and matching CSP allowlists in
+  `demo-server/server.mjs` and `MainActivity.java`.
+- **Receive-only examples** (`examples/viewer.html` and `examples/feed.html`) do not
+  capture or publish camera video, so DeepAR camera filters do not apply there.
+
+DeepAR requires a DeepAR Web license key authorized for the exact browser origin
+(for example `localhost` / `127.0.0.1` or your HTTPS domain). Keys are entered in
+the UI, never persisted by the server, and additional `.deepar` effects require
+supplying your own licensed effect files.
+
 This is a real browser-to-browser WebRTC path over loopback. It does not prove
 remote reachability, NAT/TURN behavior, sustained multi-room isolation, or
 production capacity. The example pages are not a supported SDK; see
