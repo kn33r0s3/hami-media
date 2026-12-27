@@ -4,8 +4,9 @@ import { createHamiLive } from './server.mjs';
 
 export const PASSWORD = 'a quiet mountain road';
 
-const sign = ({ room, subject, role }) => {
+const sign = ({ room, subject, role, publishers }) => {
   const claims = { room, sub: subject, roles: role === 'publish' ? ['publish', 'subscribe'] : ['subscribe'], exp: Math.floor(Date.now() / 1000) + 120 };
+  if (publishers !== undefined) Object.assign(claims, { publisher_scope: true, publishers });
   return Buffer.from(JSON.stringify(claims)).toString('base64url') + '.genuine';
 };
 
@@ -52,9 +53,16 @@ export async function fakeMedia() {
     if (url.pathname.startsWith('/viewer') && body.viewer_id !== claims.sub) return answer(401, { error: 'subject' });
     if (url.pathname === '/publisher') { room.publishers.add(claims.sub); return answer(200, { answer: 'sdp' }); }
     if (url.pathname === '/publisher/leave') { room.publishers.delete(claims.sub); return answer(200, { left: claims.sub }); }
-    if (url.pathname === '/viewer') { room.viewers.set(body.subscriber_id, claims.sub); return answer(200, { answer: 'sdp' }); }
+    if (url.pathname === '/viewer') {
+      const keys = Array.isArray(body.keys) ? body.keys : body.key ? [body.key] : [];
+      if (keys.some(key => claims.publisher_scope && !claims.publishers.includes(key.publisher_id))) return answer(403, { error: 'publisher scope' });
+      room.viewers.set(body.subscriber_id, claims.sub);
+      return answer(200, { answer: 'sdp' });
+    }
     if (url.pathname === '/viewer/leave') { return answer(200, { left: room.viewers.delete(body.subscriber_id) }); }
-    if (url.pathname.endsWith('/members')) return answer(200, { members: [...room.publishers].map(id => ({ id, tracks: [{ id: 'v', kind: 'video' }] })) });
+    if (url.pathname.endsWith('/members')) return answer(200, { members: [...room.publishers]
+      .filter(id => !claims.publisher_scope || claims.publishers.includes(id))
+      .map(id => ({ id, tracks: [{ id: 'v', kind: 'video' }] })) });
     if (url.pathname.endsWith('/events')) {
       response.writeHead(200, { 'Content-Type': 'text/event-stream' }).write(': open\n\n');
       room.streams.add(response);
@@ -153,8 +161,10 @@ export class Person {
     return value;
   }
 
-  async token(id, role = 'subscribe', studio = this.studio) {
-    return this.ok('POST', '/rooms/' + id + '/token', { role, ...(role === 'publish' ? { studio } : {}) });
+  async token(id, role = 'subscribe', studio = this.studio, publishers) {
+    return this.ok('POST', '/rooms/' + id + '/token', {
+      role, ...(role === 'publish' ? { studio } : {}), ...(publishers === undefined ? {} : { publishers })
+    });
   }
 
   // What hami-media-client sends through the signaling proxy.
@@ -169,10 +179,13 @@ export class Person {
     return this.signal('/publisher', { room_id: room, publisher_id: this.me.id, offer: 'sdp', token });
   }
 
-  async watch(id, subscriber = this.me.id + '.1') {
-    const { token, room } = await this.token(id);
+  async watch(id, subscriber = this.me.id + '.1', publishers) {
+    const { token, room } = await this.token(id, 'subscribe', undefined, publishers);
     this.viewToken = token;
-    return this.signal('/viewer', { room_id: room, viewer_id: this.me.id, subscriber_id: subscriber, keys: [], offer: 'sdp', token });
+    const claims = JSON.parse(Buffer.from(token.split('.')[0], 'base64url'));
+    const selected = publishers === undefined ? claims.publishers || [] : publishers;
+    const keys = selected.map(publisher_id => ({ publisher_id, track_id: 'v' }));
+    return this.signal('/viewer', { room_id: room, viewer_id: this.me.id, subscriber_id: subscriber, keys, offer: 'sdp', token });
   }
 
   // An open event stream. next(name) waits for the next event of that name.

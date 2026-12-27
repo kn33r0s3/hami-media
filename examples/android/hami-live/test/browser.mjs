@@ -92,6 +92,7 @@ const WATCHER = `{
   window.RTCPeerConnection.prototype = Original.prototype;
   const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getUserMedia = async options => { const stream = await open(options); streams.push(stream); return stream; };
+  window.sourceVideoTrackIds = () => streams.flatMap(stream => stream.getVideoTracks().map(track => track.id));
   // Pictures that each tile has really shown, not only decoded.
   window.shown = () => [...document.querySelectorAll('.tile:not(.no-picture) video')].map(video => video.getVideoPlaybackQuality().totalVideoFrames);
   window.devicesOn = () => streams.flatMap(stream => stream.getTracks()).filter(track => track.readyState === 'live').length;

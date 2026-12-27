@@ -4,7 +4,7 @@ import { api } from './api.js';
 
 const PRESENCE = 30000;
 const RETRY = [500, 1000, 2000, 4000, 8000, 15000];
-const EVENTS = ['room', 'broadcast', 'stage', 'viewers', 'message', 'message-removed', 'you', 'requests', 'replaced'];
+const EVENTS = ['room', 'broadcast', 'stage', 'viewers', 'message', 'message-removed', 'you', 'requests', 'replaced', 'stream-access'];
 
 // on: { connection(state), hello(data), gone(code, message), and one function
 // for each of EVENTS }. Connection states: connecting, open, reconnecting.

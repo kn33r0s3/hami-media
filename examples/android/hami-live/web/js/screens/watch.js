@@ -5,7 +5,7 @@ import { RoomFeed } from '../feed.js';
 import { isApp, keepAwake } from '../native.js';
 import { Stage } from '../stage.js';
 import { Viewer } from '../viewer.js';
-import { ago, badge, button, count, face, h, icon, iconButton, menu, put, setIcon, sure, toast } from '../ui.js';
+import { ago, ask, badge, button, count, face, field, h, icon, iconButton, menu, put, setIcon, sure, toast } from '../ui.js';
 import { messageMenu, report, shareRoom } from './room.js';
 
 const TEXTS = {
@@ -24,6 +24,9 @@ export function watch(app, roomId) {
   let hiddenTimer = null;
   let connection = 'connecting';
   let present = null; // the hosts whose studio is open
+  let streamList = [];
+  let selectedPublishers = [];
+  let manuallySelected = false;
 
   const stage = new Stage({ person: id => room?.stage.find(host => host.id === id) || { id, name: 'Host' }, onBlocked: () => { sound(false); toast('Tap the speaker to hear the sound.'); } });
   const veil = h('div', { class: 'veil', role: 'status' });
@@ -31,9 +34,10 @@ export function watch(app, roomId) {
   const pills = h('div', { class: 'pills' });
   const side = h('aside', { class: 'side' });
   const soundButton = iconButton('sound', 'Turn the sound off', () => sound(!stage.sound));
+  const streamsButton = iconButton('people', 'Choose streams to watch', chooseStreams);
   const chatButton = iconButton('chat', 'Hide the chat', () => { element.classList.toggle('no-chat'); setIcon(chatButton, 'chat', element.classList.contains('no-chat') ? 'Show the chat' : 'Hide the chat'); }, 'chat-toggle');
   const handButton = iconButton('hand', 'Ask to join the stage', askForSeat);
-  const tools = h('div', { class: 'tools' }, soundButton, iconButton('gauge', 'Picture and data', quality), handButton, chatButton, iconButton('share', 'Share', () => shareRoom(room)), iconButton('more', 'More', more));
+  const tools = h('div', { class: 'tools' }, soundButton, streamsButton, iconButton('gauge', 'Picture and data', quality), handButton, chatButton, iconButton('share', 'Share', () => shareRoom(room)), iconButton('more', 'More', more));
   const element = h('div', { class: 'watch' },
     h('div', { class: 'theatre' }, stage.element, veil, h('header', { class: 'bar' }, iconButton('back', 'Back', () => app.back()), head, pills), tools), side);
 
@@ -64,14 +68,16 @@ export function watch(app, roomId) {
     }
     if (closed) return;
     app.title(room.title);
-    draw();
-    if (!room.broadcast || room.broadcast.state === 'ended') return offline();
     try {
       await app.ensureUser();
     } catch (error) {
       return over('No connection', error.message, button('Try again', enter, 'primary'));
     }
     if (closed) return;
+    await refreshStreams();
+    if (closed) return;
+    draw();
+    if (!room.broadcast || room.broadcast.state === 'ended') return offline();
     chat = new Chat({ roomId, me: () => app.user, limit: app.config.limits.message, onMenu: message => messageMenu(app, room, room.you, message, chat) });
     put(side, chat.element);
     listen();
@@ -85,10 +91,11 @@ export function watch(app, roomId) {
         connection: state => { connection = state; allowChat(); },
         hello: ({ room: next, messages, hosts }) => { room = next; present = hosts; chat.load(messages); update(); },
         room: change => { Object.assign(room, change); update(); },
-        stage: ({ stage: hosts }) => { room.stage = hosts; stage.rename(); update(); },
+        stage: ({ stage: hosts }) => { room.stage = hosts; stage.rename(); update(); refreshStreams().catch(error => toast(error.message, 'bad')); },
         you: you => { const before = room.you; room.you = you; if (you.stage !== before.stage) seat(you.stage); update(); },
         viewers: ({ viewers, hosts }) => { room.viewers = viewers; present = hosts; drawPills(); show(); },
         broadcast: broadcast => { room.broadcast = broadcast; update(); },
+        'stream-access': () => { refreshStreams().catch(error => toast(error.message, 'bad')); },
         message: message => chat.add(message),
         'message-removed': removed => chat.remove(removed),
         gone: (code, message) => {
@@ -132,10 +139,42 @@ export function watch(app, roomId) {
   function play() {
     viewer = new Viewer({
       HamiClient: app.HamiClient, onChange: show,
-      getToken: () => api('POST', '/rooms/' + roomId + '/token', { role: 'subscribe' })
+      publishers: selectedPublishers,
+      getToken: publishers => api('POST', '/rooms/' + roomId + '/token', { role: 'subscribe', publishers: publishers || [] })
     });
     viewer.start({ soundOnly: Boolean(savedChoice()) });
     keepAwake(true);
+  }
+
+  async function refreshStreams() {
+    const { streams = [] } = await api('GET', '/rooms/' + roomId + '/streams');
+    streamList = streams;
+    const allowed = streams.filter(stream => stream.allowed).map(stream => stream.id);
+    selectedPublishers = manuallySelected ? selectedPublishers.filter(id => allowed.includes(id)) : allowed;
+    streamsButton.hidden = streams.length < 2;
+    await viewer?.setPublishers(selectedPublishers);
+  }
+
+  async function chooseStreams() {
+    const allowed = streamList.filter(stream => stream.allowed).map(stream => stream.id);
+    const chosen = new Set(selectedPublishers);
+    const choices = streamList.map(stream => {
+      const check = h('input', {
+        type: 'checkbox', checked: chosen.has(stream.id), disabled: !stream.allowed,
+        onchange: event => event.target.checked ? chosen.add(stream.id) : chosen.delete(stream.id)
+      });
+      return h('label', { class: 'check' }, check, h('span', {}, stream.name, stream.allowed ? '' : ' — invitation required'));
+    });
+    const result = await ask({
+      title: 'Choose streams',
+      text: 'Each checked creator uses one video and one audio track. You can watch up to ' + allowed.length + ' streams you are allowed to receive.',
+      content: field('Available creators', h('div', { class: 'form' }, choices)),
+      buttons: [['Cancel', null, 'quiet'], ['Watch all allowed', () => allowed, 'quiet'], ['Apply selection', () => [...chosen], 'primary']]
+    });
+    if (result === null) return;
+    manuallySelected = true;
+    selectedPublishers = result;
+    await viewer?.setPublishers(selectedPublishers);
   }
 
   function show() {

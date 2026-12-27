@@ -40,7 +40,7 @@ server, Linux, more than a few video viewers.
 |---|---|---|---|---|
 | List of live broadcasts, search, categories | READY | Live means that the media server sees a publisher with a track. Nothing is invented | server, journey | At most 100 at once; search finds the rest |
 | Number of viewers | READY | Different people with an open page, without the hosts | server, journey | People, not proven eyes; somebody who vanishes is counted for up to 75 seconds |
-| Independent audiences and viewing permissions for each host in one room | FUTURE | Current access policy is scoped to the broadcast room; hosts share its stage | – | The server does not enforce a per-publisher audience or track entitlement. Room privacy and selective SDK subscriptions do not establish stream-specific authorization |
+| Independent audiences and viewing permissions for each host in one room | READY WITH LIMITATIONS | Each publisher can allow room viewers or named accounts. Hami Live signs only permitted publisher IDs, checks current policy on proxied subscriptions, and removes revoked streams; Hami-media rejects out-of-scope tracks before allocating a viewer peer. Room-wide access remains the compatible default | server, Go, browser viewer unit tests, real local multi-account E2E | Revocation closes and rebuilds an affected multi-stream viewer connection with its remaining allowed streams. Up to 10 stage publishers. Public networking, separate-network recovery, and 19,000-participant capacity are unverified |
 | Picture and sound | READY | `hami-media-client`; "playing" needs new pictures in the last two seconds | page, journey, emulator | H.264 and VP8. Capacity is not measured |
 | Coming back after a break | READY WITH LIMITATIONS | Viewer, chat and studio recover independently, also after a restart of either server | page, journey | On one computer only. Change between Wi-Fi and mobile data: BLOCKED, needs a phone |
 | "Ended", "host is away", "network blocks video", "full" | READY | Each has its own text | page, journey | A blocked network is tested with a simulated failure |
@@ -54,6 +54,7 @@ server, Linux, more than a few video viewers.
 | Feature | State | How it works | Tests | Limits, and the next step |
 |---|---|---|---|---|
 | Preview, camera and microphone, on and off | READY | Off releases the device; viewers see a card with the name | page, journey, emulator | Real cameras: UNVERIFIED |
+| Studio color looks and DeepAR effects | READY WITH LIMITATIONS | Eight browser canvas looks (`natural`, `warm`, `cool`, `vivid`, `soft`, `mono`, `sepia`, `vintage`) and no-filter mode publish their processed video track; DeepAR Aviators is the only catalog entry with a sample URL and loads on demand with a user-supplied, non-saved Web license. All 16 catalog entries lacking supplied assets are visible as unavailable | page (`effects.test.mjs`, `publisher.test.mjs`), CSP parity (`check-frontend.mjs`), local processed-video E2E | The E2E confirms a canvas track reaches a viewer through the local SFU with microphone audio; licensed DeepAR Web key and additional `.deepar` effect assets are external, and licensed DeepAR remains unverified |
 | Switch the camera | UNVERIFIED | Closes one, opens the other | – | The emulator's page saw one camera. Needs a phone |
 | Refused permission | READY | The page says what to do; the app opens Android's settings | page, journey, emulator | – |
 | Three picture sizes at once | UNVERIFIED | Simulcast of the SDK, off by default, offered only where the browser has the right H.264 | engine tests only | Costs the creator more upload and CPU |
@@ -81,9 +82,9 @@ server, Linux, more than a few video viewers.
 | Feature | State | How it works | Tests | Limits, and the next step |
 |---|---|---|---|---|
 | Try it on one computer | READY WITH LIMITATIONS | `npm run dev` | by hand | No automatic test; tried on macOS |
-| Public server with HTTPS, TURN, backup, rollback | UNVERIFIED | [deploy/README.md](../../../deploy/README.md) | settings checked by a script | BLOCKED: needs a public Linux server and two devices on different networks |
+| Public server with HTTPS, TURN, backup, rollback | UNVERIFIED | `/api/ready` separates application dependencies from public media; `publicMediaReady` stays false because the endpoint does not ingest cross-network evidence. See [deployment instructions](../../../deploy/README.md) | readiness regression and settings checks | BLOCKED: needs a public UDP-capable host or relay and two devices on different networks |
 | Networks that allow only a relay | UNVERIFIED | TURN over UDP; TURN over TLS is documented | 11 minutes through a relay on one computer | Same |
-| Android app | READY WITH LIMITATIONS | WebView around the same page; signed release, byte-identical rebuilds | emulator | Never installed on a phone; not in a store |
+| Android app | READY WITH LIMITATIONS | WebView around the same page; signed release, byte-identical rebuilds | emulator, offline `:app:assembleDebug` | Build verified; no phone install/runtime test in this release check; not in a store |
 | Web app | READY WITH LIMITATIONS | The same page | journey | Only Chromium is tested |
 | iPhone app | NOT SUPPORTED | – | – | The page may work in Safari: UNVERIFIED |
 | Many viewers | BLOCKED | The application server handled 500 people without video at 6 % of one core | script on one Mac | Video for many viewers needs a Linux server and load generators; see T05 in [MASTER-TRACK](../../../docs/MASTER-TRACK.md) |

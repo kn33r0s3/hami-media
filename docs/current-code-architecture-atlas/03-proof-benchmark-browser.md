@@ -66,7 +66,7 @@ flowchart TB
   HTML[examples/streamer.html or viewer.html] --> SDK[sdk/web/hami.js: HamiClient]
   SDK --> MINT[POST /browser-token on loopback same-origin]
   MINT --> TOKEN[short-lived publish or subscribe token]
-  SDK --> JOIN[POST /publisher or /viewer]
+  SDK --> JOIN[POST /publisher or /viewer; viewer keys checked against signed publisher scope]
   JOIN --> SERVER[serve.go + room runtime + Pion PeerConnection]
   SERVER --> MEDIA[sfuRouter media path]
   MEDIA --> REMOTE[Remote browser PeerConnection]

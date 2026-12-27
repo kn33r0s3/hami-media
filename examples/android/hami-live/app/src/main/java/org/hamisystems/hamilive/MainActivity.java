@@ -52,8 +52,8 @@ public final class MainActivity extends Activity {
     private static final Map<String, String> FILES = Map.of(
         "/app.js", "text/javascript", "/app.css", "text/css", "/icon.svg", "image/svg+xml", "/app.webmanifest", "application/manifest+json");
     // The same rules as the server gives to browsers.
-    private static final String CONTENT_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; "
-        + "media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    private static final String CONTENT_POLICY = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net/npm/deepar@5.6.22/js/deepar.js; style-src 'self'; img-src 'self' data: blob:; "
+        + "media-src 'self' blob:; connect-src 'self' https://cdn.jsdelivr.net/npm/deepar@5.6.22/; worker-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
     private FrameLayout root;
     private WebView web;

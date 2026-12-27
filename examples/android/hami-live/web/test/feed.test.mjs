@@ -37,6 +37,13 @@ test('passes events on and says when it is open', async t => {
   assert.deepEqual(seen, [['connection', 'open'], ['hello', { stream: 's1', messages: [] }], ['message', { seq: 1 }]]);
 });
 
+test('passes publisher audience changes to the viewer policy owner', async t => {
+  const { sources, seen } = setup(t);
+  const change = { publisherId: 'host-a' };
+  sources[0].emit('stream-access', change);
+  assert.deepEqual(seen, [['stream-access', change]]);
+});
+
 test('comes back by itself, first soon and then less often', async t => {
   const { pass, sources, answers, feed } = setup(t);
   sources[0].emit('hello', { stream: 's1' });

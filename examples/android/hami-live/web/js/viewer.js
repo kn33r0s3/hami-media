@@ -24,6 +24,7 @@ export class Viewer {
   #getToken;
   #onChange;
   #exclude;
+  #publishers = null;
   #current = null; // the connection whose media is shown
   #next = null; // a connection that is being prepared
   #timer = null;
@@ -41,11 +42,12 @@ export class Viewer {
 
   // getToken(): { token, room, participantId, serverUrl }. exclude: the ID of a
   // host who watches the others.
-  constructor({ HamiClient, getToken, onChange, exclude = '' }) {
+  constructor({ HamiClient, getToken, onChange, exclude = '', publishers = null }) {
     this.#HamiClient = HamiClient;
     this.#getToken = getToken;
     this.#onChange = onChange;
     this.#exclude = exclude;
+    this.#publishers = this.#normalizePublishers(publishers);
     this.state = 'connecting';
     this.message = '';
     this.tiles = new Map(); // host ID -> { id, stream, video, pictureAt, soundAt, … }
@@ -79,6 +81,19 @@ export class Viewer {
     await this.sync();
   }
 
+  setPublishers(publishers) {
+    const next = this.#normalizePublishers(publishers);
+    if (next === null ? this.#publishers === null : this.#publishers && next.length === this.#publishers.length && next.every(id => this.#publishers.includes(id))) return;
+    this.#publishers = next;
+    if (!this.#stopped) return this.retry();
+  }
+
+  #normalizePublishers(publishers) {
+    if (publishers === null || publishers === undefined) return null;
+    if (!Array.isArray(publishers)) return [];
+    return [...new Set(publishers.filter(id => typeof id === 'string' && id))].slice(0, MAX_HOSTS);
+  }
+
   retry() {
     clearTimeout(this.#restart);
     this.#restarts = 0;
@@ -95,7 +110,7 @@ export class Viewer {
     this.#current = this.#next = null;
     this.tiles.clear();
     this.#set(state, message, true);
-    await Promise.all(open.map(connection => connection.client.leave().catch(() => {})));
+    await Promise.all(open.map(connection => this.#leave(connection)));
   }
 
   #set(state, message = '', always = false) {
@@ -109,12 +124,14 @@ export class Viewer {
   async #connect() {
     if (this.#stopped) return;
     const attempt = ++this.#attempt;
-    this.#drop();
+    await this.#drop();
+    if (this.#stopped || attempt !== this.#attempt) return;
     this.#set(this.#restarts ? 'reconnecting' : 'authenticating');
     try {
       const connection = await this.#open();
-      if (this.#stopped || attempt !== this.#attempt) return connection.client.leave().catch(() => {});
-      this.#drop(); // one that was prepared meanwhile
+      if (this.#stopped || attempt !== this.#attempt) return this.#leave(connection);
+      await this.#drop(); // one that was prepared meanwhile
+      if (this.#stopped || attempt !== this.#attempt) return this.#leave(connection);
       this.#current = connection;
       this.#missing = { since: performance.now(), wait: LOOK_AGAIN };
       if (this.state === 'authenticating') this.#set('joining');
@@ -124,13 +141,19 @@ export class Viewer {
     }
   }
 
-  #drop() {
-    for (const connection of [this.#current, this.#next]) connection?.client.leave().catch(() => {});
+  async #drop() {
+    const open = [this.#current, this.#next].filter(Boolean);
     this.#current = this.#next = null;
+    await Promise.all(open.map(connection => this.#leave(connection)));
+  }
+
+  #leave(connection) {
+    connection.client.autoReconnect = false;
+    return connection.client.leave().catch(() => {});
   }
 
   async #open() {
-    const access = await this.#getToken();
+    const access = await this.#getToken(this.#publishers);
     const connection = { client: null, key: '', tiles: new Map() };
     const mine = () => !this.#stopped && (this.#current === connection || this.#next === connection);
     connection.client = new this.#HamiClient({
@@ -140,7 +163,7 @@ export class Viewer {
       viewerID: access.participantId,
       subscriberID: access.participantId + '.' + crypto.randomUUID().slice(0, 13),
       autoReconnect: true,
-      tokenProvider: async () => (await this.#getToken()).token,
+      tokenProvider: async () => (await this.#getToken(this.#publishers)).token,
       onTrack: (track, streams, mid, selected) => { if (mine() && selected) this.#take(connection, track, selected); },
       onMemberJoined: () => { if (mine()) this.sync(); },
       onMemberLeft: member => { if (mine() && connection === this.#current) this.#hostLeft(member?.id); },
@@ -182,7 +205,7 @@ export class Viewer {
       await wait(delay);
       if (this.#current !== connection || this.#stopped) return;
       const { members = [] } = await connection.client.getMembers();
-      const hosts = members.filter(member => member.id !== this.#exclude).slice(0, MAX_HOSTS);
+      const hosts = members.filter(member => member.id !== this.#exclude && (this.#publishers === null || this.#publishers.includes(member.id))).slice(0, MAX_HOSTS);
       tracks = hosts.flatMap(member => (member.tracks || [])
         .filter(track => track.kind === 'audio' || (track.kind === 'video' && !this.#sound))
         .map(track => ({ publisherID: member.id, trackID: track.id, kind: track.kind })));
@@ -225,15 +248,15 @@ export class Viewer {
       while (performance.now() < until && !this.#stopped && !await arrives(next)) await wait(100);
     } catch (error) {
       if (this.#next === next) this.#next = null;
-      next.client.leave().catch(() => {});
+      this.#leave(next);
       throw error;
     }
-    if (this.#stopped || this.#next !== next) return next.client.leave().catch(() => {});
+    if (this.#stopped || this.#next !== next) return this.#leave(next);
     this.#next = null;
     this.#current = next;
     this.tiles = next.tiles;
     this.#onChange?.();
-    old?.client.leave().catch(() => {});
+    if (old) this.#leave(old);
   }
 
   #take(connection, track, { publisherID, kind }) {

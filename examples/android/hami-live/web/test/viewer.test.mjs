@@ -124,6 +124,43 @@ test('a co-host does not watch the own picture', async t => {
   assert.deepEqual([...new Set(current().subscribed.map(track => track.publisherID))], ['host']);
 });
 
+test('the viewer subscribes only to publisher IDs allowed by its stream selection', async t => {
+  const { pass, viewer, Client, current } = setup(t, { viewer: { publishers: ['host-b'] } });
+  Client.members = [member('host-a'), member('host-b')];
+  viewer.start();
+  await pass(1500);
+  assert.deepEqual([...new Set(current().subscribed.map(track => track.publisherID))], ['host-b']);
+});
+
+test('switching selected publishers reconnects with the new scope and closes the old viewer', async t => {
+  const { pass, viewer, Client, clients, current } = setup(t, { viewer: { publishers: ['host-a'] } });
+  Client.members = [member('host-a'), member('host-b')];
+  viewer.start();
+  await pass(1500);
+  assert.deepEqual([...new Set(current().subscribed.map(track => track.publisherID))], ['host-a']);
+  viewer.setPublishers(['host-b']);
+  await pass(1500);
+  assert.deepEqual([...new Set(current().subscribed.map(track => track.publisherID))], ['host-b']);
+  assert.equal(clients[0].left, true, 'the prior subscription is left when publisher access changes');
+});
+
+test('waits for the previous scoped subscription to leave before opening the replacement', async t => {
+  const { pass, viewer, Client, clients } = setup(t, { viewer: { publishers: ['host-a'] } });
+  Client.members = [member('host-a'), member('host-b')];
+  viewer.start();
+  await pass(1500);
+  let finishLeave;
+  clients[0].leave = () => new Promise(resolve => { finishLeave = () => { clients[0].left = true; resolve(); }; });
+  const switching = viewer.setPublishers(['host-b']);
+  await pass(100);
+  assert.equal(clients.length, 1, 'the replacement token must not race the old client reconnect');
+  finishLeave();
+  await pass(1500);
+  await switching;
+  assert.equal(clients.length, 2);
+  assert.deepEqual([...new Set(clients[1].subscribed.map(track => track.publisherID))], ['host-b']);
+});
+
 test('tries again later and later, and says when the broadcast is full', async t => {
   const { pass, viewer, Client, tokens } = setup(t);
   Client.refuse = Object.assign(new Error('POST /viewer failed: 503 subscriber limit reached'), { code: 'SERVER_ERROR' });

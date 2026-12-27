@@ -123,7 +123,7 @@ paths:
             schema:
               type: object
               required: [viewer_id, offer, token]
-              description: Use exactly one of key or keys. Keys are ordered to match receive transceivers. Browser SDK requests its current rendition for video tracks and does not layer audio.
+              description: Use exactly one of key or keys. Keys are ordered to match receive transceivers. Browser SDK requests its current rendition for video tracks and does not layer audio. If the subscribe token carries publisher_scope=true, every requested publisher_id must appear in its signed publishers allowlist.
               oneOf:
                 - required: [key]
                 - required: [keys]
@@ -175,7 +175,7 @@ paths:
                   layer: { type: string, description: Selected video rendition when a video track was requested. }
                   rendition_decision: {}
         '401': { description: Invalid or expired subscribe token. }
-        '403': { description: The subscriber_id belongs to another viewer. }
+        '403': { description: The subscriber_id belongs to another viewer, or a requested publisher is outside the signed publisher scope. }
         '404': { description: Publisher or track not found. The request waits up to 10 seconds for a track first. }
         '429': { description: Per-IP or per-subject join rate limit reached. }
         '503': { description: Subscriber admission limit reached, or no free UDP media port. }
@@ -214,7 +214,7 @@ paths:
         - $ref: '#/components/parameters/QueryToken'
       responses:
         '200':
-          description: Current publisher directory. Track IDs are runtime-assigned.
+          description: Current publisher directory filtered by the token's signed publisher scope, when present. Track IDs are runtime-assigned.
           content:
             application/json:
               schema:
@@ -237,6 +237,7 @@ paths:
                               id: { type: string }
                               kind: { type: string, enum: [audio, video] }
         '401': { description: Invalid subscribe token or wrong room. }
+        '403': { description: Publisher scope is invalid. }
         '404': { description: Room not found. }
   /rooms/{room}/peers:
     get:
@@ -269,7 +270,7 @@ paths:
     get:
       tags: [rooms, peers]
       summary: Subscribe to room server-sent events
-      description: Events include publisher-joined, publisher-left, chat, and recipient-only peer-signal. The peer-signal event carries SDP and is visible only to its intended recipient. With demand=1 and a publish token, publisher-demand events list the video of the token subject that no viewer needs.
+      description: Events include publisher-joined, publisher-left, chat, and recipient-only peer-signal. Publisher events are filtered by the token's signed publisher scope, when present. The peer-signal event carries SDP and is visible only to its intended recipient. With demand=1 and a publish token, publisher-demand events list the video of the token subject that no viewer needs.
       parameters:
         - $ref: '#/components/parameters/Room'
         - $ref: '#/components/parameters/QueryToken'

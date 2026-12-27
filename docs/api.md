@@ -23,8 +23,12 @@ tokens (see `docs/api-auth.md`), not the process bearer token.
 request body (`"token"` field) or query parameter (`?token=`). Browser client
 tokens are minted with `-mode=mint-browser-token` or by the loopback-only
 development helper. Tokens are HMAC-SHA256 scoped to room, identity, roles,
-and expiry — see `docs/api-auth.md`. `GET /metrics` is the exception: it
-requires the separate server-side `HAMI_ADMIN_KEY` bearer credential.
+and expiry — see `docs/api-auth.md`. A token may also carry
+`publisher_scope: true` and a `publishers` array; the SFU then permits viewer
+subscriptions only to those exact publisher IDs and filters member and
+publisher-presence discovery accordingly. An absent scope keeps the legacy
+room-wide behavior. `GET /metrics` is the exception: it requires the separate
+server-side `HAMI_ADMIN_KEY` bearer credential.
 
 For a same-machine browser test, `-mode=serve` also provides
 `POST /browser-token` when its HTTP listener is bound to a loopback
@@ -37,7 +41,11 @@ The endpoint accepts only same-origin requests with a loopback origin
 and loopback client; servers listening on non-loopback addresses refuse
 token minting.
 Remote deployments should continue to issue tokens through the operator
-CLI and provide them to the browser explicitly.
+CLI and provide them to the browser explicitly. The Hami Live backend sets
+`-browser-token-publisher-scope=true` and passes its current allowlist with
+`-browser-token-publishers=<comma-separated IDs>`; an explicitly empty list
+denies every publisher. `/viewer` checks every requested key against the
+signed scope before taking a subscriber slot or creating a PeerConnection.
 
 ## Browser signaling contract (serve mode)
 
@@ -182,8 +190,9 @@ The request waits up to 10 seconds for a track whose publisher is still
 connecting. A waiting request holds no subscriber slot.
 
 **Errors:** 400 (invalid request), 401 (invalid token), 403 (`subscriber_id`
-belongs to another viewer), 404 (publisher or track not found), 429 (join rate
-limit reached), 503 (subscriber limit reached, or no free UDP media port).
+belongs to another viewer or the token does not permit a requested publisher),
+404 (publisher or track not found), 429 (join rate limit reached), 503
+(subscriber limit reached, or no free UDP media port).
 
 ### POST /viewer/leave
 
@@ -205,7 +214,9 @@ identifies the room.
 
 ### GET /rooms/{room}/members?token=\<subscribe-token\>
 
-Returns the list of live publishers and their registered media tracks.
+Returns the list of live publishers and their registered media tracks that the
+token's publisher scope permits. Legacy tokens without a publisher scope keep
+the room-wide response.
 Track IDs are assigned by WebRTC at runtime; clients should select the
 publisher's track whose `kind` is `video` rather than assuming a fixed ID.
 Immediately after a publisher joins, its `tracks` list may still be empty
@@ -233,8 +244,8 @@ while its media tracks are being registered.
 
 Server-Sent Events stream. Events:
 
-- `publisher-joined` — data: `{"id":"...","name":"...","room":"...","joined_at":"...","tracks":[]}`. Fetch the member list to discover tracks after registration.
-- `publisher-left` — data: `{"id":"..."}`
+- `publisher-joined` — data: `{"id":"...","name":"...","room":"...","joined_at":"...","tracks":[]}`. Scoped tokens receive this event only for permitted publisher IDs. Fetch the member list to discover tracks after registration.
+- `publisher-left` — data: `{"id":"..."}`; scoped tokens receive it only for permitted publisher IDs.
 - `chat` — data: `{"from":"...","text":"...","at":"..."}`
 - `peer-signal` — direct-peer SDP offer/answer, delivered only to its
   intended recipient. Do not relay or log this event to other room members.

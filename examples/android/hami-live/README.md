@@ -13,6 +13,16 @@ and the media server's HTTP interface.
 missing. In short: everything works on one computer and in an Android emulator. It has **not** been tested
 with phones, on a public server, or with many viewers.
 
+The creator studio's **Picture & effects** panel includes eight browser-rendered color looks and the
+DeepAR Aviators sample. The color looks process the camera preview and publisher video through a canvas;
+the original microphone track remains in the publisher path. Aviators loads the pinned DeepAR Web SDK
+on demand and requires a DeepAR license authorized for the actual host. The studio does not save the
+license value. The other 16 DeepAR catalogue entries are shown as unavailable because their licensed
+effect files have not been supplied. Unit tests cover track selection and cleanup; they do not prove a
+licensed DeepAR session. A local Chromium journey verifies that a canvas-captured look reaches a viewer
+through the real local SFU while microphone audio continues; this does not prove public remote delivery.
+The temporary public HTTPS preview does not expose the SFU's UDP media sockets.
+
 ## Try it on this computer
 
 You need Go 1.26, Node.js 22.13 or newer, and npm. In the repository's main folder:
@@ -51,10 +61,25 @@ connections, forwarding and media tokens. A room of Hami Live is permanent. Each
 own media room, named `hl-<installation>-<random>`, and `broadcasts.media_room` in the database connects
 the two. When a broadcast ends, its media room is deleted, and old media tokens are worthless.
 
+**Separate audiences on one stage.** Every stage publisher has its own audience policy: `room` (the
+backwards-compatible default) or `invited` (only the creator, room owner, administrators, and explicitly
+granted accounts). A private-room membership by itself does not grant access to an invited-only stream.
+Creators manage their stream from the on-air studio; viewers can choose which permitted streams to receive.
+Hami Live signs each issued token with the permitted publisher IDs, rechecks current grants at its media
+proxy, and cuts off subscriptions that included a revoked publisher. The event feed then refreshes the
+viewer's selection; when one PeerConnection carried multiple publishers, it reconnects with only the
+remaining allowed streams. Hami Media enforces the signed list before it allocates a viewer PeerConnection
+and filters member discovery. One viewer connection can carry selected tracks from multiple publishers;
+it does not subscribe to the whole room by default. A production-path Chromium E2E test uses two real
+publishers and separate viewer accounts to verify selective audio/video, switching, and revocation on one
+host. The app currently caps the stage at ten publishers. This local integration capability does not
+establish public network delivery or the 19,000-participant capacity target.
+
 **Requests.** The page talks only to its own origin: `/api/…` for the application, and `/media/<server>/…`,
 which passes on the few media requests that the browser SDK needs. For each of them the server checks the
-session, the room and the seat on the stage again, so a media token alone opens nothing. The video itself
-goes directly between the browser and the media server (UDP), or through a TURN relay.
+session, the room, the publisher audience and the seat on the stage again, so a media token alone opens
+nothing. The video itself goes directly between the browser and the media server (UDP), or through a TURN
+relay.
 
 ## Settings
 
@@ -87,8 +112,11 @@ Without `HAMI_LIVE_DATABASE_PATH`, as after `npm run dev`, they use `.data/hami-
 | `grant-admin <user name>`, `revoke-admin <user name>` | who may see reports and suspend accounts |
 | `delete-account <user name>` | deletes the person, the rooms and the messages |
 
-`GET /api/ready` answers with an error status and the failing part (`database`, `media`, `relay`) as long as
-people cannot use the service. Use it for monitoring. `GET /api/health` describes the configuration.
+`GET /api/ready` reports application dependency readiness and the failing parts (`database`, `media`,
+`relay`). A 200 means those checks passed; it does **not** mean public WebRTC works. The response also
+includes `publicMediaReady: false` and `mediaTransportStatus`; the endpoint has no cross-network evidence
+ingestion and never promotes public delivery from configuration alone. Use `GET /api/health` to inspect
+the current transport configuration.
 
 An administrator can open **You → Reports and broadcasts → Release verification** in the browser or the
 Android app. Each row shows its requirement ID, component, status, verification time, evidence,
@@ -139,7 +167,9 @@ HAMI_LIVE_KEYSTORE=/safe/place/hami-live.jks HAMI_LIVE_KEYSTORE_PASSWORD=… HAM
 | Command | What it tests |
 |---|---|
 | `npm run check` | That the parts agree, the server's rules, and the page's connection logic. Needs only Node.js. |
-| `npm run test:e2e` | Ten journeys with Chromium, a simulated camera and the real media server: watching, chat, stage, private rooms, removal, two devices, restarts of both servers. Needs Go or `HAMI_MEDIA_BINARY`, and Chromium from Playwright's cache or `HAMI_E2E_CHROME`. |
+| `npm run test:e2e` | Thirteen journeys with Chromium, a simulated camera and the real media server: watching, chat, stage, independent publisher audiences, processed canvas video, private rooms, removal, two devices, and restarts of both servers. Needs Go or `HAMI_MEDIA_BINARY`, and Chromium from Playwright's cache or `HAMI_E2E_CHROME`. |
+| `./gradlew :app:assembleDebug` | Builds the Android app; needs JDK 17 or newer and Android SDK platform 36. |
+| `./gradlew :app:testDebugUnitTest` | Runs Android unit tests. There are currently no Android unit-test sources, so Gradle reports `NO-SOURCE`. |
 
 The files with names like `…-20261215.md` and `TASK-ANCHOR.md` are records of the first version from
 December 2026. They do not describe the present state.

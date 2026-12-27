@@ -130,6 +130,25 @@ CREATE TABLE moderation (
   target TEXT,
   detail TEXT NOT NULL DEFAULT ''
 ) STRICT;
+`, `
+ALTER TABLE connections ADD COLUMN publishers TEXT NOT NULL DEFAULT '';
+CREATE TABLE stream_audiences (
+  room_id TEXT NOT NULL REFERENCES rooms (id) ON DELETE CASCADE,
+  publisher_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  mode TEXT NOT NULL CHECK (mode IN ('room', 'invited')),
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (room_id, publisher_id)
+) STRICT;
+CREATE TABLE stream_audience_grants (
+  room_id TEXT NOT NULL,
+  publisher_id TEXT NOT NULL,
+  viewer_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  granted_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  granted_at INTEGER NOT NULL,
+  PRIMARY KEY (room_id, publisher_id, viewer_id),
+  FOREIGN KEY (room_id, publisher_id) REFERENCES stream_audiences (room_id, publisher_id) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX stream_audience_viewer ON stream_audience_grants (viewer_id, room_id);
 `];
 
 export const newId = prefix => prefix + '-' + randomBytes(12).toString('hex');

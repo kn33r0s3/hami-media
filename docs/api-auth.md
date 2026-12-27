@@ -56,6 +56,15 @@ For browser clients, the mint-browser-token command accepts publish, subscribe,
 or relay. The relay role permits an authenticated peer to initiate direct-peer
 offers; incoming offers still require the receiving application to approve them.
 
+An application that enforces independent publication audiences may mint a
+publisher-scoped browser token with `-browser-token-publisher-scope=true` and
+`-browser-token-publishers=<comma-separated publisher IDs>`. The signed
+`publisher_scope` and `publishers` claims restrict `/viewer`, member discovery,
+and publisher-presence events to that allowlist. An explicitly empty list
+allows no publisher; an absent scope preserves legacy room-wide behavior. Only
+the trusted application backend should calculate this list from its current
+audience policy.
+
 ## M7-H harness endpoints
 
 These endpoints belong to the M7-H harness server, not browser `serve` mode.

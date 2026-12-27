@@ -291,3 +291,47 @@ test('the end while the app comes back leaves nothing open', async t => {
   await pass(5000);
   assert.deepEqual(live(), []);
 });
+
+test('HamiError reasons are shown clearly and auth/config errors stop retrying', async t => {
+  const { pass, Client, clients, publisher } = setup(t);
+  await publisher.open();
+  Client.refuse = Object.assign(new Error('network down'), { name: 'HamiError', code: 'NETWORK_ERROR' });
+  await publisher.start();
+  await pass(100);
+  assert.equal(publisher.state, 'failed');
+  assert.match(publisher.message, /Cannot reach the media server/);
+
+  Client.refuse = Object.assign(new Error('token rejected'), { name: 'HamiError', code: 'AUTH_ERROR' });
+  await pass(3000);
+  assert.equal(publisher.state, 'failed');
+  assert.equal(publisher.message, 'token rejected');
+  assert.equal(publisher.isTrying, false);
+  const countAtStop = clients.length;
+  await pass(10000);
+  assert.equal(clients.length, countAtStop);
+});
+
+test('initial publish retries are bounded when the server stays unreachable', async t => {
+  const { pass, Client, clients, publisher } = setup(t);
+  await publisher.open();
+  Client.refuse = Object.assign(new Error('dial failed'), { name: 'HamiError', code: 'NETWORK_ERROR' });
+  await publisher.start();
+  await pass(120000);
+  assert.equal(publisher.state, 'failed');
+  assert.equal(clients.length, 6); // 1 initial attempt + 5 bounded retries
+});
+
+test('setProcessedVideoTrack swaps live video without disturbing microphone audio', async t => {
+  const { pass, publisher, client } = setup(t);
+  await publisher.open();
+  await publisher.start();
+  await pass(3000);
+  assert.equal(publisher.state, 'live');
+  const rawVideo = publisher.stream.getVideoTracks()[0];
+  const processed = new FakeTrack('video');
+  await publisher.setProcessedVideoTrack(processed);
+  assert.equal(client().sent, processed);
+  assert.equal(publisher.stream.getAudioTracks()[0].readyState, 'live');
+  await publisher.setProcessedVideoTrack(null);
+  assert.equal(client().sent, rawVideo);
+});

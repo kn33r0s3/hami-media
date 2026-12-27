@@ -1272,9 +1272,17 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 						return
 					}
 					defer release()
+					claims, claimsErr := server.verifyBrowserToken(token, sfuTokenRoleSubscribe, "", room)
+					if claimsErr != nil {
+						writeM7HJSONError(w, http.StatusUnauthorized, fmt.Errorf("invalid or expired token"))
+						return
+					}
 					present := state.listMembers(room)
 					members := make([]*serveMember, 0, len(present))
 					for _, member := range present {
+						if !browserTokenAllowsPublisher(claims, member.ID) {
+							continue
+						}
 						withTracks := *member
 						withTracks.Tracks = publisherMediaTracks(runtime.router, member.ID)
 						members = append(members, &withTracks)
@@ -1299,7 +1307,7 @@ func newBrowserServeMux(server *m7hRemoteSFUServer, state *serveState, authVerif
 					if r.URL.Query().Get("demand") == "1" && slices.Contains(claims.Roles, sfuTokenRolePublish) {
 						publisher = runtime.router
 					}
-					serveSSE(w, r, state, room, claims.Subject, claims.Roles, publisher)
+					serveSSE(w, r, state, room, claims.Subject, claims.Roles, publisher, claims)
 				case action == "peer-signal" && r.Method == http.MethodPost:
 					serveHandlePeerSignal(w, r, server, state, room)
 				case action == "chat" && r.Method == http.MethodPost:
@@ -1853,6 +1861,17 @@ func serveHandleViewer(server *m7hRemoteSFUServer, state *serveState) http.Handl
 			writeM7HJSONError(w, http.StatusBadRequest, err)
 			return
 		}
+		claims, claimsErr := root.verifyBrowserToken(request.Token, sfuTokenRoleSubscribe, request.ViewerID, request.RoomID)
+		if claimsErr != nil {
+			writeRoomScopeError(w, claimsErr)
+			return
+		}
+		for _, key := range requestKeys {
+			if !browserTokenAllowsPublisher(claims, key.PublisherID) {
+				writeM7HJSONError(w, http.StatusForbidden, fmt.Errorf("subscription to publisher %q is not authorized", key.PublisherID))
+				return
+			}
+		}
 		scoped, _, releaseRoom, ok := acquireRateLimitedBrowserRoom(
 			w, r, root, state, request.Token, sfuTokenRoleSubscribe, request.ViewerID, request.RoomID,
 		)
@@ -2159,7 +2178,7 @@ func serveHandleViewerLeave(server *m7hRemoteSFUServer) http.HandlerFunc {
 
 // serveSSE streams Server-Sent Events for a room. With demandRouter it also
 // tells the subject, a publisher, which of its video layers no viewer needs.
-func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room, subject string, roles []string, demandRouter *sfuRouter) {
+func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room, subject string, roles []string, demandRouter *sfuRouter, claims *browserSFUTokenClaims) {
 	if _, ok := w.(http.Flusher); !ok {
 		writeM7HJSONError(w, http.StatusInternalServerError, fmt.Errorf("streaming unsupported"))
 		return
@@ -2240,6 +2259,9 @@ func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room, s
 			if !sseEventVisibleToSubject(ev, subject) {
 				continue
 			}
+			if !sseEventVisibleToPublisherScope(ev, claims) {
+				continue
+			}
 			data, _ := json.Marshal(ev.Data)
 			if !send(fmt.Sprintf("event: %s\ndata: %s\n\n", ev.Type, data)) {
 				return
@@ -2247,6 +2269,28 @@ func serveSSE(w http.ResponseWriter, r *http.Request, state *serveState, room, s
 		case <-r.Context().Done():
 			return
 		}
+	}
+}
+
+func sseEventVisibleToPublisherScope(event sseEvent, claims *browserSFUTokenClaims) bool {
+	if claims == nil || !claims.PublisherScope {
+		return true
+	}
+	switch event.Type {
+	case "publisher-joined":
+		member, ok := event.Data.(*serveMember)
+		return ok && browserTokenAllowsPublisher(claims, member.ID)
+	case "publisher-left":
+		var publisherID string
+		switch data := event.Data.(type) {
+		case map[string]string:
+			publisherID = data["id"]
+		case map[string]any:
+			publisherID, _ = data["id"].(string)
+		}
+		return publisherID != "" && browserTokenAllowsPublisher(claims, publisherID)
+	default:
+		return true
 	}
 }
 

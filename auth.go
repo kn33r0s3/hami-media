@@ -101,9 +101,26 @@ type browserSFUTokenClaims struct {
 	Subject        string   `json:"sub"`
 	Exp            int64    `json:"exp"`
 	Iat            int64    `json:"iat,omitempty"`
+	PublisherScope bool     `json:"publisher_scope,omitempty"`
+	Publishers     []string `json:"publishers,omitempty"`
 	TURNURL        string   `json:"turn_url,omitempty"`
 	TURNUsername   string   `json:"turn_username,omitempty"`
 	TURNCredential string   `json:"turn_credential,omitempty"`
+}
+
+// A nil publisher scope is the legacy room-wide policy. A present scope is
+// authoritative, including an empty list, and can only be minted by the HMAC
+// signer.
+func browserTokenAllowsPublisher(claims *browserSFUTokenClaims, publisherID string) bool {
+	if claims == nil || !claims.PublisherScope {
+		return true
+	}
+	for _, allowed := range claims.Publishers {
+		if allowed == publisherID {
+			return true
+		}
+	}
+	return false
 }
 
 func mintBrowserSFUToken(verifier *sfuAuthVerifier, subject, role string, ttl time.Duration) (string, error) {
@@ -128,7 +145,19 @@ func mintBrowserSFUTokenForRoom(verifier *sfuAuthVerifier, room, subject, role s
 	return mintBrowserSFUTokenWithRolesForRoom(verifier, room, subject, roles, ttl)
 }
 
+func mintBrowserSFUTokenForRoomWithPublishers(verifier *sfuAuthVerifier, room, subject, role string, ttl time.Duration, publishers []string) (string, error) {
+	roles := []string{role}
+	if role == sfuTokenRolePublish || role == sfuTokenRoleRelay {
+		roles = append(roles, sfuTokenRoleSubscribe)
+	}
+	return mintBrowserSFUTokenWithRolesForRoomAndPublishers(verifier, room, subject, roles, ttl, publishers)
+}
+
 func mintBrowserSFUTokenWithRolesForRoom(verifier *sfuAuthVerifier, room, subject string, roles []string, ttl time.Duration) (string, error) {
+	return mintBrowserSFUTokenWithRolesForRoomAndPublishers(verifier, room, subject, roles, ttl, nil)
+}
+
+func mintBrowserSFUTokenWithRolesForRoomAndPublishers(verifier *sfuAuthVerifier, room, subject string, roles []string, ttl time.Duration, publishers []string) (string, error) {
 	if verifier == nil || len(verifier.key) == 0 {
 		return "", errSFUAuthNoKey
 	}
@@ -154,11 +183,25 @@ func mintBrowserSFUTokenWithRolesForRoom(verifier *sfuAuthVerifier, room, subjec
 	if ttl <= 0 || ttl > sfuTokenMaxTTL {
 		return "", fmt.Errorf("browser token TTL must be > 0 and <= %s", sfuTokenMaxTTL)
 	}
+	seenPublishers := make(map[string]struct{}, len(publishers))
+	for _, publisher := range publishers {
+		if strings.TrimSpace(publisher) == "" || strings.TrimSpace(publisher) != publisher || len(publisher) > 128 || strings.Contains(publisher, ",") {
+			return "", errors.New("browser token publisher IDs must be 1 to 128 characters without surrounding whitespace or commas")
+		}
+		if _, exists := seenPublishers[publisher]; exists {
+			return "", fmt.Errorf("duplicate browser token publisher ID %q", publisher)
+		}
+		seenPublishers[publisher] = struct{}{}
+	}
 	effectiveTTL := ttl
 	if verifier.turnSecret != "" {
 		effectiveTTL = min(ttl, sfuTURNRESTCredentialTTL)
 	}
 	claims := browserSFUTokenClaims{Room: room, Roles: append([]string(nil), roles...), Subject: subject, Exp: time.Now().Add(effectiveTTL).Unix(), Iat: time.Now().Unix()}
+	if publishers != nil {
+		claims.PublisherScope = true
+		claims.Publishers = append([]string{}, publishers...)
+	}
 	if verifier.turnSecret != "" {
 		claims.TURNURL = verifier.turnURL
 		username, credential, err := generateSFUTURNRESTCredentials(verifier.turnSecret, subject, effectiveTTL)
@@ -471,7 +514,7 @@ func (v *sfuAuthVerifier) verifyForRoom(token, role, expectedRoom string) (*sfuT
 	return nil, errSFUAuthWrongRole
 }
 
-func runMintBrowserToken(room, subject, role string, ttl time.Duration) error {
+func runMintBrowserToken(room, subject, role string, ttl time.Duration, publishers []string) error {
 	verifier, err := loadSFUAuthVerifier()
 	if err != nil {
 		return err
@@ -479,7 +522,7 @@ func runMintBrowserToken(room, subject, role string, ttl time.Duration) error {
 	if strings.TrimSpace(room) == "" {
 		room = verifier.room
 	}
-	token, err := mintBrowserSFUTokenForRoom(verifier, room, subject, role, ttl)
+	token, err := mintBrowserSFUTokenForRoomWithPublishers(verifier, room, subject, role, ttl, publishers)
 	if err != nil {
 		return err
 	}

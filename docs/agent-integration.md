@@ -80,6 +80,13 @@ those values blindly from browser input. A publish token is not proof that
 the application user is entitled to host a live event; that decision belongs
 to your backend.
 
+For applications with separate audiences per publisher, the trusted backend
+can add the signed publisher scope (`publisher_scope: true` and a `publishers`
+allowlist) when minting a browser token. Calculate the allowlist from current
+application policy for each issue and subscription request. Hami-media applies
+that signed scope to `/viewer`, member discovery, and publisher-presence events;
+the application remains responsible for grant, revocation, and account policy.
+
 Mint tokens from a trusted process using the Hami executable and a protected
 HMAC key file:
 

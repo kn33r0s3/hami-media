@@ -1300,6 +1300,8 @@ func main() {
 	browserTokenSubject := flag.String("browser-token-subject", "", "identity for -mode=mint-browser-token")
 	browserTokenRole := flag.String("browser-token-role", "", "publish or subscribe role for -mode=mint-browser-token")
 	browserTokenTTL := flag.Duration("browser-token-ttl", 10*time.Minute, "browser token lifetime for -mode=mint-browser-token")
+	browserTokenPublisherScope := flag.Bool("browser-token-publisher-scope", false, "restrict -mode=mint-browser-token to the listed publisher IDs")
+	browserTokenPublishers := flag.String("browser-token-publishers", "", "comma-separated publisher IDs allowed by -mode=mint-browser-token-publisher-scope")
 	// Part 3: standalone TURN server flags for -mode=turn-server.
 	turnListen := flag.String("turn-listen", "", "listen address for -mode=turn-server (default HAMI_SFU_TURN_LISTEN or 127.0.0.1:3478)")
 	m7hPairs := flag.Int("m7h-viewers", 3000, "M7-H publisher/viewer pair count (1-3000; one viewer per publisher)")
@@ -1535,7 +1537,16 @@ func main() {
 		return
 	}
 	if *mode == "mint-browser-token" {
-		if err := runMintBrowserToken(*browserTokenRoom, *browserTokenSubject, *browserTokenRole, *browserTokenTTL); err != nil {
+		var publishers []string
+		if *browserTokenPublisherScope {
+			publishers = []string{}
+			if strings.TrimSpace(*browserTokenPublishers) != "" {
+				publishers = strings.Split(*browserTokenPublishers, ",")
+			}
+		} else if strings.TrimSpace(*browserTokenPublishers) != "" {
+			fail("mint browser token: -browser-token-publishers requires -browser-token-publisher-scope")
+		}
+		if err := runMintBrowserToken(*browserTokenRoom, *browserTokenSubject, *browserTokenRole, *browserTokenTTL, publishers); err != nil {
 			fail("mint browser token: %v", err)
 		}
 		return

@@ -312,6 +312,80 @@ export function createApp(options) {
 
   const isHost = role => role === 'owner' || role === 'cohost';
 
+  function audienceMode(roomId, publisherId) {
+    return store.one('SELECT mode FROM stream_audiences WHERE room_id = ? AND publisher_id = ?', roomId, publisherId)?.mode || 'room';
+  }
+
+  function canViewStream(place, publisherId) {
+    const { room, user } = place;
+    if (!user) return false;
+    if (publisherId === user.id || user.id === room.owner_id || user.is_admin) return true;
+    if (audienceMode(room.id, publisherId) === 'room') return true;
+    return Boolean(store.one('SELECT 1 FROM stream_audience_grants WHERE room_id = ? AND publisher_id = ? AND viewer_id = ?', room.id, publisherId, user.id));
+  }
+
+  function canManageAudience(place, publisherId) {
+    return Boolean(place.user && (place.user.id === publisherId || place.user.id === place.room.owner_id || place.user.is_admin));
+  }
+
+  function streamView(place, publisher) {
+    const manage = canManageAudience(place, publisher.id);
+    const stream = {
+      id: publisher.id,
+      name: publisher.name,
+      username: publisher.username,
+      role: publisher.role,
+      audience: audienceMode(place.room.id, publisher.id),
+      allowed: canViewStream(place, publisher.id),
+      canManage: manage
+    };
+    if (manage) {
+      stream.grants = store.all(`SELECT users.id, users.name, users.username FROM stream_audience_grants
+        JOIN users ON users.id = stream_audience_grants.viewer_id WHERE room_id = ? AND publisher_id = ? ORDER BY users.username`, place.room.id, publisher.id);
+    }
+    return stream;
+  }
+
+  function roomStreams(place) {
+    return { streams: stageOf(place.room).map(publisher => streamView(place, publisher)) };
+  }
+
+  function allowedPublisherIDs(place, requested) {
+    const available = new Set(roomStreams(place).streams.filter(stream => stream.allowed).map(stream => stream.id));
+    if (requested === undefined) return [...available];
+    if (!Array.isArray(requested) || requested.length > MAX_HOSTS) {
+      throw new ApiError(400, 'INVALID_STREAMS', 'Choose up to ' + MAX_HOSTS + ' streams.');
+    }
+    const selected = new Set();
+    for (const id of requested) {
+      if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id) || selected.has(id)) {
+        throw new ApiError(400, 'INVALID_STREAMS', 'This stream selection is not valid.');
+      }
+      if (!available.has(id)) throw new ApiError(403, 'STREAM_NOT_ALLOWED', 'You do not have access to one of those streams.');
+      selected.add(id);
+    }
+    return [...selected];
+  }
+
+  function managedStream(context) {
+    const place = enter(context);
+    person(context);
+    const publisher = stageOf(place.room).find(entry => entry.id === context.publisher);
+    if (!publisher) throw new ApiError(404, 'STREAM_NOT_FOUND', 'This stream is not on stage now.');
+    if (!canManageAudience(place, publisher.id)) throw new ApiError(403, 'NOT_ALLOWED', 'Only this creator, the room owner, or a room administrator can manage this audience.');
+    return { place, publisher };
+  }
+
+  function audienceTarget(input) {
+    const username = asText(input.username).trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9_-]{2,31}$/.test(username)) {
+      throw new ApiError(400, 'INVALID_USERNAME', 'Enter an account user name with 3 to 32 letters, digits, _ or -.');
+    }
+    const target = store.one("SELECT id, name, username FROM users WHERE username = ? AND kind = 'account'", username);
+    if (!target) throw new ApiError(404, 'ACCOUNT_NOT_FOUND', 'That account could not be found.');
+    return target;
+  }
+
   function card(room, broadcast, user) {
     const running = broadcasts.describe(broadcast);
     const state = !running || running.state === 'starting' ? 'offline' : running.state;
@@ -358,7 +432,7 @@ export function createApp(options) {
       WHERE room_id = ? AND state = 'pending' ORDER BY at`, room.id).map(({ at, ...user }) => ({ user, at }));
   }
 
-  const roomById = id => store.one('SELECT rooms.*, users.name AS owner_name, users.username AS owner_username FROM rooms JOIN users ON users.id = rooms.owner_id WHERE rooms.id = ?', id);
+  const roomById = id => store.one('SELECT rooms.*, users.name AS owner_name, users.username AS owner_username, users.suspended_at AS owner_suspended_at FROM rooms JOIN users ON users.id = rooms.owner_id WHERE rooms.id = ?', id);
 
   // Tells everybody in the room what they see now.
   function announceRoom(id) {
@@ -428,6 +502,33 @@ export function createApp(options) {
     } catch {
       return false; // the signaling proxy refuses this person from now on
     }
+  }
+
+  async function enforceStreamAudience(room, publisherId) {
+    const broadcast = broadcasts.running(room.id);
+    if (broadcast) {
+      const subscriptions = store.all(`SELECT user_id, subscriber_id, publishers FROM connections
+        WHERE media_room = ? AND subscriber_id <> '' ORDER BY user_id, subscriber_id`, broadcast.media_room);
+      const denied = new Map();
+      for (const { user_id: userId, publishers } of subscriptions) {
+        let selected;
+        try { selected = publishers ? JSON.parse(publishers) : null; } catch { selected = null; }
+        if (selected && !selected.includes(publisherId)) continue;
+        const user = userById(userId);
+        if (!user || user.suspended_at || isRemoved(room.id, user.id)) denied.set(userId, true);
+        else if (!canViewStream({ room, user, role: roleIn(room, user), broadcast }, publisherId)) denied.set(userId, true);
+      }
+      let mediaStopped = true;
+      const viewers = [...denied.keys()];
+      for (let start = 0; start < viewers.length; start += 32) {
+        const results = await Promise.all(viewers.slice(start, start + 32).map(userId => cutOff(room.id, userId, { sending: false, publishers: [publisherId] })));
+        if (results.some(result => !result)) mediaStopped = false;
+      }
+      feed.send(room.id, 'stream-access', { publisherId });
+      return mediaStopped;
+    }
+    feed.send(room.id, 'stream-access', { publisherId });
+    return true;
   }
 
   async function removePerson(room, target, actor, deleteMessages) {
@@ -501,6 +602,11 @@ export function createApp(options) {
     return healthy.ready;
   }
 
+  function mediaTransportStatus(ready) {
+    return !ready ? 'media_unavailable' : options.transport.publicAddress ? 'configured_not_verified'
+      : options.transport.privateNetwork ? 'private_network' : 'this_computer_only';
+  }
+
   const routes = {
     'GET /health': async () => {
       const ready = await mediaWorks();
@@ -508,8 +614,7 @@ export function createApp(options) {
         ok: true, app: 'hami-live', version: VERSION, mediaConfigured: ready,
         publicIceConfigured: options.transport.publicAddress, privateNetwork: options.transport.privateNetwork, turnConfigured: options.transport.turn,
         // Settings are not proof: only two devices on different networks are.
-        mediaTransportStatus: !ready ? 'media_unavailable' : options.transport.publicAddress ? 'configured_not_verified'
-          : options.transport.privateNetwork ? 'private_network' : 'this_computer_only'
+        publicMediaReady: false, mediaTransportStatus: mediaTransportStatus(ready)
       };
     },
 
@@ -520,7 +625,11 @@ export function createApp(options) {
       const [works, answers] = await Promise.all([mediaWorks(), options.transport.turn ? media.relayAnswers() : true]);
       if (!works) failed.push('media');
       if (!answers) failed.push('relay');
-      return [failed.length ? 503 : 200, { ready: failed.length === 0, failed }];
+      // `ready` covers application dependencies only. Public media needs independent
+      // cross-network evidence, which configuration and an HTTP health probe cannot prove.
+      return [failed.length ? 503 : 200, {
+        ready: failed.length === 0, failed, publicMediaReady: false, mediaTransportStatus: mediaTransportStatus(works)
+      }];
     },
 
     'GET /config': ({ user }) => ({
@@ -752,7 +861,8 @@ export function createApp(options) {
 
     'POST /rooms/:id/token': async context => {
       person(context);
-      const { role: wanted, studio } = await context.input();
+      const input = await context.input();
+      const { role: wanted, studio } = input;
       const { role, user, broadcast } = enter(context);
       if (wanted !== 'publish' && wanted !== 'subscribe') throw new ApiError(400, 'INVALID_ROLE', 'This request is not valid.');
       if (!broadcast) throw new ApiError(409, 'NOT_LIVE', 'This broadcast has ended.');
@@ -762,11 +872,49 @@ export function createApp(options) {
         if (!/^[A-Za-z0-9-]{8,64}$/.test(asText(studio))) throw new ApiError(400, 'INVALID_STUDIO', 'This request is not valid.');
         broadcasts.claimStudio(broadcast, user.id, studio);
       }
-      const token = await media.token({ room: broadcast.media_room, subject: user.id, role: wanted });
+      const publishers = allowedPublisherIDs({ room: roomById(context.id), role, user, broadcast }, wanted === 'subscribe' ? input.publishers : undefined);
+      const token = await media.token({ room: broadcast.media_room, subject: user.id, role: wanted, publishers });
       return {
         token, room: broadcast.media_room, participantId: user.id,
         serverUrl: context.origin + '/media/' + media.id
       };
+    },
+
+    'GET /rooms/:id/streams': context => {
+      person(context);
+      return roomStreams(enter(context));
+    },
+
+    'PATCH /rooms/:id/streams/:publisher/audience': async context => {
+      const { place, publisher } = managedStream(context);
+      const { mode } = await context.input();
+      if (mode !== 'room' && mode !== 'invited') throw new ApiError(400, 'INVALID_AUDIENCE', 'Choose people in the room or people you invite.');
+      store.run(`INSERT INTO stream_audiences (room_id, publisher_id, mode, updated_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT (room_id, publisher_id) DO UPDATE SET mode = excluded.mode, updated_at = excluded.updated_at`,
+      place.room.id, publisher.id, mode, now());
+      const mediaStopped = await enforceStreamAudience(place.room, publisher.id);
+      return { stream: streamView(place, publisher), mediaStopped };
+    },
+
+    'PUT /rooms/:id/streams/:publisher/audience': async context => {
+      const { place, publisher } = managedStream(context);
+      const target = audienceTarget(await context.input());
+      if (audienceMode(place.room.id, publisher.id) !== 'invited') {
+        throw new ApiError(409, 'AUDIENCE_IS_OPEN', 'Set this stream to invited people before adding an audience member.');
+      }
+      store.run(`INSERT INTO stream_audience_grants (room_id, publisher_id, viewer_id, granted_by, granted_at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (room_id, publisher_id, viewer_id) DO UPDATE SET granted_by = excluded.granted_by, granted_at = excluded.granted_at`,
+      place.room.id, publisher.id, target.id, place.user.id, now());
+      const mediaStopped = await enforceStreamAudience(place.room, publisher.id);
+      return { stream: streamView(place, publisher), mediaStopped };
+    },
+
+    'DELETE /rooms/:id/streams/:publisher/audience': async context => {
+      const { place, publisher } = managedStream(context);
+      const target = audienceTarget(await context.input());
+      store.run('DELETE FROM stream_audience_grants WHERE room_id = ? AND publisher_id = ? AND viewer_id = ?', place.room.id, publisher.id, target.id);
+      const mediaStopped = await enforceStreamAudience(place.room, publisher.id);
+      return { stream: streamView(place, publisher), mediaStopped };
     },
 
     'GET /rooms/:id/events': context => {
@@ -1088,15 +1236,32 @@ export function createApp(options) {
   // May this person use this media room now? The media token alone does not say
   // so: it stays valid for minutes after a seat was taken away, and it is part
   // of addresses, so it could leak. Only its owner's session can use it.
-  function allowMedia(path, claims, user) {
+  function allowMedia(path, claims, user, body) {
     if (user?.id !== claims.sub) throw new ApiError(401, 'SESSION_REQUIRED', 'sign in again');
     const broadcast = broadcasts.byMediaRoom(claims.room);
     const refuse = new ApiError(403, 'NOT_ALLOWED', 'this broadcast is not open for you');
     if (!broadcast || isRemoved(broadcast.room_id, user.id)) throw refuse;
-    const room = store.one('SELECT * FROM rooms WHERE id = ?', broadcast.room_id);
+    const room = roomById(broadcast.room_id);
+    if (!room || room.owner_suspended_at) throw refuse;
     const role = roleIn(room, user);
     if (path === '/publisher' && !isHost(role)) throw refuse;
     if (room.visibility === 'private' && !role && !user.is_admin) throw refuse;
+    if (path === '/viewer') {
+      const keys = Array.isArray(body?.keys) ? body.keys : body?.key ? [body.key] : [];
+      const publisherIDs = keys.map(key => key && typeof key === 'object' && typeof key.publisher_id === 'string' ? key.publisher_id : '');
+      if (publisherIDs.length === 0 || publisherIDs.some(id => !id)) {
+        throw new ApiError(400, 'INVALID_SUBSCRIPTION', 'Choose at least one stream to watch.');
+      }
+      const place = { room, role, user, broadcast };
+      const activePublishers = new Set(stageOf(room).map(publisher => publisher.id));
+      for (const publisherId of publisherIDs) {
+        const signedScope = claims.publisher_scope === true;
+        const listed = !signedScope || (Array.isArray(claims.publishers) && claims.publishers.includes(publisherId));
+        if (!listed || !activePublishers.has(publisherId) || !canViewStream(place, publisherId)) {
+          throw new ApiError(403, 'STREAM_NOT_ALLOWED', 'You do not have access to one of the requested streams.');
+        }
+      }
+    }
   }
 
   return async function handle(request, response, url) {
@@ -1108,10 +1273,10 @@ export function createApp(options) {
       readSession(context);
       return media.proxy(request, response, {
         path: proxied[2], search: url.search, address, session: context.sessionHash,
-        allow: claims => {
+        allow: (claims, requestInfo) => {
           const present = { request, response, user: null, sessionHash: '' };
           readSession(present); // it may have ended meanwhile
-          allowMedia(proxied[2], claims, present.user);
+          allowMedia(proxied[2], claims, present.user, requestInfo?.body);
         }
       });
     }

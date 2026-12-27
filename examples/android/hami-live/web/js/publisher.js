@@ -21,7 +21,8 @@ const AWAY = 'Back in a moment';
 const SIZES = ['low', 'medium', 'high'];
 const largest = hosts => hosts > 4 ? 'low' : hosts > 2 ? 'medium' : 'high';
 
-const FINAL = ['NOT_ON_STAGE', 'NOT_LIVE', 'ROOM_NOT_FOUND', 'REMOVED_FROM_ROOM', 'STUDIO_REPLACED', 'ACCOUNT_SUSPENDED', 'SESSION_REQUIRED'];
+const FINAL = ['NOT_ON_STAGE', 'NOT_LIVE', 'ROOM_NOT_FOUND', 'REMOVED_FROM_ROOM', 'STUDIO_REPLACED', 'ACCOUNT_SUSPENDED', 'SESSION_REQUIRED', 'AUTH_ERROR', 'INVALID_CONFIG', 'UNSUPPORTED_PLATFORM'];
+const MAX_INITIAL_ATTEMPTS = 5;
 
 // What a person can do about it.
 export function deviceProblem(error, kind) {
@@ -43,6 +44,7 @@ export class Publisher {
   #access = null;
   #card = null; // the picture that is sent while the camera is off
   #outgoing = null; // the stream that the SDK sends
+  #processedTrack = null; // optional processed video track (e.g. DeepAR or color look)
   #options = {};
   #before = 'preview'; // the state before the app went to the background
   #timer = null;
@@ -374,7 +376,7 @@ export class Publisher {
         onError: error => { if (this.#client === client) this.#sdkError(error); }
       });
       const outgoing = this.#outgoing = new MediaStream(this.stream.getAudioTracks());
-      const track = this.stream.getVideoTracks()[0];
+      const track = this.#processedTrack || this.stream.getVideoTracks()[0];
       if (!track) this.#card = this.#makeCard(this.state === 'paused' ? AWAY : undefined);
       outgoing.addTrack(track || this.#card.track);
       client.muteAudio(!this.microphone.wanted);
@@ -387,23 +389,50 @@ export class Publisher {
     }
   }
 
+  // Swaps the outgoing video track (for example a DeepAR or color-look canvas track)
+  // while keeping the original microphone audio track intact. Passing null restores
+  // the raw camera track (or the name card if the camera is off).
+  async setProcessedVideoTrack(track) {
+    this.#processedTrack = track || null;
+    if (this.state === 'paused' || !this.#client) return;
+    const next = this.#processedTrack || this.stream.getVideoTracks()[0];
+    if (next) return this.#show(next);
+    return this.#show(null);
+  }
+
   // The server's limits, in words. The SDK passes on the answer's status.
   #reason(error) {
     if (/ 503 /.test(error?.message || '')) return 'No more hosts can join right now. Trying again…';
-    return error?.name === 'Error' && error.message ? error.message : 'The broadcast could not be started. Trying again…';
+    if (error?.code === 'CONNECTION_FAILED' || error?.code === 'RECONNECT_FAILED') {
+      return 'This network does not let live video through. Another Wi-Fi or mobile data may work.';
+    }
+    if (error?.code === 'NETWORK_ERROR' || error?.code === 'REQUEST_TIMEOUT') {
+      return 'Cannot reach the media server right now. Check your connection and try again.';
+    }
+    if (error?.code === 'SERVER_ERROR' || error?.code === 'SDP_ERROR') {
+      return error.message || 'The media server could not start this broadcast.';
+    }
+    return (error?.name === 'Error' || error?.name === 'HamiError') && error.message
+      ? error.message
+      : 'The broadcast could not be started. Trying again…';
   }
 
   #sdkError(error) {
     if (error?.code === 'CONNECTION_FAILED' && !this.#worked) {
       this.#set('failed', 'This network does not let live video through. Another Wi-Fi or mobile data may work.');
-    } else if (['RECONNECT_FAILED', 'AUTH_ERROR', 'UNSUPPORTED_PLATFORM'].includes(error?.code) && !this.#client?.publishPC) {
+    } else if (['RECONNECT_FAILED', 'AUTH_ERROR', 'UNSUPPORTED_PLATFORM', 'INVALID_CONFIG'].includes(error?.code) && !this.#client?.publishPC) {
       this.#failed(error);
     }
   }
 
   #failed(error) {
     if (['ended', 'off', 'paused'].includes(this.state)) return;
-    if (FINAL.includes(error?.code)) return this.stop('failed', error.message);
+    if (FINAL.includes(error?.code)) return this.stop('failed', this.#reason(error));
+    if (!this.#worked && this.#restarts >= MAX_INITIAL_ATTEMPTS) {
+      clearTimeout(this.#restart);
+      this.#restart = null;
+      return this.#set('failed', this.#reason(error));
+    }
     const delay = error?.code === 'STUCK' && !this.#restarts ? 0 : RESTART[Math.min(this.#restarts, RESTART.length - 1)];
     this.#restarts++;
     this.#set(this.#worked ? 'reconnecting' : 'failed', this.#worked ? '' : this.#reason(error));

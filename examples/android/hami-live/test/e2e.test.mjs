@@ -50,8 +50,12 @@ const say = async (page, text) => { await page.write('.chat-input', text); await
 const hears = (page, text, timeout) => page.seeText('.chat-list', text, timeout);
 const tiles = page => page.run(`document.querySelectorAll('.tile').length`);
 const clean = (...pages) => assert.deepEqual(pages.flatMap(page => page.problems), []);
+const request = (page, method, path, body) => {
+  const payload = body === undefined ? 'undefined' : JSON.stringify(JSON.stringify(body));
+  return page.run(`(() => { const options = { method: ${JSON.stringify(method)}, headers: { 'X-Hami-Live': '1' } }; const body = ${payload}; if (body !== undefined) { options.headers['Content-Type'] = 'application/json'; options.body = body; } return fetch(${JSON.stringify('/api' + path)}, options).then(async response => ({ status: response.status, body: await response.json() })); })()`);
+};
 
-describe('Hami Live', { concurrency: 3, timeout: 240000 }, () => {
+describe('Hami Live', { concurrency: 1, timeout: 240000 }, () => {
   test('administrators can inspect release checks with honest evidence', async () => {
     const service = await hamiLive();
     try {
@@ -153,6 +157,114 @@ describe('Hami Live', { concurrency: 3, timeout: 240000 }, () => {
     await guest.see(`document.querySelectorAll('.tile').length === 1`);
     await guest.plays();
     clean(creator, guest, singer);
+  });
+
+  test('publishers in one room have independent real media audiences', { timeout: 180000 }, async () => {
+    const service = await hamiLive();
+    try {
+      const creator = await host(service, browsers[0], 'Independent streams');
+      const singer = await account(service, browsers[1], creator.address, 'Stream B');
+      await singer.plays();
+      await singer.press('Ask to join the stage');
+      await creator.press('Accept', '.request');
+      await singer.press('Go on stage now', 'dialog');
+      await singer.see(`document.querySelector('.preview video')?.videoWidth > 0`);
+      await singer.press('Go on stage', '.form');
+      await live(singer);
+      await creator.see(`document.querySelectorAll('.tile').length === 2`);
+
+      const roomId = creator.address.split('/').pop();
+      const ownerId = (await request(creator, 'GET', '/session')).body.user.id;
+      const singerId = (await request(singer, 'GET', '/session')).body.user.id;
+      await creator.press('Manage who can watch your stream', '.tools');
+      await creator.press('Only invited people', 'dialog');
+      const locked = await request(creator, 'PATCH', `/rooms/${roomId}/streams/${singerId}/audience`, { mode: 'invited' });
+      assert.equal(locked.status, 200);
+
+      const viewerA = await account(service, browsers[0], '/you', 'Viewer A');
+      const viewerB = await account(service, browsers[1], '/you', 'Viewer B');
+      const both = await account(service, browsers[0], '/you', 'Viewer Both');
+      const memberOnly = await account(service, browsers[1], '/you', 'Viewer None');
+      const username = name => name.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const ownerPath = `/rooms/${roomId}/streams/${ownerId}/audience`;
+      const singerPath = `/rooms/${roomId}/streams/${singerId}/audience`;
+      for (const path of [ownerPath, singerPath]) assert.equal((await request(creator, 'PATCH', path, { mode: 'invited' })).status, 200);
+      for (const [path, name] of [[ownerPath, 'Viewer A'], [ownerPath, 'Viewer Both'], [singerPath, 'Viewer B'], [singerPath, 'Viewer Both']]) {
+        assert.equal((await request(creator, 'PUT', path, { username: username(name) })).status, 200);
+      }
+
+      await Promise.all([viewerA.goto(creator.address), viewerB.goto(creator.address), both.goto(creator.address), memberOnly.goto(creator.address)]);
+      const [seenA, seenB, seenBoth] = await Promise.all([viewerA.plays(), viewerB.plays(), both.plays()]);
+      assert.ok(seenA.width > 0 && seenA.sound > 0, 'viewer A receives decoded video and audio');
+      assert.ok(seenB.width > 0 && seenB.sound > 0, 'viewer B receives decoded video and audio');
+      assert.ok(seenBoth.width > 0 && seenBoth.sound > 0, 'the dual-authorized viewer receives real media');
+      assert.equal(await tiles(viewerA), 1);
+      assert.equal(await tiles(viewerB), 1);
+      assert.equal(await tiles(both), 2);
+      assert.deepEqual((await viewerA.run(`[...document.querySelectorAll('.tile-name')].map(entry => entry.innerText).sort()`)), [creator.name]);
+      assert.deepEqual((await viewerB.run(`[...document.querySelectorAll('.tile-name')].map(entry => entry.innerText).sort()`)), [singer.name]);
+      await memberOnly.see(`document.querySelectorAll('.tile').length === 0`);
+
+      await both.press('Choose streams to watch', '.tools');
+      await both.run(`(() => { const labels = [...document.querySelectorAll('dialog label.check')]; const label = labels.find(entry => entry.innerText.trim() === ${JSON.stringify(singer.name)}); const input = label?.querySelector('input'); input.checked = false; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      assert.deepEqual(await both.run(`[...document.querySelectorAll('dialog label.check')].map(label => [label.innerText.trim(), label.querySelector('input').checked])`), [[creator.name, true], [singer.name, false]]);
+      await both.press('Apply selection', 'dialog');
+      await both.see(`document.querySelectorAll('.tile').length === 1`);
+      assert.deepEqual(await both.run(`[...document.querySelectorAll('.tile-name')].map(entry => entry.innerText)`), [creator.name], 'a viewer can switch to one authorized stream');
+      await both.press('Choose streams to watch', '.tools');
+      await both.press('Watch all allowed', 'dialog');
+      await both.see(`document.querySelectorAll('.tile').length === 2`);
+
+      const revoked = await request(creator, 'DELETE', ownerPath, { username: username('Viewer Both') });
+      assert.equal(revoked.status, 200);
+      assert.equal(revoked.body.mediaStopped, true, 'the old dual-stream subscriber was stopped');
+      await both.see(`document.querySelectorAll('.tile').length === 1`, 18000);
+      assert.deepEqual(await both.run(`[...document.querySelectorAll('.tile-name')].map(entry => entry.innerText)`), [singer.name]);
+      assert.ok((await viewerB.plays()).width > 0, 'revoking A does not interrupt B or B viewers');
+      const deniedOldToken = await request(viewerA, 'POST', `/rooms/${roomId}/token`, { role: 'subscribe', publishers: [ownerId] });
+      assert.equal(deniedOldToken.status, 200, 'viewer A keeps their separate grant');
+
+      clean(creator, singer, viewerA, viewerB, both, memberOnly);
+    } finally {
+      await service.stop();
+    }
+  });
+
+  test('a canvas look reaches the viewer while creator microphone audio continues', { timeout: 180000 }, async () => {
+    const service = await hamiLive();
+    try {
+      const creator = await account(service, browsers[0], '/studio', 'Filtered Host');
+      await creator.see(`document.querySelector('.preview video')?.videoWidth > 0`);
+      await creator.fill('Title', 'Processed picture');
+      const rawTrack = await creator.run(`(() => {
+        const video = document.querySelector('.preview video');
+        document.querySelector('.more-settings').open = true;
+        const select = document.querySelector('[aria-label="Look or effect"]');
+        const id = video.srcObject.getVideoTracks()[0].id;
+        select.value = 'mono';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return id;
+      })()`);
+      await creator.see(`(() => {
+        const track = document.querySelector('.preview video')?.srcObject?.getVideoTracks()[0];
+        return Boolean(track && track.id !== ${JSON.stringify(rawTrack)} && !window.sourceVideoTrackIds().includes(track.id));
+      })()`, 15000);
+      const processedTrack = await creator.run(`document.querySelector('.preview video').srcObject.getVideoTracks()[0].id`);
+      assert.notEqual(processedTrack, rawTrack, 'the preview uses a new canvas-captured track');
+
+      await creator.press('Go live', '.form');
+      await live(creator);
+      const address = '/r/' + (await creator.run('location.pathname.split("/").pop()'));
+      const viewer = await account(service, browsers[1], '/you', 'Filter Viewer');
+      await viewer.goto(address);
+      const seen = await viewer.plays();
+      assert.ok(seen.width > 0 && seen.sound > 0, 'the viewer decodes processed video and microphone audio');
+      const sent = await creator.media('outbound');
+      assert.ok(sent.frames > 0 && sent.bytes > 0, 'the creator sends encoded video from the live publisher');
+      clean(creator, viewer);
+    } finally {
+      await service.stop();
+    }
   });
 
   test('a private room opens only with its invitation', async () => {

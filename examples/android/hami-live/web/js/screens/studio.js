@@ -5,10 +5,11 @@ import { makeCard } from '../card.js';
 import { Chat } from '../chat.js';
 import { RoomFeed } from '../feed.js';
 import { allowed, isApp, keepAwake, openSettings } from '../native.js';
+import { COLOR_LOOKS, DEEPAR_EFFECTS, EffectPipeline, isDeepAREffect } from '../effects.js';
 import { Publisher, QUALITIES } from '../publisher.js';
 import { Stage } from '../stage.js';
 import { Viewer } from '../viewer.js';
-import { action, ask, badge, button, choice, clock, count, face, field, h, icon, iconButton, put, setIcon, sure, toast } from '../ui.js';
+import { action, ask, badge, button, choice, clock, count, face, field, h, icon, iconButton, menu, put, setIcon, sure, toast } from '../ui.js';
 import { messageMenu, removePerson, shareRoom } from './room.js';
 
 const isPhone = () => isApp || matchMedia('(pointer: coarse) and (hover: none)').matches;
@@ -29,6 +30,72 @@ export function studio(app, roomId) {
   let meter = null;
   const id = crypto.randomUUID(); // this place, in case the same person continues on another device
   const element = h('div', { class: 'studio' });
+
+  const effects = new EffectPipeline();
+  let selectedEffect = 'none';
+  let deeparLicense = '';
+  let effectWork = Promise.resolve();
+  let effectRevision = 0;
+  let effectPreview = null;
+  let effectPreviewTrack = null;
+  let effectPreviewAudio = [];
+  const previewStream = () => {
+    const track = effects.activeTrack;
+    if (!track) {
+      effectPreview = null;
+      effectPreviewTrack = null;
+      effectPreviewAudio = [];
+      return publisher.stream;
+    }
+    const audio = publisher.stream.getAudioTracks();
+    if (track !== effectPreviewTrack || audio.length !== effectPreviewAudio.length || audio.some((entry, index) => entry !== effectPreviewAudio[index])) {
+      effectPreview = new MediaStream([track, ...audio]);
+      effectPreviewTrack = track;
+      effectPreviewAudio = audio;
+    }
+    return effectPreview;
+  };
+
+  async function selectEffect(nextEffect) {
+    const revision = ++effectRevision;
+    const work = effectWork.catch(() => {}).then(async () => {
+      if (closed || revision !== effectRevision) return false;
+      if (nextEffect !== 'none' && !publisher.camera.on) {
+        effects.stop();
+        await publisher.setProcessedVideoTrack(null);
+        return true;
+      }
+      const result = await effects.apply(nextEffect, publisher.stream, { licenseKey: deeparLicense });
+      if (closed || revision !== effectRevision) return false;
+      await publisher.setProcessedVideoTrack(result.videoTrack);
+      selectedEffect = result.effectId;
+      draw();
+      return true;
+    });
+    effectWork = work.catch(() => {});
+    try { return await work; } catch (error) {
+      if (revision === effectRevision) toast(error.message || 'Could not apply effect.', 'bad');
+      return false;
+    }
+  }
+
+  function reapplyEffect() {
+    if (selectedEffect === 'none') return Promise.resolve(true);
+    return selectEffect(selectedEffect);
+  }
+
+  function makeEffectSelect() {
+    return h('select', {
+      'aria-label': 'Look or effect',
+      value: selectedEffect,
+      onchange: async event => {
+        const next = event.target.value;
+        if (!await selectEffect(next)) event.target.value = selectedEffect;
+      }
+    },
+      h('optgroup', { label: 'Color looks' }, Object.values(COLOR_LOOKS).map(entry => h('option', { value: entry.id, selected: entry.id === selectedEffect }, entry.label))),
+      h('optgroup', { label: 'DeepAR effects' }, Object.values(DEEPAR_EFFECTS).map(entry => h('option', { value: entry.id, disabled: !entry.available, selected: entry.id === selectedEffect }, entry.label))));
+  }
 
   const token = () => api('POST', '/rooms/' + room.id + '/token', { role: 'publish', studio: id });
   const publisher = new Publisher({
@@ -60,7 +127,7 @@ export function studio(app, roomId) {
     const level = h('span', { class: 'level' });
     const notice = h('div', { class: 'preview-note', role: 'status' });
     const [mic, camera, flip] = deviceButtons(() => openDevices());
-    const cameraChoice = h('select', { 'aria-label': 'Camera', onchange: () => publisher.useCamera({ id: cameraChoice.value }) });
+    const cameraChoice = h('select', { 'aria-label': 'Camera', onchange: () => publisher.useCamera({ id: cameraChoice.value }).then(reapplyEffect) });
     const preview = h('div', { class: 'preview' }, video, notice, h('div', { class: 'preview-tools' }, mic, h('span', { class: 'meter', 'aria-hidden': 'true' }, level), camera, flip));
 
     const limits = app.config.limits;
@@ -72,6 +139,12 @@ export function studio(app, roomId) {
     const shape = choice('shape', [['upright', 'Upright, for phones'], ['wide', 'Wide']], isPhone() ? 'upright' : 'wide', () => publisher.setPicture({ upright: shape.value === 'upright' }));
     const saving = h('input', { type: 'checkbox', checked: true });
     const adapting = h('input', { type: 'checkbox' });
+    const effectChoice = makeEffectSelect();
+    const licenseInput = h('input', {
+      type: 'password', autocomplete: 'off', value: deeparLicense,
+      placeholder: 'DeepAR Web license key (not saved)',
+      oninput: () => { deeparLicense = licenseInput.value; }
+    });
     const which = choice('room', [['', 'A new room'], ...mine.map(entry => [entry.id, entry.title])], room?.id || '', () => app.go('/studio' + (which.value ? '/' + which.value : ''), { replace: true }));
 
     const start = action(h('button', { type: 'button', class: 'button live wide' }, icon('live'), !owner ? 'Go on stage' : running ? 'Continue the broadcast here' : 'Go live'), async () => {
@@ -93,13 +166,16 @@ export function studio(app, roomId) {
     put(element, h('div', { class: 'page studio-setup' }, h('header', { class: 'page-head' }, iconButton('back', 'Back', () => app.back()), h('h1', {}, owner ? 'Go live' : 'Join the stage of ' + room.owner.name)),
       h('div', { class: 'studio-columns' }, preview, h('div', { class: 'form' },
         owner && [mine.length > 0 && field('Room', which), field('Title', title), h('div', { class: 'form-row' }, field('Category', category), field('Who can watch', visibility)), field('Who can write', chatMode)],
-        h('details', { class: 'more-settings' }, h('summary', {}, 'Picture'), h('div', { class: 'form' }, field('Camera', cameraChoice), h('div', { class: 'form-row' }, field('Quality', quality), field('Shape', shape)),
+        h('details', { class: 'more-settings' }, h('summary', {}, 'Picture & effects'), h('div', { class: 'form' }, field('Camera', cameraChoice), h('div', { class: 'form-row' }, field('Quality', quality), field('Shape', shape)),
+          field('Look or effect', effectChoice), field('DeepAR key (optional)', licenseInput),
           h('label', { class: 'check' }, saving, 'Send no picture while nobody is watching. This saves data and battery.'),
           canAdapt() && h('label', { class: 'check' }, adapting, 'Send three sizes, so that viewers with a slow connection get a smaller picture. Needs a fast connection and computer.'))),
         start))));
 
     draw = () => {
       const { camera: eye, microphone: ear } = publisher;
+      const previewMedia = previewStream();
+      if (video.srcObject !== previewMedia) video.srcObject = previewMedia;
       updateDevices(mic, camera, flip);
       video.classList.toggle('mirror', eye.facing !== 'environment');
       preview.classList.toggle('no-picture', !eye.on);
@@ -114,6 +190,7 @@ export function studio(app, roomId) {
     async function openDevices() {
       await publisher.open({ quality: quality.value, upright: shape.value === 'upright' });
       if (closed) return publisher.closeDevices();
+      await reapplyEffect();
       const cameras = await publisher.cameras();
       put(cameraChoice, h('option', { value: '' }, 'Automatic'), cameras.filter(entry => entry.id).map(entry => h('option', { value: entry.id }, entry.label)));
       flip.hidden = cameras.length < 2 && !isPhone();
@@ -130,8 +207,8 @@ export function studio(app, roomId) {
   function deviceButtons(open) {
     const turn = work => () => publisher.state === 'off' && open ? open() : work(publisher);
     return [iconButton('mic', 'Turn the microphone off', turn(({ microphone }) => publisher.setMicrophone(!(microphone.on && microphone.wanted)))),
-      iconButton('camera', 'Turn the camera off', turn(({ camera }) => publisher.setCamera(!camera.on).then(() => { if (publisher.camera.wanted && publisher.camera.problem) toast(publisher.camera.problem.message, 'bad'); }))),
-      iconButton('flip', 'Switch the camera', () => publisher.flip())];
+      iconButton('camera', 'Turn the camera off', () => turn(({ camera }) => publisher.setCamera(!camera.on).then(() => { if (publisher.camera.wanted && publisher.camera.problem) toast(publisher.camera.problem.message, 'bad'); }))().then(reapplyEffect)),
+      iconButton('flip', 'Switch the camera', () => publisher.flip().then(reapplyEffect))];
   }
 
   function updateDevices(mic, camera, flip) {
@@ -185,6 +262,23 @@ export function studio(app, roomId) {
     const pills = h('div', { class: 'pills' });
     const health = h('p', { class: 'health', role: 'status' });
     const [mic, camera, flip] = deviceButtons();
+    const audience = iconButton('people', 'Manage who can watch your stream', () => manageAudience(app.user.id));
+    const effectPicker = button('Effects', () => {
+      const select = makeEffectSelect();
+      const keyInput = h('input', {
+        type: 'password', autocomplete: 'off', value: deeparLicense,
+        placeholder: 'DeepAR Web license key (not saved)',
+        oninput: () => { deeparLicense = keyInput.value; }
+      });
+      ask({
+        title: 'Effects & looks',
+        content: h('div', { class: 'form' },
+          field('Look or effect', select),
+          field('DeepAR key (for DeepAR effects)', keyInput),
+          isDeepAREffect(selectedEffect) && h('p', { class: 'hint' }, 'DeepAR runs in-browser and sends the processed video to viewers.')),
+        buttons: [['Done', null, 'primary']]
+      });
+    }, 'quiet small');
     const people = iconButton('people', 'People', showPeople);
     const waiting = h('div', { class: 'requests' });
     const end = action(h('button', { type: 'button', class: 'button live' }, owner ? 'End' : 'Leave stage'), finish);
@@ -193,7 +287,7 @@ export function studio(app, roomId) {
     put(side, waiting, chat.element);
     put(element, h('div', { class: 'watch on-air' },
       h('div', { class: 'theatre' }, stage.element, veil, h('header', { class: 'bar' }, h('div', { class: 'room-head' }, h('div', {}, h('strong', { dir: 'auto' }, room.title), health)), pills, end),
-        h('div', { class: 'tools' }, mic, camera, flip, speaker, owner && people, iconButton('share', 'Share', () => shareRoom(room)))), side));
+        h('div', { class: 'tools' }, mic, camera, flip, speaker, audience, effectPicker, owner && people, iconButton('share', 'Share', () => shareRoom(room)))), side));
     document.body.classList.add('full');
     flip.hidden = !isPhone();
     publisher.cameras().then(cameras => { flip.hidden = cameras.length < 2 && !isPhone(); });
@@ -204,7 +298,7 @@ export function studio(app, roomId) {
       // A rule ended it, for example a lost seat: then nothing is tried again.
       if (publisher.state === 'failed' && !publisher.isOnAir && !publisher.isTrying) return lost(publisher.message, !app.user);
       updateDevices(mic, camera, flip);
-      stage.update([{ id: app.user.id, stream: publisher.stream, video: publisher.camera.on }, ...others?.tiles.values() || []]);
+      stage.update([{ id: app.user.id, stream: previewStream(), video: publisher.camera.on }, ...others?.tiles.values() || []]);
       stage.setMirror(publisher.camera.facing !== 'environment');
       const { state, message, stats } = publisher;
       const live = confirmed();
@@ -241,12 +335,20 @@ export function studio(app, roomId) {
     function watchOthers() {
       const wanted = room.stage.length > 1;
       if (wanted && !others) {
-        others = new Viewer({ HamiClient: app.HamiClient, getToken: token, exclude: app.user.id, onChange: () => draw() });
+        others = new Viewer({ HamiClient: app.HamiClient, getToken: token, exclude: app.user.id,
+          publishers: room.stage.filter(host => host.id !== app.user.id).map(host => host.id), onChange: () => draw() });
         others.start();
       } else if (!wanted && others) {
         others.stop();
         others = null;
       }
+    }
+
+    function refreshOthers() {
+      if (!others) return;
+      api('GET', '/rooms/' + room.id + '/streams').then(({ streams }) => {
+        if (others) return others.setPublishers(streams.filter(stream => stream.allowed && stream.id !== app.user.id).map(stream => stream.id));
+      }).catch(error => toast(error.message, 'bad'));
     }
 
     function update() {
@@ -258,13 +360,68 @@ export function studio(app, roomId) {
       draw();
     }
 
+    async function manageAudience(publisherId) {
+      try {
+        const { streams } = await api('GET', '/rooms/' + room.id + '/streams');
+        const stream = streams.find(entry => entry.id === publisherId);
+        if (!stream?.canManage) throw new Error('You cannot manage this stream audience.');
+        const path = '/rooms/' + room.id + '/streams/' + publisherId + '/audience';
+        const apply = async mode => {
+          const result = await api('PATCH', path, { mode });
+          if (!result.mediaStopped) toast('The audience rule changed, but one or more old media connections could not be closed.', 'bad');
+          else toast(mode === 'room' ? 'People in the room can watch this stream.' : 'Only invited people can watch this stream.', 'good');
+        };
+        const entries = [
+          ['people', (stream.audience === 'room' ? '✓ ' : '') + 'People in the room', () => apply('room')],
+          ['lock', (stream.audience === 'invited' ? '✓ ' : '') + 'Only invited people', () => apply('invited')],
+          ['person', 'Invite an account by username', async () => {
+            const username = h('input', { type: 'text', autocomplete: 'off', maxlength: 32, placeholder: 'Account username' });
+            await ask({
+              title: 'Invite to ' + stream.name + '’s stream',
+              text: 'Inviting switches this stream to invited viewers.',
+              content: field('Username', username),
+              buttons: [['Cancel', null, 'quiet'], ['Invite', async () => {
+                if (stream.audience !== 'invited') await apply('invited');
+                const result = await api('PUT', path, { username: username.value });
+                if (!result.mediaStopped) toast('Access was granted, but one or more old media connections could not be closed.', 'bad');
+                else toast('Invited @' + username.value.trim().toLowerCase() + '.', 'good');
+                return true;
+              }, 'primary']]
+            });
+          }]
+        ];
+        if (stream.audience === 'invited') {
+          entries.push(['close', 'Remove an account by username', async () => {
+            const username = h('input', { type: 'text', autocomplete: 'off', maxlength: 32, placeholder: 'Account username' });
+            await ask({
+              title: 'Remove an invited viewer',
+              content: field('Username', username),
+              buttons: [['Cancel', null, 'quiet'], ['Remove access', async () => {
+                const result = await api('DELETE', path, { username: username.value });
+                if (!result.mediaStopped) toast('Access was removed, but one or more old media connections could not be closed.', 'bad');
+                else toast('Removed @' + username.value.trim().toLowerCase() + '.', 'good');
+                return true;
+              }, 'danger']]
+            });
+          }]);
+          entries.push(...(stream.grants || []).slice(0, 50).map(grant => ['close', 'Remove @' + grant.username, async () => {
+            const result = await api('DELETE', path, { username: grant.username });
+            if (!result.mediaStopped) toast('Access was removed, but an old media connection may still be closing.', 'bad');
+          }, 'danger']));
+        }
+        await menu('Audience for ' + stream.name, entries);
+      } catch (error) {
+        toast(error.message, 'bad');
+      }
+    }
+
     feed = new RoomFeed(room.id, {
       studio: id,
       on: {
         connection: () => update(),
         hello: ({ room: next, messages, now }) => { room = next; clockOffset = now - Date.now(); chat.load(messages); update(); },
         room: change => { Object.assign(room, change); update(); },
-        stage: ({ stage: hosts }) => { room.stage = hosts; stage.rename(); update(); },
+        stage: ({ stage: hosts }) => { room.stage = hosts; stage.rename(); update(); refreshOthers(); },
         you: you => { room.you = you; if (!you.canPublish) return lost('The host has taken your seat on the stage back.'); update(); },
         viewers: ({ viewers }) => { room.viewers = viewers; draw(); },
         requests: ({ requests: list }) => {
@@ -274,6 +431,7 @@ export function studio(app, roomId) {
           requests();
         },
         broadcast: broadcast => { room.broadcast = broadcast; others?.setBroadcast(broadcast.state); update(); },
+        'stream-access': () => refreshOthers(),
         message: message => chat.add(message),
         'message-removed': removed => chat.remove(removed),
         replaced: ({ studio: old }) => { if (old === id) lost('You continued this broadcast on another device.'); },
@@ -295,7 +453,7 @@ export function studio(app, roomId) {
     const path = '/rooms/' + room.id;
     const content = [
       part('Waiting for a seat', list.map(entry => entry.user), run('Accept', user => api('POST', path + '/stage/' + user.id, { decision: 'approve' }), 'primary'), run('Decline', user => api('POST', path + '/stage/' + user.id, { decision: 'decline' }), 'quiet')),
-      part('On stage with you', cohosts, run('Take the seat back', user => api('DELETE', path + '/stage/' + user.id), 'danger')),
+      part('On stage with you', cohosts, run('Audience', user => manageAudience(user.id), 'quiet'), run('Take the seat back', user => api('DELETE', path + '/stage/' + user.id), 'danger')),
       part('Members of this private room', members, run('Remove', user => removePerson(room, user), 'danger')),
       part('Removed people', removed, run('Allow again', user => api('DELETE', path + '/removals/' + user.id), 'quiet'))
     ].filter(Boolean);
@@ -308,6 +466,7 @@ export function studio(app, roomId) {
     window.removeEventListener('beforeunload', warn);
     clearInterval(timer);
     stopMeter();
+    effects.stop();
     keepAwake(false);
     onAir = false;
     draw = () => {};

@@ -286,9 +286,11 @@ test('pages forbid inline scripts, foreign resources and frames', async t => {
     const response = await fetch(world.url + url);
     const policy = response.headers.get('content-security-policy');
     assert.equal(response.status, 200);
-    assert.match(policy, /default-src 'none'; script-src 'self'; style-src 'self';/);
+    assert.match(policy, /default-src 'none'; script-src 'self' 'wasm-unsafe-eval' https:\/\/cdn\.jsdelivr\.net\/npm\/deepar@5\.6\.22\/js\/deepar\.js; style-src 'self';/);
+    assert.match(policy, /connect-src 'self' https:\/\/cdn\.jsdelivr\.net\/npm\/deepar@5\.6\.22\/;/);
     assert.match(policy, /frame-ancestors 'none'/);
-    assert.ok(!policy.includes('unsafe'));
+    assert.ok(!policy.includes("'unsafe-eval'"));
+    assert.ok(!policy.includes("'unsafe-inline'"));
     assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
   }
   // Android opens links to rooms in the app only if the server vouches for it.
@@ -1004,7 +1006,7 @@ test('the media server gets only what was checked, not a second key in another s
   const { owner, id } = await world.broadcast();
   const viewer = await world.guest('Ann');
   const { token, room } = await viewer.token(id);
-  const joined = { room_id: room, viewer_id: viewer.me.id, subscriber_id: 'one', keys: [], offer: 'sdp', token };
+  const joined = { room_id: room, viewer_id: viewer.me.id, subscriber_id: 'one', key: { publisher_id: owner.me.id, track_id: 'video-0' }, offer: 'sdp', token };
   const other = (await owner.token(id, 'publish')).token;
   await viewer.signal('/viewer', JSON.stringify({ ...joined, TOKEN: other, ſubscriber_id: 'two', Subscriber_ID: 'three', roles: ['publish'] }));
   assert.deepEqual(world.media.requests.at(-1).body, joined);
@@ -1014,6 +1016,93 @@ test('the media server gets only what was checked, not a second key in another s
   const members = await viewer.raw('GET', `/media/primary/rooms/${room}/members?token=${token}&token=${other}&TOKEN=${other}&x=1`);
   assert.equal(members.status, 200);
   assert.equal((await viewer.raw('GET', `/media/primary/rooms/${room}/members?token=${token};a&token=${other}`)).status, 401, 'Go would skip the first one');
+});
+
+test('streams in one private room have independent publisher audiences and revocation', async t => {
+  const world = await start(t);
+  const { owner, id, mediaRoom } = await world.broadcast({ visibility: 'private' });
+  const { code: invite } = await owner.ok('POST', '/rooms/' + id + '/invite');
+  const cohost = await world.member('streamer_b');
+  await cohost.ok('POST', '/rooms/' + id + '/join', { invite });
+  await cohost.ok('POST', '/rooms/' + id + '/stage');
+  await owner.ok('POST', '/rooms/' + id + '/stage/' + cohost.me.id, { decision: 'approve' });
+  assert.equal((await cohost.publish(id)).status, 200);
+
+  const viewerA = await world.member('viewer_a');
+  const viewerB = await world.member('viewer_b');
+  const both = await world.member('viewer_both');
+  const memberOnly = await world.member('viewer_member_only');
+  for (const viewer of [viewerA, viewerB, both, memberOnly]) await viewer.ok('POST', '/rooms/' + id + '/join', { invite });
+
+  await owner.ok('PATCH', `/rooms/${id}/streams/${owner.me.id}/audience`, { mode: 'invited' });
+  await cohost.ok('PATCH', `/rooms/${id}/streams/${cohost.me.id}/audience`, { mode: 'invited' });
+  await owner.ok('PUT', `/rooms/${id}/streams/${owner.me.id}/audience`, { username: viewerA.me.username });
+  await owner.ok('PUT', `/rooms/${id}/streams/${owner.me.id}/audience`, { username: both.me.username });
+  await cohost.ok('PUT', `/rooms/${id}/streams/${cohost.me.id}/audience`, { username: viewerB.me.username });
+  await cohost.ok('PUT', `/rooms/${id}/streams/${cohost.me.id}/audience`, { username: both.me.username });
+
+  const streamsFor = async viewer => new Map((await viewer.ok('GET', `/rooms/${id}/streams`)).streams.map(stream => [stream.id, stream]));
+  assert.equal((await streamsFor(viewerA)).get(owner.me.id).allowed, true);
+  assert.equal((await streamsFor(viewerA)).get(cohost.me.id).allowed, false);
+  assert.equal((await streamsFor(viewerB)).get(cohost.me.id).allowed, true);
+  assert.equal((await streamsFor(viewerB)).get(owner.me.id).allowed, false);
+  assert.equal((await streamsFor(both)).get(owner.me.id).allowed, true);
+  assert.equal((await streamsFor(both)).get(cohost.me.id).allowed, true);
+  assert.equal((await streamsFor(memberOnly)).get(owner.me.id).allowed, false, 'private-room membership alone does not grant stream access');
+
+  const tokenA = await viewerA.token(id, 'subscribe', undefined, [owner.me.id]);
+  const tokenB = await viewerB.token(id, 'subscribe', undefined, [cohost.me.id]);
+  const tokenBoth = await both.token(id, 'subscribe', undefined, [owner.me.id, cohost.me.id]);
+  const claims = token => JSON.parse(Buffer.from(token.token.split('.')[0], 'base64url'));
+  assert.deepEqual(claims(tokenA).publishers, [owner.me.id]);
+  assert.deepEqual(claims(tokenB).publishers, [cohost.me.id]);
+  assert.deepEqual(claims(tokenBoth).publishers, [owner.me.id, cohost.me.id]);
+  assert.deepEqual(claims(await memberOnly.token(id)).publishers, [], 'a room member without grants gets an empty signed publisher scope');
+
+  assert.equal((await viewerA.watch(id, 'viewer-a', [owner.me.id])).status, 200);
+  assert.equal((await viewerB.watch(id, 'viewer-b', [cohost.me.id])).status, 200);
+  assert.equal((await both.watch(id, 'viewer-both', [owner.me.id, cohost.me.id])).status, 200);
+  const mediaRoomState = world.media.rooms.get(mediaRoom);
+  assert.deepEqual([...mediaRoomState.viewers.values()].sort(), [both.me.id, viewerA.me.id, viewerB.me.id].sort());
+
+  const upstreamViewerRequests = world.media.requests.filter(request => request.path === '/viewer').length;
+  const attack = await viewerA.signal('/viewer', {
+    room_id: mediaRoom, viewer_id: viewerA.me.id, subscriber_id: 'viewer-a-attack',
+    key: { publisher_id: cohost.me.id, track_id: 'v' }, offer: 'sdp', token: tokenA.token
+  });
+  assert.equal(attack.status, 403, 'the application rejects a requested publisher outside the token and grant');
+  assert.equal(world.media.requests.filter(request => request.path === '/viewer').length, upstreamViewerRequests, 'denial happens before media signaling');
+  const memberAttack = await memberOnly.signal('/viewer', {
+    room_id: mediaRoom, viewer_id: memberOnly.me.id, subscriber_id: 'member-only-attack',
+    key: { publisher_id: owner.me.id, track_id: 'v' }, offer: 'sdp', token: (await memberOnly.token(id)).token
+  });
+  assert.equal(memberAttack.status, 403, 'a private-room member cannot bypass the stream grant with a direct request');
+
+  const events = await both.listen(id);
+  const revoked = await owner.ok('DELETE', `/rooms/${id}/streams/${owner.me.id}/audience`, { username: both.me.username });
+  assert.equal(revoked.mediaStopped, true, 'the existing viewer endpoint is stopped on revocation');
+  await events.next('stream-access', data => data.publisherId === owner.me.id);
+  assert.equal(mediaRoomState.viewers.has('viewer-both'), false, 'the existing multi-stream subscription is closed');
+  assert.equal([...mediaRoomState.viewers.values()].includes(viewerB.me.id), true, 'another stream audience keeps watching');
+  const oldTokenAttempt = await both.signal('/viewer', {
+    room_id: mediaRoom, viewer_id: both.me.id, subscriber_id: 'viewer-both-stale',
+    key: { publisher_id: owner.me.id, track_id: 'v' }, offer: 'sdp', token: tokenBoth.token
+  });
+  assert.equal(oldTokenAttempt.status, 403, 'current application policy defeats a still-valid old token');
+
+  assert.equal((await both.watch(id, 'viewer-both-rejoined', [cohost.me.id])).status, 200, 'a viewer can reconnect to the stream that remains authorized');
+  const ownerLeave = await owner.signal('/publisher/leave', { room_id: mediaRoom, publisher_id: owner.me.id, token: owner.publishToken });
+  assert.equal(ownerLeave.status, 200);
+  assert.deepEqual([...mediaRoomState.publishers], [cohost.me.id], 'stopping publisher A leaves B on air');
+  assert.ok([...mediaRoomState.viewers.values()].includes(viewerB.me.id), 'publisher A stopping does not cut off B viewers');
+  assert.equal((await owner.publish(id)).status, 200);
+  assert.deepEqual([...mediaRoomState.publishers].sort(), [owner.me.id, cohost.me.id].sort(), 'publisher A restarts without a duplicate publication');
+
+  const late = await world.member('late_viewer');
+  await late.ok('POST', '/rooms/' + id + '/join', { invite });
+  await cohost.ok('PUT', `/rooms/${id}/streams/${cohost.me.id}/audience`, { username: late.me.username });
+  assert.equal((await late.watch(id, 'late-viewer', [cohost.me.id])).status, 200, 'a late viewer can join an authorized stream');
+  events.close();
 });
 
 test('who is connected is still known after a restart of this server', async t => {
@@ -1177,12 +1266,15 @@ test('health says that the media server accepts the tokens of this backend', asy
 
 test('monitoring gets an error status while people cannot use the service', async t => {
   const world = await start(t);
+  const initial = await world.person().ok('GET', '/ready');
+  assert.deepEqual([initial.ready, initial.publicMediaReady, initial.mediaTransportStatus], [true, false, 'this_computer_only']);
   assert.equal((await world.person().try('GET', '/ready')).status, 200);
   assert.equal((await fetch(world.url + '/api/ready', { method: 'HEAD' })).status, 200, 'some monitors ask this way');
   world.media.down = true;
   world.later(6000);
   const answer = await world.person().try('GET', '/ready');
   assert.deepEqual([answer.status, answer.body.failed], [503, ['media']]);
+  assert.deepEqual([answer.body.publicMediaReady, answer.body.mediaTransportStatus], [false, 'media_unavailable']);
   assert.equal((await world.person().try('GET', '/health')).status, 200);
 });
 

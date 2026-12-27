@@ -154,6 +154,49 @@ func TestBrowserSFUTokenWithoutTURNKeepsTURNFieldsEmpty(t *testing.T) {
 	}
 }
 
+func TestBrowserSFUTokenPublisherScopeIsSignedAndOptionalForLegacyTokens(t *testing.T) {
+	verifier := testSFUAuthVerifier(t)
+	scoped, err := mintBrowserSFUTokenForRoomWithPublishers(verifier, "default", "viewer-1", sfuTokenRoleSubscribe, time.Minute, []string{"publisher-a"})
+	if err != nil {
+		t.Fatalf("mint scoped browser token: %v", err)
+	}
+	claims, err := verifyBrowserSFUToken(verifier, scoped, sfuTokenRoleSubscribe, "viewer-1")
+	if err != nil {
+		t.Fatalf("verify scoped browser token: %v", err)
+	}
+	if !claims.PublisherScope || !browserTokenAllowsPublisher(claims, "publisher-a") || browserTokenAllowsPublisher(claims, "publisher-b") {
+		t.Fatalf("publisher scope was not enforced: %+v", claims)
+	}
+
+	empty, err := mintBrowserSFUTokenForRoomWithPublishers(verifier, "default", "viewer-2", sfuTokenRoleSubscribe, time.Minute, []string{})
+	if err != nil {
+		t.Fatalf("mint empty publisher scope: %v", err)
+	}
+	emptyClaims, err := verifyBrowserSFUToken(verifier, empty, sfuTokenRoleSubscribe, "viewer-2")
+	if err != nil {
+		t.Fatalf("verify empty publisher scope: %v", err)
+	}
+	if !emptyClaims.PublisherScope || browserTokenAllowsPublisher(emptyClaims, "publisher-a") {
+		t.Fatalf("empty publisher scope did not deny all publishers: %+v", emptyClaims)
+	}
+
+	legacy, err := mintBrowserSFUTokenForRoom(verifier, "default", "viewer-3", sfuTokenRoleSubscribe, time.Minute)
+	if err != nil {
+		t.Fatalf("mint legacy browser token: %v", err)
+	}
+	legacyClaims, err := verifyBrowserSFUToken(verifier, legacy, sfuTokenRoleSubscribe, "viewer-3")
+	if err != nil {
+		t.Fatalf("verify legacy browser token: %v", err)
+	}
+	if legacyClaims.PublisherScope || !browserTokenAllowsPublisher(legacyClaims, "publisher-b") {
+		t.Fatalf("legacy room-wide behavior changed: %+v", legacyClaims)
+	}
+
+	if _, err := mintBrowserSFUTokenForRoomWithPublishers(verifier, "default", "viewer-4", sfuTokenRoleSubscribe, time.Minute, []string{"publisher-a", "publisher-a"}); err == nil {
+		t.Fatal("duplicate publisher scope accepted")
+	}
+}
+
 func TestSFUTokenExpiredRejected(t *testing.T) {
 	verifier := testSFUAuthVerifier(t)
 	// mint() refuses a past expiry, so sign an already-expired claim

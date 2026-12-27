@@ -63,6 +63,11 @@ function claimsOf(token) {
   }
 }
 
+function requestedPublishers(body) {
+  const keys = Array.isArray(body?.keys) ? body.keys : body?.key ? [body.key] : [];
+  return [...new Set(keys.map(key => key?.publisher_id).filter(id => typeof id === 'string' && id))];
+}
+
 export class Media {
   #config;
   #fetch;
@@ -154,12 +159,12 @@ export class Media {
   // A relay (TURN) accepts the person only as long as the token lives, and 10
   // minutes is the longest that Hami Media allows. The proxy asks the rules
   // again for each request, so a long life does not keep a door open.
-  async token({ room, subject, role, ttl = '10m' }) {
+  async token({ room, subject, role, publishers, ttl = '10m' }) {
     if (!this.configured) throw unavailable();
     while (this.#signing >= MAX_SIGNERS) await new Promise(resolve => this.#waiting.push(resolve));
     this.#signing++;
     try {
-      const token = String(await this.#sign({ room, subject, role, ttl })).trim();
+      const token = String(await this.#sign({ room, subject, role, publishers, ttl })).trim();
       if (!claimsOf(token)) throw new Error('no token');
       return token;
     } catch (error) {
@@ -172,12 +177,14 @@ export class Media {
     }
   }
 
-  #runSigner({ room, subject, role, ttl }) {
+  #runSigner({ room, subject, role, publishers, ttl }) {
     return new Promise((resolve, reject) => {
-      execFile(this.#config.binary, [
+      const args = [
         '-mode=mint-browser-token', '-browser-token-room=' + room, '-browser-token-role=' + role,
         '-browser-token-subject=' + subject, '-browser-token-ttl=' + ttl
-      ], { env: this.#config.signerEnv, timeout: 10000, maxBuffer: 64 * 1024 },
+      ];
+      if (publishers !== undefined) args.push('-browser-token-publisher-scope=true', '-browser-token-publishers=' + publishers.join(','));
+      execFile(this.#config.binary, args, { env: this.#config.signerEnv, timeout: 10000, maxBuffer: 64 * 1024 },
       (error, stdout, stderr) => error ? reject(Object.assign(error, { stderr })) : resolve(stdout));
     });
   }
@@ -237,12 +244,20 @@ export class Media {
   // Ends what this person sends and receives in a media room. With `session`,
   // only what this session does; who sends is unknown after a restart, and then
   // it is ended too.
-  async cutOff(room, userId, { viewing = true, sending = true, session } = {}) {
+  async cutOff(room, userId, { viewing = true, sending = true, session, publishers } = {}) {
     const key = room + ' ' + userId;
     const link = this.#links.get(key) || { viewers: new Map(), streams: new Map() };
     const meant = owner => !session || owner === session;
-    const viewers = viewing ? [...link.viewers].filter(([, owner]) => meant(owner)).map(([id]) => id) : [];
-    if (viewing) for (const [stream, owner] of link.streams) if (meant(owner)) stream.destroy();
+    let selected = null;
+    if (viewing && publishers !== undefined && this.#store) {
+      selected = new Set(this.#store.all('SELECT subscriber_id, publishers FROM connections WHERE media_room = ? AND user_id = ? AND subscriber_id <> \'\'', room, userId)
+        .filter(row => !row.publishers || publishers.some(publisher => {
+          try { return JSON.parse(row.publishers).includes(publisher); } catch { return true; }
+        }))
+        .map(row => row.subscriber_id));
+    }
+    const viewers = viewing ? [...link.viewers].filter(([id, owner]) => meant(owner) && (!selected || selected.has(id))).map(([id]) => id) : [];
+    if (viewing && publishers === undefined) for (const [stream, owner] of link.streams) if (meant(owner)) stream.destroy();
     try {
       const token = await this.token({ room, subject: userId, role: 'publish', ttl: '30s' });
       if (sending && (meant(link.sender) || !link.sender)) {
@@ -272,7 +287,7 @@ export class Media {
     const token = read ? query.get('token') : body.token;
     const claims = claimsOf(token);
     if (!claims || (read && read[1] !== claims.room)) return sendJSON(response, 401, { error: 'invalid or expired token' });
-    allow(claims);
+    allow(claims, { path, body });
     const viewer = path.startsWith('/viewer') && body.subscriber_id;
     if (path.startsWith('/viewer') && (typeof viewer !== 'string' || !SUBSCRIBER.test(viewer))) return sendJSON(response, 400, { error: 'invalid subscriber_id' });
 
@@ -281,8 +296,9 @@ export class Media {
     const target = new URL(this.#config.publicUrl + path);
     if (read) target.search = new URLSearchParams({ token, ...(query.get('demand') === '1' ? { demand: '1' } : {}) });
     // Noted before it is made, so that nobody is connected without being known.
+    const publishers = path === '/viewer' ? requestedPublishers(body) : [];
     const added = path === '/viewer' && !this.#links.get(key)?.viewers.has(viewer);
-    if (added) this.#keep(key, viewer, session);
+    if (added) this.#keep(key, viewer, session, publishers);
     const upstream = (target.protocol === 'https:' ? https : http).request(target, {
       method: request.method,
       headers: {
@@ -292,13 +308,14 @@ export class Media {
       }
     }, answer => {
       if (answer.statusCode === 200) {
-        this.#note(path, key, viewer, session);
+        this.#note(path, key, viewer, session, publishers);
         try {
-          if (!path.endsWith('/leave')) allow(claims);
+          if (!path.endsWith('/leave')) allow(claims, { path, body });
         } catch (error) {
           answer.destroy();
           // Only this session ended? Then another device of this person goes on.
-          const what = error.code === 'SESSION_REQUIRED' ? { session, sending: path === '/publisher' } : {};
+          const what = error.code === 'SESSION_REQUIRED' ? { session, sending: path === '/publisher' }
+            : error.code === 'STREAM_NOT_ALLOWED' ? { sending: false, publishers: requestedPublishers(body) } : {};
           this.cutOff(claims.room, claims.sub, what).catch(() => this.log('could not cut off somebody who was refused while joining'))
             .then(() => sendError(response, error));
           return;
@@ -342,11 +359,11 @@ export class Media {
   }
 
   // id: the subscriber, or nothing for what the person sends.
-  #keep(key, id, session) {
+  #keep(key, id, session, publishers = []) {
     const link = this.#link(key);
     if (id) link.viewers.set(id, session);
     else link.sender = session;
-    this.#save('INSERT OR REPLACE INTO connections (media_room, user_id, subscriber_id, session) VALUES (?, ?, ?, ?)', ...key.split(' '), id, session);
+    this.#save('INSERT OR REPLACE INTO connections (media_room, user_id, subscriber_id, session, publishers) VALUES (?, ?, ?, ?, ?)', ...key.split(' '), id, session, JSON.stringify(publishers));
   }
 
   #forget(key, id) {
@@ -356,8 +373,8 @@ export class Media {
     this.#save('DELETE FROM connections WHERE media_room = ? AND user_id = ? AND subscriber_id = ?', ...key.split(' '), id);
   }
 
-  #note(path, key, viewer, session) {
-    if (path === '/viewer') this.#keep(key, viewer, session);
+  #note(path, key, viewer, session, publishers) {
+    if (path === '/viewer') this.#keep(key, viewer, session, publishers);
     if (path === '/viewer/leave') this.#forget(key, viewer);
     if (path === '/publisher') this.#keep(key, '', session);
     if (path === '/publisher/leave') this.#forget(key, '');

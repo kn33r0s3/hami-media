@@ -64,7 +64,7 @@ cloud service is needed. H.264 only; Opus audio on the audio rung.
 | Subscriber queues | `main.go` (`sfuSubscription`, `enqueueRTP`) | Each viewer has bounded RTP and NACK work queues and an independent writer worker. Queues share immutable headerless source packets; packets with mutable CSRC/extension state receive pooled header-isolated copies. |
 | Adaptive simulcast | `main.go` + `adaptation.go` | For recognized H.264 RIDs, viewer REMB feedback selects among registered source layers. A per-viewer controller applies hysteresis, switches at an IDR boundary, and translates sequence/timestamp spaces and NACK routes. |
 | Audio mixer | `main.go` (`startAudioRTPMixer`) | In-process Opus mixing for the audio rung |
-| Auth | `auth.go` | HMAC-SHA256 join tokens (room, identity, roles, expiry); key >= 32 bytes from file (0600) or env; never logged. DONE (job 8.2) |
+| Auth | `auth.go` | HMAC-SHA256 join tokens (room, identity, roles, expiry), with an optional signed publisher allowlist for selective subscriptions; key >= 32 bytes from file (0600) or env; never logged. |
 | Room manager | `rooms.go`, `room_runtime.go` | Concurrent room registry, per-room media runtimes, lifecycle leases, and process-wide publisher/subscriber admission. |
 | TURN | `turn.go` | Built-in TURN server with time-limited credentials; password file 0600-checked |
 | Capacity detector | `capacity.go` + `platform_*.go` | Reads the device (cores, RAM, swap, disk, NICs) and recommends max publishers/viewers from measured anchors, scaled down for weaker machines |

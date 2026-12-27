@@ -1720,6 +1720,95 @@ func assertServeRoomMediaAfter(
 	}
 }
 
+func TestBrowserServePublisherScopedAudienceBlocksUnauthorizedSubscription(t *testing.T) {
+	const adminKey = "hami-publisher-scope-test-admin-key-32-bytes"
+	const publisherA = "publisher-a"
+	const publisherB = "publisher-b"
+	const viewerID = "viewer-scoped"
+	const markerA = 0xa1
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	server, verifier, _ := newBrowserServeTestServer(t, adminKey)
+	state := newServeState()
+	state.openRoom(verifier.room)
+	mux := newBrowserServeMux(server, state, verifier, false)
+	httpServer := httptest.NewServer(corsMiddleware(mux))
+	t.Cleanup(httpServer.Close)
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	publishTokenA, err := mintBrowserSFUTokenForRoom(verifier, verifier.room, publisherA, sfuTokenRolePublish, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishTokenB, err := mintBrowserSFUTokenForRoom(verifier, verifier.room, publisherB, sfuTokenRolePublish, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewToken, err := mintBrowserSFUTokenForRoomWithPublishers(verifier, verifier.room, viewerID, sfuTokenRoleSubscribe, time.Hour, []string{publisherA})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	publisherAEndpoint, trackA, err := startProductionPublisher(ctx, client, httpServer.URL, "", "", verifier.room, publisherA, publishTokenA)
+	if err != nil {
+		t.Fatalf("publish A: %v", err)
+	}
+	t.Cleanup(publisherAEndpoint.close)
+	publisherBEndpoint, trackB, err := startProductionPublisher(ctx, client, httpServer.URL, "", "", verifier.room, publisherB, publishTokenB)
+	if err != nil {
+		t.Fatalf("publish B: %v", err)
+	}
+	t.Cleanup(publisherBEndpoint.close)
+	feederA := startServeIsolationRTPFeeder(trackA, markerA)
+	feederB := startServeIsolationRTPFeeder(trackB, 0xb2)
+	t.Cleanup(func() { feederA.stopAndWait(t) })
+	t.Cleanup(func() { feederB.stopAndWait(t) })
+
+	packets := make(chan productionRTPPacket, 4096)
+	viewer, err := startProductionViewerObserving(ctx, client, httpServer.URL, verifier.room, viewerID, "scoped-a", publisherA, viewToken,
+		func(packet productionRTPPacket) { packets <- packet })
+	if err != nil {
+		t.Fatalf("authorized publisher A subscription failed: %v", err)
+	}
+	t.Cleanup(viewer.close)
+	assertServeRoomMedia(t, packets, markerA, 8)
+
+	if _, err := startProductionViewerObserving(ctx, client, httpServer.URL, verifier.room, viewerID, "scoped-b", publisherB, viewToken, nil); err == nil || !strings.Contains(err.Error(), "HTTP 403") {
+		t.Fatalf("unauthorized publisher B subscription error = %v, want HTTP 403", err)
+	}
+
+	response, err := client.Get(httpServer.URL + "/rooms/" + verifier.room + "/members?token=" + url.QueryEscape(viewToken))
+	if err != nil {
+		t.Fatalf("read scoped members: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("scoped members status = %d, want %d", response.StatusCode, http.StatusOK)
+	}
+	var members struct {
+		Members []serveMember `json:"members"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&members); err != nil {
+		t.Fatalf("decode scoped members: %v", err)
+	}
+	if len(members.Members) != 1 || members.Members[0].ID != publisherA {
+		t.Fatalf("scoped members = %+v, want only %s", members.Members, publisherA)
+	}
+
+	runtime, release, err := server.acquireRoom(verifier.room)
+	if err != nil {
+		t.Fatalf("acquire test room: %v", err)
+	}
+	defer release()
+	runtime.mu.RLock()
+	_, unauthorizedEndpointExists := runtime.viewers["scoped-b"]
+	runtime.mu.RUnlock()
+	if unauthorizedEndpointExists {
+		t.Fatal("unauthorized subscription allocated a viewer endpoint")
+	}
+}
+
 func TestBrowserServeShutdownDrainsActiveRooms(t *testing.T) {
 	const adminKey = "hami-active-room-shutdown-admin-key-32-bytes"
 
